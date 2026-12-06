@@ -19,6 +19,11 @@ vi.mock('../../context/AccountingContext', () => ({
     triggerShortcutNotice: vi.fn(),
     financialData: (globalThis as any).__financialData,
     refreshFinancialData,
+    financialYears: [],
+    activeFinancialYear: null,
+    activeFinancialYearId: 'all' as const,
+    setActiveFinancialYearId: vi.fn(),
+    openSettingsDestination: vi.fn(),
   }),
 }));
 
