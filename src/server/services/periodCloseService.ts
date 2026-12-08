@@ -4,6 +4,7 @@ import { AccountingError, ActorContext } from './accountingEngine.ts';
 import { getTrialBalance } from './financialReports.ts';
 import { formatDecimal4, parseDecimal4 } from '../lib/decimal.ts';
 import { hasPendingApprovals } from './approvalService.ts';
+import { getFifoSubledgerValuation } from './fifoLotService.ts';
 
 interface PeriodRow {
   id: number;
@@ -268,13 +269,8 @@ async function computeAutoTasks(
     status: (apDiff4 < 0n ? -apDiff4 : apDiff4) <= TOLERANCE4 ? 'complete' : 'pending',
   });
 
-  const invSubRes = await tx.query<{ value: string }>(
-    `SELECT COALESCE(SUM(ROUND(on_hand * avg_cost, 4)), 0)::NUMERIC(19,4)::text AS value
-       FROM inventory_items
-      WHERE company_id = $1 AND item_type IN ('raw_material', 'stationery')`,
-    [companyId]
-  );
-  const invSub4 = parseDecimal4(invSubRes.rows[0]?.value ?? '0');
+  const fifoVal = await getFifoSubledgerValuation(tx, companyId);
+  const invSub4 = parseDecimal4(fifoVal.totalSubledgerValue);
   const invGl4 = await accountBalanceAtDate(tx, companyId, '1200', period.end_date);
   const invDiff4 = invSub4 - invGl4;
   results.push({

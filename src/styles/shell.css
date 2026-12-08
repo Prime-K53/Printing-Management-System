@@ -201,7 +201,10 @@
   align-items: center;
   gap: 8px;
   height: 36px;
-  flex: 0 0 auto;
+  /* Shrinkable so the company name truncates before the nav or the action
+     cluster ever gets squeezed out of the row. */
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 2px 6px;
   border: 0;
   border-radius: 8px;
@@ -232,8 +235,15 @@
   box-shadow: 0 4px 10px -6px rgba(15, 84, 76, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
+/* Visible at every width: below 1280px the menu pills and the brand lockup are
+   the only identity the bar carries, so hiding the name left small screens with
+   a bare logo tile. The element is a flex item, so min-width + overflow give a
+   true single line that ellipsises instead of wrapping the 52px row. */
 .hdr-brand-text {
-  display: none;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13.5px;
   font-weight: 700;
@@ -1662,7 +1672,12 @@
 
 /* ---- Responsive tiers ---------------------------------------------------- */
 @media (min-width: 1280px) {
-  .hdr-brand-text,
+  /* Wide screens have room for the menus, so cap the name rather than let a
+     long company title push the navigation around. */
+  .hdr-brand-text {
+    max-width: 240px;
+  }
+
   .hdr-user-copy {
     display: inline;
   }
@@ -1719,6 +1734,10 @@
     padding: 2px 4px;
   }
 
+  .hdr-brand-text {
+    font-size: 12.5px;
+  }
+
   .hdr-nav {
     margin-left: 2px;
   }
@@ -1729,8 +1748,34 @@
 }
 
 @media (max-width: 639px) {
+  /* Balanced row: even gutters on both sides of the brand lockup, and one
+     consistent pill height for every action so the cluster reads as a group
+     instead of three differently sized icons. */
+  .app-topbar-row {
+    gap: 6px;
+    padding: 0 10px;
+  }
+
+  .app-topbar-left {
+    gap: 6px;
+  }
+
   .app-topbar-right {
-    gap: 4px;
+    gap: 6px;
+  }
+
+  .hdr-brand {
+    gap: 7px;
+    padding: 2px 4px;
+  }
+
+  .hdr-brand-text {
+    font-size: 12.5px;
+  }
+
+  .hdr-icon-btn {
+    width: 34px;
+    height: 34px;
   }
 
   .hdr-divider,
@@ -1747,6 +1792,7 @@
   }
 
   .hdr-user-trigger {
+    height: 34px;
     padding: 2px;
   }
 
@@ -1771,6 +1817,16 @@
 
   .hdr-brand {
     padding: 2px;
+  }
+
+  .hdr-brand-mark {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .hdr-brand-text {
+    font-size: 11.5px;
   }
 }
 

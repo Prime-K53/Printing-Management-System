@@ -17,7 +17,7 @@ import {
   sumLineAmounts4,
 } from '../services/approvalService.ts';
 import { cancelSalesOrder, completeAndInvoiceSalesOrder, confirmSalesOrder, getSalesOrderById, listFulfillmentInvoiceCandidates, listSalesOrders, setSalesOrderLinePreDeliveryAllowed } from '../services/salesOrderService.ts';
-import { listWorkOrders, updateWorkOrderStatus } from '../services/workOrderService.ts';
+import { completeWorkOrderFinishedGoods, listWorkOrders, updateWorkOrderStatus } from '../services/workOrderService.ts';
 import {
   applyCreditMemoToInvoice,
   applyUnappliedPaymentToInvoice,
@@ -1142,7 +1142,8 @@ export function createSalesRouter(db: ServerDatabase): Router {
           idempotencyKey,
         })
       );
-      return res.status((result as any).idempotentReplay ? 200 : 201).json(result);
+      // An idempotent replay returns the same created resources with 201.
+      return res.status(201).json(result);
     } catch (err) { return handleSalesError(res, err); }
   });
 
@@ -1208,6 +1209,17 @@ export function createSalesRouter(db: ServerDatabase): Router {
       const status = String(req.body?.status || '');
       const result = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) => updateWorkOrderStatus(tx, req.auth!.companyId, toActor(req), id, status));
       return res.json(result);
+    } catch (err) { return handleSalesError(res, err); }
+  });
+
+  router.post('/work-orders/:id/complete-stock', requirePermission('work_orders:write'), async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid work order id' });
+      const result = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
+        completeWorkOrderFinishedGoods(tx, req.auth!.companyId, toActor(req), id, req.body || {})
+      );
+      return res.status(201).json(result);
     } catch (err) { return handleSalesError(res, err); }
   });
 

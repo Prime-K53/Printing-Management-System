@@ -2,6 +2,8 @@ import { Transaction } from '@electric-sql/pglite';
 import { AccountingError } from './accountingEngine.ts';
 import { formatDecimal4, parseDecimal4 } from '../lib/decimal.ts';
 import { parseDecimal6, todayIsoDate } from './commercialHelpers.ts';
+import { getFifoSubledgerValuation } from './fifoLotService.ts';
+import { isStockManagedItem } from '../../shared/itemCapabilities.ts';
 
 function p4(value: unknown): bigint {
   return parseDecimal4(value as string | number | bigint | null | undefined);
@@ -389,23 +391,26 @@ export async function getEstimateVsActualReport(
 }
 
 export async function getInventoryValuationReport(tx: Transaction, companyId: number) {
-  const res = await tx.query<Record<string, unknown>>(
-    `SELECT i.id, i.sku, i.name, i.item_type,
+  const fifoVal = await getFifoSubledgerValuation(tx, companyId);
+
+  const metaRes = await tx.query<Record<string, unknown>>(
+    `SELECT i.id, i.sku, i.name, i.item_type, COALESCE(i.is_stock_managed, FALSE) AS is_stock_managed,
             i.on_hand::text AS on_hand,
             i.reserved_qty::text AS reserved_qty,
             i.avg_cost::text AS avg_cost,
-            ROUND(i.on_hand * i.avg_cost, 4)::NUMERIC(19,4)::text AS value,
             a.code AS asset_account_code,
             a.name AS asset_account_name
        FROM inventory_items i
        JOIN accounts a
          ON a.company_id = i.company_id AND a.id = i.asset_account_id
       WHERE i.company_id = $1
-        AND i.item_type IN ('raw_material', 'stationery')
+        AND (i.item_type IN ('raw_material', 'stationery') OR i.is_stock_managed = TRUE)
         AND (i.on_hand <> 0 OR i.reserved_qty <> 0)
       ORDER BY i.item_type ASC, i.sku ASC`,
     [companyId]
   );
+
+  const fifoByItemId = new Map(fifoVal.items.map(it => [it.itemId, it]));
 
   const glRes = await tx.query<{ balance: string }>(
     `SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::NUMERIC(19,4)::text AS balance
@@ -421,35 +426,43 @@ export async function getInventoryValuationReport(tx: Transaction, companyId: nu
   );
 
   let total4 = 0n;
-  const byType: Record<string, bigint> = { raw_material: 0n, stationery: 0n };
-  const rows = res.rows.map(row => {
-    const value4 = p4(row.value ?? 0);
-    total4 += value4;
-    const type = String(row.item_type);
-    byType[type] = (byType[type] ?? 0n) + value4;
-    return {
-      itemId: Number(row.id),
-      sku: String(row.sku),
-      name: String(row.name),
-      itemType: type,
-      onHand: row.on_hand,
-      reservedQty: row.reserved_qty,
-      avgCost: row.avg_cost,
-      value: formatDecimal4(value4),
-      assetAccountCode: row.asset_account_code ? String(row.asset_account_code) : null,
-      assetAccountName: row.asset_account_name ? String(row.asset_account_name) : null,
-    };
-  });
+  const byType: Record<string, bigint> = { raw_material: 0n, stationery: 0n, printed_product: 0n };
+  const rows = metaRes.rows
+    .filter(row => isStockManagedItem(row.item_type, Boolean(row.is_stock_managed)))
+    .map(row => {
+      const itemId = Number(row.id);
+      const fifoItem = fifoByItemId.get(itemId);
+      const value4 = fifoItem ? p4(fifoItem.fifoTotalValue) : 0n;
+      total4 += value4;
+      const type = String(row.item_type);
+      byType[type] = (byType[type] ?? 0n) + value4;
+      return {
+        itemId,
+        sku: String(row.sku),
+        name: String(row.name),
+        itemType: type,
+        onHand: row.on_hand,
+        reservedQty: row.reserved_qty,
+        avgCost: fifoItem ? fifoItem.fifoWeightedAvgUnitCostBase : String(row.avg_cost),
+        oldestOpenLotCost: fifoItem?.oldestOpenLotCostBase ?? null,
+        openLotCount: fifoItem?.openLotCount ?? 0,
+        value: formatDecimal4(value4),
+        assetAccountCode: row.asset_account_code ? String(row.asset_account_code) : null,
+        assetAccountName: row.asset_account_name ? String(row.asset_account_name) : null,
+      };
+    });
 
   const gl4 = p4(glRes.rows[0]?.balance ?? '0');
   return {
     companyId,
     asOfDate: todayIsoDate(),
+    valuationMethod: 'fifo' as const,
     rows,
     totals: {
       inventoryValue: formatDecimal4(total4),
       rawMaterialValue: formatDecimal4(byType.raw_material ?? 0n),
       stationeryValue: formatDecimal4(byType.stationery ?? 0n),
+      printedProductStockValue: formatDecimal4(byType.printed_product ?? 0n),
       generalLedgerInventory: formatDecimal4(gl4),
       difference: formatDecimal4(total4 - gl4),
       reconciled: (total4 - gl4 === 0n),

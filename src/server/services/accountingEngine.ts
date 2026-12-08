@@ -163,6 +163,7 @@ export type JournalSourceType =
   | 'invoice'
   | 'sales_receipt'
   | 'pos_sale'
+  | 'pos_refund'
   | 'payment'
   | 'credit_memo'
   | 'bill'

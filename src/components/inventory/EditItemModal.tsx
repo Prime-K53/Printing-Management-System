@@ -31,6 +31,7 @@ export interface EditItemModalProps {
     sku: string;
     name: string;
     type: string;
+    isStockManaged?: boolean;
     description?: string;
     reorderPoint?: number;
     cost?: number;
@@ -71,6 +72,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   const [loadingBom, setLoadingBom] = useState(false);
   const [incomeAccountId, setIncomeAccountId] = useState('');
   const [cogsAccountId, setCogsAccountId] = useState('');
+  const [isStockManaged, setIsStockManaged] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,6 +104,9 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setBomLines(item.bomLines ? [...item.bomLines] : []);
     setIncomeAccountId(item.incomeAccountId || '');
     setCogsAccountId(item.cogsAccountId || '');
+    setIsStockManaged(
+      Boolean(item.isStockManaged ?? (item.type === 'raw_material' || item.type === 'stationery'))
+    );
     setError(null);
     setSubmitting(false);
 
@@ -178,6 +183,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
         sku: sku.trim(),
         name: name.trim(),
         description: description.trim() || null,
+        isStockManaged:
+          item.type === 'raw_material' || item.type === 'stationery'
+            ? true
+            : item.type === 'printed_product'
+              ? isStockManaged
+              : false,
         reorderPoint: reorderPoint.trim() === '' ? 0 : Number(reorderPoint),
         unitCost: !isRaw && !supportsBom ? (unitCost.trim() === '' ? 0 : Number(unitCost)) : undefined,
         purchaseUnitCost: isRaw ? (unitCost.trim() === '' ? 0 : Number(unitCost)) : undefined,
@@ -273,6 +284,25 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 className="app-input font-mono"
               />
             </FormField>
+
+            {item.type === 'printed_product' && (
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-white/10 dark:bg-white/[0.03]">
+                <input
+                  type="checkbox"
+                  checked={isStockManaged}
+                  onChange={e => setIsStockManaged(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
+                />
+                <span>
+                  <span className="block font-semibold text-slate-800 dark:text-slate-100">
+                    Hold in stock (FIFO Finished Goods)
+                  </span>
+                  <span className="block text-2xs text-slate-500">
+                    Tracks manufactured production lots when completed to stock.
+                  </span>
+                </span>
+              </label>
+            )}
           </FormSection>
 
           <FormSection title={isRaw ? 'Cost & units' : supportsBom ? 'Selling price' : 'Cost & selling price'}>

@@ -20,10 +20,17 @@ import {
   parseDecimal6,
   recalculateCustomerBalance,
   resolveCommercialContext,
+  resolveWorkflowAccounts,
   saveRouteIdempotency,
   todayIsoDate,
 } from './commercialHelpers.ts';
 import { consumeLineInventory } from './salesService.ts';
+import {
+  isStockManagedCategory,
+  recordReturnDisposition,
+  restockReturnedGoods,
+  reverseLotAllocationsForSource,
+} from './fifoLotService.ts';
 import {
   accrueReferralEventAndJournal,
   buildWhatsAppUrl,
@@ -1160,6 +1167,13 @@ export async function voidPosOrder(
   if (poRes.rows.length === 0) throw new AccountingError(404, 'POS order not found');
   const po = poRes.rows[0];
   if (po.status === 'voided') throw new AccountingError(409, 'POS order is already voided');
+  if (parseDecimal4(po.refunded_amount ?? 0) > 0n) {
+    throw new AccountingError(
+      409,
+      `POS order ${po.receipt_number} already has recorded refunds (${po.refunded_amount}); complete a refund instead of voiding.`,
+      'POS_ORDER_HAS_REFUNDS'
+    );
+  }
 
   let reversalJournalId: number | null = null;
   if (po.journal_txn_id) {
@@ -1176,6 +1190,17 @@ export async function voidPosOrder(
     [companyId, po.journal_txn_id]
   );
 
+  // Restore the costed FIFO layers consumed by this sale.
+  if (po.invoice_id) {
+    for (const st of ['invoice', 'sales_receipt'] as const) {
+      await reverseLotAllocationsForSource(tx, companyId, actor, {
+        sourceType: st,
+        sourceId: Number(po.invoice_id),
+        reason: 'POS order void',
+      });
+    }
+  }
+
   // Restore inventory movements
   const movs = await tx.query<any>(
     `SELECT id, item_id, variant_id, quantity_delta::text, unit_cost::text
@@ -1188,11 +1213,12 @@ export async function voidPosOrder(
   );
   for (const m of movs.rows) {
     const restoreQty6 = -parseDecimal6(m.quantity_delta);
-    const itRes = await tx.query<{ on_hand: string; item_type: string }>(
-      `SELECT on_hand::text, item_type FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    const itRes = await tx.query<{ on_hand: string; item_type: string; is_stock_managed: boolean }>(
+      `SELECT on_hand::text, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed
+         FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
       [companyId, Number(m.item_id)]
     );
-    if (itRes.rows.length > 0 && ['raw_material', 'stationery'].includes(itRes.rows[0].item_type)) {
+    if (itRes.rows.length > 0 && isStockManagedCategory(itRes.rows[0].item_type, itRes.rows[0].is_stock_managed)) {
       const nextBal6 = parseDecimal6(itRes.rows[0].on_hand) + restoreQty6;
       await tx.query(`UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`, [
         companyId,
@@ -2186,6 +2212,27 @@ export interface PosRefundInput {
   amount: number | string;
   reason?: string | null;
   shiftId?: number | null;
+  /** Return refunded stock to inventory (restores FIFO cost to the original lots). */
+  restock?: boolean;
+  /**
+   * Explicit quantities to restock for a partial refund. Quantities are in the
+   * item's base inventory unit and may not exceed the net quantity sold on the
+   * original POS invoice (minus anything already returned).
+   */
+  restockLines?: Array<{
+    itemId: number;
+    quantity: string | number;
+    variantId?: number | null;
+    disposition?: 'restock' | 'scrap' | 'quarantine' | 'return_to_supplier';
+    conditionNotes?: string | null;
+  }>;
+  returnLines?: Array<{
+    itemId: number;
+    quantity: string | number;
+    variantId?: number | null;
+    disposition?: 'restock' | 'scrap' | 'quarantine' | 'return_to_supplier';
+    conditionNotes?: string | null;
+  }>;
 }
 
 export interface PosRefundResult {
@@ -2198,6 +2245,9 @@ export interface PosRefundResult {
   reason: string | null;
   status: string;
   createdAt: string;
+  restocked?: boolean;
+  restockedCost?: string;
+  journalTxnId?: number | null;
 }
 
 /**
@@ -2206,14 +2256,12 @@ export interface PosRefundResult {
  * Rejects:
  *  - non-existent orders
  *  - orders not in `completed` status
- *  - duplicate refunds (unique partial index on completed refunds per order)
- *  - amount <= 0 or amount > order total
+ *  - cumulative refunds that exceed the order total (order row is locked)
+ *  - returning/restocking more than the net sold quantity, or the same unit twice
  *
- * The refund is recorded in `pos_refunds`, the order's `refunded_amount` is
- * incremented, and (when the order has a journal txn) the GL is reversed via
- * the existing reversal path. Inventory is NOT restored here — that is the
- * caller's responsibility (or a future `restock` flag) to avoid double-restore
- * when the caller already handled it.
+ * Posts a balanced refund journal entry for every partial or full refund, and
+ * credits Inventory/COGS only for quantities inspected with `restock`
+ * disposition (never for scrap/quarantine or non-restock refunds).
  */
 export async function createPosRefund(
   tx: Transaction,
@@ -2227,7 +2275,10 @@ export async function createPosRefund(
   }
 
   const poRes = await tx.query<any>(
-    `SELECT id, total::text AS total, status, refunded_amount::text AS refunded_amount, journal_txn_id, invoice_id
+    `SELECT id, receipt_number, customer_id, order_date::text AS order_date,
+            total::text AS total, tax_amount::text AS tax_amount,
+            status, refunded_amount::text AS refunded_amount,
+            deposit_to_account_id, journal_txn_id, invoice_id
        FROM pos_orders WHERE company_id = $1 AND id = $2 FOR UPDATE`,
     [companyId, input.posOrderId]
   );
@@ -2269,25 +2320,274 @@ export async function createPosRefund(
     [companyId, input.posOrderId, shiftId, actor.userId, formatDecimal4(amount4), input.reason?.trim() || null]
   );
   const row = ins.rows[0];
+  const refundId = Number(row.id);
 
   await tx.query(
     `UPDATE pos_orders SET refunded_amount = refunded_amount + $3::NUMERIC(19,4) WHERE company_id = $1 AND id = $2`,
     [companyId, input.posOrderId, formatDecimal4(amount4)]
   );
 
-  // Only reverse the original sale journal when the order is now fully
-  // refunded; a partial refund must not wipe the whole sale from the GL.
-  const orderTotal4 = parseDecimal4((po as any).total ?? 0);
-  const priorRefunded4 = parseDecimal4((po as any).refunded_amount ?? 0);
-  const fullyRefunded = orderTotal4 > 0n && priorRefunded4 + amount4 >= orderTotal4;
-  if (po.journal_txn_id && fullyRefunded) {
-    await reverseJournalEntry(tx, companyId, actor, Number(po.journal_txn_id), {
-      reason: input.reason?.trim() || `Refund POS Order #${input.posOrderId}`,
-    });
+  const orderTotal4 = parseDecimal4(po.total ?? 0);
+  const orderTax4 = parseDecimal4(po.tax_amount ?? 0);
+  const fullyRefunded = orderTotal4 > 0n && alreadyRefunded4 + amount4 >= orderTotal4;
+
+  // Optional return inspection & restock: restore restocked quantities to their
+  // original FIFO lots at original issue cost; record non-restockable items
+  // (scrap / quarantine / return_to_supplier) without touching stock.
+  let restocked = false;
+  let totalRestockedCost4 = 0n;
+  const restockByAsset = new Map<number, bigint>();
+  const restockByCogs = new Map<number, bigint>();
+  const rawLines =
+    input.restockLines && input.restockLines.length > 0
+      ? input.restockLines
+      : input.returnLines && input.returnLines.length > 0
+        ? input.returnLines
+        : null;
+
+  if (input.restock || (rawLines && rawLines.length > 0)) {
+    if (!po.invoice_id) {
+      throw new AccountingError(
+        409,
+        'This POS order has no linked sale invoice, so its FIFO cost cannot be traced for restocking.',
+        'RESTOCK_REQUIRES_INVOICE'
+      );
+    }
+    const invoiceId = Number(po.invoice_id);
+    const allocSrc = await tx.query<{ source_type: string }>(
+      `SELECT source_type
+         FROM inventory_lot_allocations
+        WHERE company_id = $1 AND source_id = $2 AND source_type IN ('invoice','sales_receipt')
+        ORDER BY CASE source_type WHEN 'sales_receipt' THEN 0 ELSE 1 END
+        LIMIT 1`,
+      [companyId, invoiceId]
+    );
+    const originalSourceType = allocSrc.rows[0]?.source_type || 'invoice';
+    const soldRes = await tx.query<any>(
+      `SELECT im.item_id, im.variant_id, SUM(-im.quantity_delta)::text AS qty,
+              MAX(im.unit_cost)::text AS unit_cost,
+              ii.asset_account_id, ii.cogs_account_id
+         FROM inventory_movements im
+         JOIN inventory_items ii ON ii.company_id = im.company_id AND ii.id = im.item_id
+        WHERE im.company_id = $1
+          AND im.source_type IN ('invoice','sales_receipt','pos_sale')
+          AND im.source_id = $2
+          AND im.quantity_delta < 0
+          AND im.movement_type = 'sale'
+          AND im.reverses_movement_id IS NULL
+        GROUP BY im.item_id, im.variant_id, ii.asset_account_id, ii.cogs_account_id`,
+      [companyId, invoiceId]
+    );
+    if (soldRes.rows.length === 0) {
+      throw new AccountingError(409, 'No sold inventory lines were found for this POS order', 'RESTOCK_NO_SOLD_LINES');
+    }
+    const priorRes = await tx.query<any>(
+      `SELECT item_id, COALESCE(SUM(quantity), 0)::text AS qty
+         FROM customer_return_dispositions
+        WHERE company_id = $1
+          AND original_source_type IN ('invoice','sales_receipt','pos_sale')
+          AND original_source_id = $2
+        GROUP BY item_id`,
+      [companyId, invoiceId]
+    );
+    const priorReturned = new Map<number, bigint>();
+    for (const p of priorRes.rows) priorReturned.set(Number(p.item_id), parseDecimal6(p.qty));
+
+    const availableByItem = new Map<
+      number,
+      { qty6: bigint; variantId: number | null; unitCost: string; assetAccountId: number; cogsAccountId: number }
+    >();
+    for (const s of soldRes.rows) {
+      const itemId = Number(s.item_id);
+      const sold6 = parseDecimal6(s.qty);
+      const already6 = priorReturned.get(itemId) ?? 0n;
+      const net6 = sold6 - already6;
+      const prev = availableByItem.get(itemId);
+      availableByItem.set(itemId, {
+        qty6: (prev?.qty6 ?? 0n) + (net6 > 0n ? net6 : 0n),
+        variantId: prev?.variantId ?? (s.variant_id ? Number(s.variant_id) : null),
+        unitCost: prev?.unitCost ?? String(s.unit_cost ?? '0'),
+        assetAccountId: Number(s.asset_account_id),
+        cogsAccountId: Number(s.cogs_account_id),
+      });
+    }
+
+    type RequestedDisposition = {
+      itemId: number;
+      qty6: bigint;
+      variantId: number | null;
+      disposition: 'restock' | 'scrap' | 'quarantine' | 'return_to_supplier';
+      conditionNotes: string | null;
+    };
+    let requested: RequestedDisposition[];
+    if (rawLines && rawLines.length > 0) {
+      requested = rawLines.map(l => ({
+        itemId: Number(l.itemId),
+        qty6: parseDecimal6(l.quantity),
+        variantId: l.variantId == null ? null : Number(l.variantId),
+        disposition: l.disposition || 'restock',
+        conditionNotes: l.conditionNotes ?? null,
+      }));
+    } else {
+      if (!fullyRefunded) {
+        throw new AccountingError(
+          400,
+          'Restocking a partial refund requires explicit restockLines with the returned quantities.',
+          'RESTOCK_REQUIRES_LINES_FOR_PARTIAL_REFUND'
+        );
+      }
+      requested = Array.from(availableByItem.entries()).map(([itemId, v]) => ({
+        itemId,
+        qty6: v.qty6,
+        variantId: v.variantId,
+        disposition: 'restock' as const,
+        conditionNotes: null,
+      }));
+    }
+
+    const totalByItem = new Map<number, bigint>();
+    for (const r of requested) {
+      if (r.qty6 <= 0n) continue;
+      totalByItem.set(r.itemId, (totalByItem.get(r.itemId) ?? 0n) + r.qty6);
+    }
+    for (const [itemId, totalQty6] of totalByItem.entries()) {
+      const available = availableByItem.get(itemId);
+      if (!available) throw new AccountingError(400, `Item ${itemId} was not sold on this POS order`, 'RESTOCK_ITEM_NOT_SOLD');
+      if (totalQty6 > available.qty6) {
+        throw new AccountingError(
+          409,
+          `Cannot return more than the net sold quantity (remaining: ${formatDecimal6(available.qty6)})`,
+          'RESTOCK_EXCEEDS_SOLD_QTY'
+        );
+      }
+    }
+
+    for (const r of requested) {
+      if (r.qty6 <= 0n) continue;
+      const available = availableByItem.get(r.itemId)!;
+      if (r.disposition === 'restock') {
+        const res = await restockReturnedGoods(tx, companyId, actor, {
+          itemId: r.itemId,
+          quantityBase: formatDecimal6(r.qty6),
+          variantId: r.variantId ?? available.variantId,
+          sourceType: 'pos_refund_restock',
+          sourceId: refundId,
+          originalSourceType,
+          originalSourceId: invoiceId,
+          fallbackUnitCostBase: available.unitCost,
+          conditionNotes: r.conditionNotes,
+          journalTxnId: null,
+        });
+        const cost4 = parseDecimal4(res.totalCost);
+        totalRestockedCost4 += cost4;
+        if (cost4 > 0n) {
+          restockByAsset.set(available.assetAccountId, (restockByAsset.get(available.assetAccountId) ?? 0n) + cost4);
+          restockByCogs.set(available.cogsAccountId, (restockByCogs.get(available.cogsAccountId) ?? 0n) + cost4);
+        }
+        restocked = true;
+      } else {
+        await recordReturnDisposition(tx, companyId, actor, {
+          itemId: r.itemId,
+          variantId: r.variantId ?? available.variantId,
+          quantityBase: formatDecimal6(r.qty6),
+          disposition: r.disposition,
+          sourceType: 'pos_refund_restock',
+          sourceId: refundId,
+          originalSourceType,
+          originalSourceId: invoiceId,
+          conditionNotes: r.conditionNotes,
+          unitCostBase: available.unitCost,
+          journalTxnId: null,
+        });
+      }
+    }
   }
 
+  // Post a balanced refund journal for every partial or full refund so GL
+  // revenue/tax/cash and inventory/COGS stay synchronized at every step.
+  const ctx = await resolveCommercialContext(tx, companyId, actor);
+  const wfAccts = await resolveWorkflowAccounts(tx, companyId, actor);
+  const smartAccts = await resolveSmartOpsAccounts(tx, companyId, actor);
+  const depositAccountId = po.deposit_to_account_id ? Number(po.deposit_to_account_id) : wfAccts.undeposited1050;
+  let taxRefund4 = 0n;
+  if (orderTotal4 > 0n && orderTax4 > 0n) {
+    taxRefund4 = divRoundBigInt(amount4 * orderTax4, orderTotal4, ctx.roundingMode);
+    if (taxRefund4 > amount4) taxRefund4 = amount4;
+  }
+  const revRefund4 = amount4 - taxRefund4;
+
+  const refundJeLines: JournalLineInput[] = [];
+  if (revRefund4 > 0n) {
+    refundJeLines.push({
+      accountId: smartAccts.revenue4000,
+      debit: formatDecimal4(revRefund4),
+      credit: '0.0000',
+      description: `POS Refund Revenue Reversal — ${po.receipt_number || `#${po.id}`}`,
+      partyType: 'customer',
+      partyId: po.customer_id ? Number(po.customer_id) : undefined,
+    });
+  }
+  if (taxRefund4 > 0n) {
+    refundJeLines.push({
+      accountId: ctx.salesTax2200,
+      debit: formatDecimal4(taxRefund4),
+      credit: '0.0000',
+      description: `POS Refund Tax Reversal — ${po.receipt_number || `#${po.id}`}`,
+    });
+  }
+  refundJeLines.push({
+    accountId: depositAccountId,
+    debit: '0.0000',
+    credit: formatDecimal4(amount4),
+    description: `POS Refund Tender Out — ${po.receipt_number || `#${po.id}`}`,
+    partyType: 'customer',
+    partyId: po.customer_id ? Number(po.customer_id) : undefined,
+  });
+  for (const [assetId, cost4] of restockByAsset.entries()) {
+    if (cost4 > 0n) {
+      refundJeLines.push({
+        accountId: assetId,
+        debit: formatDecimal4(cost4),
+        credit: '0.0000',
+        description: `POS Return Restocked to Inventory — ${po.receipt_number || `#${po.id}`}`,
+      });
+    }
+  }
+  for (const [cogsId, cost4] of restockByCogs.entries()) {
+    if (cost4 > 0n) {
+      refundJeLines.push({
+        accountId: cogsId,
+        debit: '0.0000',
+        credit: formatDecimal4(cost4),
+        description: `POS Return Original FIFO COGS Reversal — ${po.receipt_number || `#${po.id}`}`,
+      });
+    }
+  }
+
+  const postedRefundJe = await postJournalEntry(tx, companyId, actor, {
+    txnDate: todayIsoDate(),
+    description: `POS Refund #${refundId} (${po.receipt_number || `Order #${po.id}`})`,
+    reference: po.receipt_number || `POS-REF-${refundId}`,
+    sourceType: 'pos_refund',
+    sourceId: refundId,
+    idempotencyKey: `pos-refund-je-${companyId}-${refundId}`,
+    lines: refundJeLines,
+  });
+  const refundJournalTxnId = postedRefundJe.transaction.id;
+
+  await tx.query(
+    `UPDATE pos_refunds SET journal_txn_id = $3 WHERE company_id = $1 AND id = $2`,
+    [companyId, refundId, refundJournalTxnId]
+  );
+  await tx.query(
+    `UPDATE customer_return_dispositions
+        SET journal_txn_id = $3
+      WHERE company_id = $1 AND source_type = 'pos_refund_restock' AND source_id = $2`,
+    [companyId, refundId, refundJournalTxnId]
+  );
+
   return {
-    id: Number(row.id),
+    id: refundId,
     companyId: Number(row.company_id),
     posOrderId: Number(row.pos_order_id),
     shiftId: row.shift_id == null ? null : Number(row.shift_id),
@@ -2296,6 +2596,9 @@ export async function createPosRefund(
     reason: row.reason,
     status: row.status,
     createdAt: row.created_at,
+    restocked,
+    restockedCost: formatDecimal4(totalRestockedCost4),
+    journalTxnId: refundJournalTxnId,
   };
 }
 

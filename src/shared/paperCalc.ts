@@ -1300,18 +1300,38 @@ export async function lookupPaperStockFromDb(
   }
 
   const row = res.rows[0];
+  const oldestLotRes = await tx.query<{ effective_unit_cost_base: string }>(
+    `SELECT CASE
+              WHEN COALESCE(received_qty_base, 0) > 0
+              THEN ROUND((landed_total_cost + COALESCE(cost_adjustment_total, 0)) / received_qty_base, 6)
+              ELSE landed_unit_cost_base
+            END::text AS effective_unit_cost_base
+       FROM inventory_lots
+      WHERE company_id = $1
+        AND item_id = $2
+        AND lot_status = 'open'
+        AND remaining_qty_base > 0
+        AND location NOT LIKE 'IN_TRANSIT::%'
+      ORDER BY receipt_seq ASC, id ASC
+      LIMIT 1`,
+    [companyId, inventoryItemId]
+  );
+  const oldestLotCost6 = oldestLotRes.rows.length > 0 ? parseDecimal6(oldestLotRes.rows[0].effective_unit_cost_base || '0') : 0n;
   const cf6 = parseDecimal6(row.conversion_factor || '1');
   const avg6 = parseDecimal6(row.avg_cost || '0');
   const unit6 = parseDecimal6(row.unit_cost || '0');
   const storedPurchase6 = parseDecimal6(row.purchase_unit_cost || '0');
-  const usageCost6 = resolveRawMaterialUsageUnitCost6({
-    purchaseUnitCost6: storedPurchase6,
-    avgCost6: avg6,
-    unitCost6: unit6,
-    conversionFactor6: cf6,
-  });
+  const usageCost6 =
+    oldestLotCost6 > 0n
+      ? oldestLotCost6
+      : resolveRawMaterialUsageUnitCost6({
+          purchaseUnitCost6: storedPurchase6,
+          avgCost6: avg6,
+          unitCost6: unit6,
+          conversionFactor6: cf6,
+        });
   const effectivePurchaseCost6 =
-    avg6 > 0n
+    oldestLotCost6 > 0n || avg6 > 0n
       ? calcPurchaseUnitCostFromInventory6(usageCost6, cf6)
       : storedPurchase6 > 0n
       ? storedPurchase6

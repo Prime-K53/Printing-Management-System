@@ -34,6 +34,8 @@ import {
   scale4To6,
 } from '../../shared/costingMath.ts';
 import { refreshAffectedBomParentsForMaterial } from './costingService.ts';
+import { createLotOnReceipt, isStockManagedCategory } from './fifoLotService.ts';
+import { createAccount } from './accountingEngine.ts';
 
 // ============================================================================
 // PURCHASE REQUISITIONS & DEMAND GENERATION
@@ -162,15 +164,16 @@ export async function createPurchaseRequisition(
     const itemId = l.itemId ? Number(l.itemId) : null;
     let estUnitCost6 = parseDecimal6(l.estimatedUnitCost ?? 0);
     if (itemId !== null) {
-      const itRes = await tx.query<{ unit_cost: string; item_type: string }>(
-        `SELECT unit_cost::text, item_type FROM inventory_items WHERE company_id = $1 AND id = $2`,
+      const itRes = await tx.query<{ unit_cost: string; item_type: string; is_stock_managed: boolean }>(
+        `SELECT unit_cost::text, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed
+           FROM inventory_items WHERE company_id = $1 AND id = $2`,
         [companyId, itemId]
       );
       if (itRes.rows.length === 0) {
         throw new AccountingError(404, `Inventory item ${itemId} not found in active company`);
       }
-      if (!['raw_material', 'stationery'].includes(itRes.rows[0].item_type)) {
-        throw new AccountingError(400, 'Purchase requisitions can only order raw_material or stationery items');
+      if (!isStockManagedCategory(itRes.rows[0].item_type, itRes.rows[0].is_stock_managed)) {
+        throw new AccountingError(400, 'Purchase requisitions can only order stock-managed items');
       }
       if (estUnitCost6 === 0n) {
         estUnitCost6 = parseDecimal6(itRes.rows[0].unit_cost);
@@ -720,6 +723,9 @@ export async function createSupplierBillFromPo(
     classId: number | null;
     newBilledQty6: bigint;
     receivedUnbilledBase4: bigint;
+    grnAccruedBase4: bigint;
+    priceVarianceBase4: bigint;
+    grnExpectedUnitCost6: bigint;
     awaitingReceiptBase4: bigint;
     expenseDirectBase4: bigint;
   }> = [];
@@ -756,36 +762,63 @@ export async function createSupplierBillFromPo(
     const itemId = poLine.item_id !== null ? Number(poLine.item_id) : null;
     let expenseAcct = poLine.account_id ? Number(poLine.account_id) : ctx.cogs5000;
     if (itemId !== null) {
-      const itRes = await tx.query<{ item_type: string }>(
-        `SELECT item_type FROM inventory_items WHERE company_id = $1 AND id = $2`,
+      const itRes = await tx.query<{ item_type: string; is_stock_managed: boolean }>(
+        `SELECT item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed
+           FROM inventory_items WHERE company_id = $1 AND id = $2`,
         [companyId, itemId]
       );
-      if (itRes.rows.length > 0 && ['raw_material', 'stationery'].includes(itRes.rows[0].item_type)) {
+      if (itRes.rows.length > 0 && isStockManagedCategory(itRes.rows[0].item_type, itRes.rows[0].is_stock_managed)) {
         isStocked = true;
       }
     }
 
     // Split qty into: already received but unbilled (clears 2055 GRNI) vs not yet received (1210 Purchases In Transit)
     let receivedUnbilledBase4 = 0n;
+    let grnAccruedBase4 = 0n;
+    let priceVarianceBase4 = 0n;
+    let grnExpectedUnitCost6 = rate6;
     let awaitingReceiptBase4 = 0n;
     let expenseDirectBase4 = 0n;
 
-    if (isStocked) {
-      const unbilledReceivedQty6 = prevReceived6 > prevBilled6 ? prevReceived6 - prevBilled6 : 0n;
-      const qtyClearingGrni6 = unbilledReceivedQty6 < billQty6 ? unbilledReceivedQty6 : billQty6;
-      const qtyAwaitingGr6 = billQty6 - qtyClearingGrni6;
+    const unbilledReceivedQty6 = prevReceived6 > prevBilled6 ? prevReceived6 - prevBilled6 : 0n;
+    const qtyClearingGrni6 = unbilledReceivedQty6 < billQty6 ? unbilledReceivedQty6 : billQty6;
+    const qtyAwaitingGr6 = billQty6 - qtyClearingGrni6;
 
-      if (qtyClearingGrni6 > 0n) {
-        receivedUnbilledBase4 =
-          qtyClearingGrni6 === billQty6
-            ? amountBase4
-            : divRoundBigInt(amountBase4 * qtyClearingGrni6, billQty6, ctx.roundingMode);
-      }
+    if (qtyClearingGrni6 > 0n) {
+      receivedUnbilledBase4 =
+        qtyClearingGrni6 === billQty6
+          ? amountBase4
+          : divRoundBigInt(amountBase4 * qtyClearingGrni6, billQty6, ctx.roundingMode);
+
+      // Reconcile against the actual Goods Receipt unit cost that accrued 2055 GRNI.
+      const grnAgg = await tx.query<{ qty: string; val: string }>(
+        `SELECT COALESCE(SUM(grl.quantity_received), 0)::text AS qty,
+                COALESCE(SUM(grl.quantity_received * grl.unit_cost), 0)::text AS val
+           FROM goods_receipt_lines grl
+           JOIN goods_receipts gr
+             ON gr.company_id = grl.company_id AND gr.id = grl.goods_receipt_id
+          WHERE gr.company_id = $1 AND grl.po_line_id = $2 AND gr.status <> 'voided'`,
+        [companyId, Number(poLine.id)]
+      );
+      const grnQty6 = parseDecimal6(grnAgg.rows[0]?.qty ?? '0');
+      const grnVal6 = parseDecimal6(grnAgg.rows[0]?.val ?? '0');
+      grnExpectedUnitCost6 =
+        grnQty6 > 0n
+          ? divRoundBigInt(grnVal6 * 1000000n, grnQty6, ctx.roundingMode)
+          : parseDecimal6(poLine.rate);
+      const grnRate4 = divRoundBigInt(grnExpectedUnitCost6, 100n, ctx.roundingMode);
+      const grnForeign4 = multiplyQty6ByRate4(qtyClearingGrni6, grnRate4, ctx.roundingMode);
+      grnAccruedBase4 = convertForeign4ToBase4(grnForeign4, fx.rate6, ctx.roundingMode);
+      priceVarianceBase4 = receivedUnbilledBase4 - grnAccruedBase4;
+    }
+
+    if (isStocked) {
       awaitingReceiptBase4 = amountBase4 - receivedUnbilledBase4;
       if (qtyAwaitingGr6 > 0n) anyAwaitingReceipt = true;
       expenseAcct = awaitingReceiptBase4 > 0n ? ctx.purchasesInTransit1210 : ctx.grni2055;
     } else {
-      expenseDirectBase4 = amountBase4;
+      expenseDirectBase4 = amountBase4 - receivedUnbilledBase4;
+      if (qtyClearingGrni6 === billQty6) expenseAcct = ctx.grni2055;
     }
 
     foreignTotal4 += amountForeign4;
@@ -806,6 +839,9 @@ export async function createSupplierBillFromPo(
       classId: poLine.class_id !== null ? Number(poLine.class_id) : null,
       newBilledQty6: prevBilled6 + billQty6,
       receivedUnbilledBase4,
+      grnAccruedBase4,
+      priceVarianceBase4,
+      grnExpectedUnitCost6,
       awaitingReceiptBase4,
       expenseDirectBase4,
     });
@@ -856,6 +892,14 @@ export async function createSupplierBillFromPo(
 
   const debitsByAccount = new Map<number, bigint>();
   let totalUseTax4 = 0n;
+  let totalPriceVariance4 = 0n;
+  const priceDiscrepancies: Array<{
+    lineIndex: number;
+    poLineId: number;
+    expectedUnitCost6: bigint;
+    actualUnitCost6: bigint;
+    variance4: bigint;
+  }> = [];
 
   for (let i = 0; i < preparedLines.length; i++) {
     const l = preparedLines[i];
@@ -888,11 +932,21 @@ export async function createSupplierBillFromPo(
       [companyId, l.poLineId, formatDecimal6(l.newBilledQty6), formatDecimal4(l.amountBase4)]
     );
 
-    if (l.receivedUnbilledBase4 > 0n) {
+    if (l.grnAccruedBase4 > 0n) {
       debitsByAccount.set(
         ctx.grni2055,
-        (debitsByAccount.get(ctx.grni2055) ?? 0n) + l.receivedUnbilledBase4
+        (debitsByAccount.get(ctx.grni2055) ?? 0n) + l.grnAccruedBase4
       );
+    }
+    if (l.priceVarianceBase4 !== 0n) {
+      totalPriceVariance4 += l.priceVarianceBase4;
+      priceDiscrepancies.push({
+        lineIndex: i + 1,
+        poLineId: l.poLineId,
+        expectedUnitCost6: l.grnExpectedUnitCost6,
+        actualUnitCost6: l.unitCost6,
+        variance4: l.priceVarianceBase4,
+      });
     }
     if (l.awaitingReceiptBase4 > 0n) {
       debitsByAccount.set(
@@ -927,6 +981,32 @@ export async function createSupplierBillFromPo(
       });
     }
   }
+  if (totalPriceVariance4 !== 0n) {
+    const ppvRes = await tx.query<{ id: number }>(
+      `SELECT id FROM accounts WHERE company_id = $1 AND code = '5120' LIMIT 1`,
+      [companyId]
+    );
+    const ppvAccountId = ppvRes.rows[0]?.id
+      ? Number(ppvRes.rows[0].id)
+      : (
+          await createAccount(tx, companyId, actor, {
+            code: '5120',
+            name: 'Purchase Price Variance',
+            accountType: 'CostOfGoodsSold',
+            detailType: 'cost_of_goods_sold',
+            description: 'Controlled variance between Goods Receipt cost and Supplier Bill price',
+          })
+        ).id;
+    const absVar4 = totalPriceVariance4 < 0n ? -totalPriceVariance4 : totalPriceVariance4;
+    jeLines.push({
+      accountId: ppvAccountId,
+      debit: totalPriceVariance4 > 0n ? formatDecimal4(absVar4) : '0.0000',
+      credit: totalPriceVariance4 < 0n ? formatDecimal4(absVar4) : '0.0000',
+      description: `Purchase price variance — Bill ${billNumber} (PO ${po.po_number})`,
+      partyType: 'vendor',
+      partyId: Number(po.vendor_id),
+    });
+  }
   jeLines.push({
     accountId: ctx.ap2000,
     debit: '0.0000',
@@ -954,10 +1034,39 @@ export async function createSupplierBillFromPo(
     lines: jeLines,
   });
 
-  await tx.query(
-    `UPDATE bills SET journal_txn_id = $3 WHERE company_id = $1 AND id = $2`,
-    [companyId, billId, posted.transaction.id]
-  );
+  if (priceDiscrepancies.length > 0) {
+    await tx.query(
+      `UPDATE bills
+          SET journal_txn_id = $3,
+              match_status = 'variance_held',
+              payment_hold = TRUE,
+              payment_hold_reason = 'Supplier bill price differs from Goods Receipt cost; review 3-way match or apply controlled landed-cost adjustment.'
+        WHERE company_id = $1 AND id = $2`,
+      [companyId, billId, posted.transaction.id]
+    );
+    for (const d of priceDiscrepancies) {
+      await tx.query(
+        `INSERT INTO bill_match_discrepancies (
+           company_id, bill_id, po_id, grn_id, line_index, variance_type,
+           expected_value, actual_value, delta_amount
+         ) VALUES ($1, $2, $3, NULL, $4, 'price', $5::NUMERIC(19,4), $6::NUMERIC(19,4), $7::NUMERIC(19,4))`,
+        [
+          companyId,
+          billId,
+          poId,
+          d.lineIndex,
+          formatDecimal4(divRoundBigInt(d.expectedUnitCost6, 100n, ctx.roundingMode)),
+          formatDecimal4(divRoundBigInt(d.actualUnitCost6, 100n, ctx.roundingMode)),
+          formatDecimal4(d.variance4),
+        ]
+      );
+    }
+  } else {
+    await tx.query(
+      `UPDATE bills SET journal_txn_id = $3 WHERE company_id = $1 AND id = $2`,
+      [companyId, billId, posted.transaction.id]
+    );
+  }
 
   await recalculateVendorBalance(tx, companyId, Number(po.vendor_id));
 
@@ -1246,13 +1355,15 @@ export async function recordGoodsReceipt(
       const itRes = await tx.query<{
         id: number;
         item_type: string;
+        is_stock_managed: boolean;
         on_hand: string;
         avg_cost: string;
         unit_cost: string;
         conversion_factor: string;
         asset_account_id: number;
       }>(
-        `SELECT id, item_type, on_hand::text, avg_cost::text, unit_cost::text,
+        `SELECT id, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed,
+                on_hand::text, avg_cost::text, unit_cost::text,
                 COALESCE(conversion_factor, 1)::text AS conversion_factor, asset_account_id
            FROM inventory_items
           WHERE company_id = $1 AND id = $2
@@ -1261,7 +1372,7 @@ export async function recordGoodsReceipt(
       );
       if (itRes.rows.length > 0) {
         const it = itRes.rows[0];
-        if (['raw_material', 'stationery'].includes(it.item_type)) {
+        if (isStockManagedCategory(it.item_type, it.is_stock_managed)) {
           debitAccountId = Number(it.asset_account_id) || ctx.inventory1200;
           const conv6 = parseDecimal6(it.conversion_factor || '1') || 1000000n;
           const addedUsage6 = convertPurchaseToInventoryQty6(receiveQty6, conv6, ctx.roundingMode);
@@ -1299,11 +1410,24 @@ export async function recordGoodsReceipt(
             ]
           );
 
+          const receivedLot = await createLotOnReceipt(tx, companyId, actor, {
+            itemId,
+            quantityBase: formatDecimal6(addedUsage6),
+            unitCostBase: formatDecimal6(unitCostUsage6),
+            landedTotalCost: formatDecimal4(receiptVal4),
+            purchaseUnitPrice: formatDecimal6(unitCost6),
+            sourceType: 'goods_receipt',
+            sourceId: grId,
+            goodsReceiptId: grId,
+            purchaseOrderId: Number(po.id),
+            supplierId: Number(po.vendor_id),
+            notes: `Goods receipt ${receiptNumber}`,
+          });
           await tx.query(
             `INSERT INTO inventory_movements (
                company_id, item_id, movement_type, quantity_delta, unit_cost,
-               balance_qty, balance_avg_cost, source_type, source_id
-             ) VALUES ($1, $2, 'purchase', $3::NUMERIC(19,6), $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), 'goods_receipt', $7)`,
+               balance_qty, balance_avg_cost, source_type, source_id, lot_id
+             ) VALUES ($1, $2, 'purchase', $3::NUMERIC(19,6), $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), 'goods_receipt', $7, $8)`,
             [
               companyId,
               itemId,
@@ -1312,6 +1436,7 @@ export async function recordGoodsReceipt(
               formatDecimal6(newQty6),
               formatDecimal6(newAvg6),
               grId,
+              receivedLot?.id ?? null,
             ]
           );
 

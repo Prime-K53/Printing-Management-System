@@ -924,17 +924,9 @@
   animation: kpi-value-slide 0.65s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
-/* Top bar company name � always full, wrap on small screens */
-.hdr-brand-text {
-  max-width: none;
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
+/* Top bar company name: single line with an ellipsis, sized per breakpoint in
+   shell.css (.hdr-brand-text). The earlier "always full, wrap on small screens"
+   rule was removed — wrapping grew the 52px row into a multi-line bar. */
 
-/* Tablet: hide initials, show full company name */
-@media (min-width: 768px) and (max-width: 1024px) {
-  .hdr-brand-mark { display: none; }
-  .hdr-brand-text { max-width: none; white-space: normal; overflow-wrap: anywhere; }
-}
+/* Tablet: the lockup keeps the initials tile and truncates the name the same
+   way the phone and desktop layouts do. */

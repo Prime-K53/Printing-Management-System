@@ -1064,6 +1064,7 @@ export const commercialApi = {
     sku?: string;
     autoGenerateSku?: boolean;
     itemType: string;
+    isStockManaged?: boolean;
     description?: string | null;
     unitCost?: string | number;
     purchaseUnitCost?: string | number;
@@ -1176,6 +1177,7 @@ export const commercialApi = {
       cogsAccountId?: number | null;
       incomeAccountId?: number | null;
       assetAccountId?: number | null;
+      isStockManaged?: boolean;
     }
   ) {
     const d = await requestJson<{ item: any }>(`/api/inventory/${id}`, {
@@ -1200,6 +1202,9 @@ export const commercialApi = {
       counterAccountId?: number | null;
       unitCost?: string | number | null;
       approvalRequestId?: number | null;
+      location?: string | null;
+      manualLotAllocations?: Array<{ lotId: number; quantityBase: string | number }> | null;
+      overrideReason?: string | null;
     }
   ) {
     // 201 → { adjustment } on success; 202 → { approvalRequired, approvalRequest,
@@ -1437,6 +1442,9 @@ export const commercialApi = {
       idempotencyKey?: string;
       jobReference?: string | null;
       scrapType?: string | null;
+      location?: string | null;
+      manualLotAllocations?: Array<{ lotId: number; quantityBase: string | number }> | null;
+      overrideReason?: string | null;
     }
   ) {
     const d = await requestJson<{ damage: any }>(`/api/inventory/${id}/damage`, {
@@ -1448,7 +1456,16 @@ export const commercialApi = {
   },
   async recordScrapWriteOff(
     id: number,
-    payload: { quantity: string | number; reason?: string | null; reasonCode?: string | null; jobReference?: string | null; damageDate?: string | null }
+    payload: {
+      quantity: string | number;
+      reason?: string | null;
+      reasonCode?: string | null;
+      jobReference?: string | null;
+      damageDate?: string | null;
+      location?: string | null;
+      manualLotAllocations?: Array<{ lotId: number; quantityBase: string | number }> | null;
+      overrideReason?: string | null;
+    }
   ) {
     const d = await requestJson<{ scrap: any }>(`/api/inventory/${id}/scrap`, {
       method: 'POST',
@@ -1485,6 +1502,47 @@ export const commercialApi = {
     const qs = itemId ? `?itemId=${encodeURIComponent(String(itemId))}` : '';
     const d = await requestJson<{ lots: any[] }>(`/api/inventory/lots${qs}`);
     return d.lots || [];
+  },
+  async getFifoValuation(params?: { itemId?: number; location?: string }) {
+    const qs = buildQuery(params ?? {});
+    return requestJson<{ totalValuation: string; items: any[]; lots: any[]; glBalance: string; glVariance: string }>(
+      `/api/inventory/fifo-valuation${qs}`
+    );
+  },
+  async getItemFifoLots(itemId: number) {
+    return requestJson<{
+      lots: any[];
+      allocations: any[];
+      costAdjustments: any[];
+      oldestOpenLot: any | null;
+      latestLot: any | null;
+      valuationTotal: string | null;
+    }>(`/api/inventory/${itemId}/lots`);
+  },
+  async applyLotLandedCost(
+    lotId: number,
+    payload: {
+      adjustmentType?: 'freight' | 'duty' | 'tax' | 'discount' | 'vendor_price_variance' | 'other_landed';
+      totalAdjustmentAmount: string | number;
+      reason: string;
+      offsetAccountId?: number | null;
+      txnDate?: string | null;
+    }
+  ) {
+    const d = await requestJson<{ adjustment: any }>(`/api/inventory/lots/${lotId}/landed-cost`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d.adjustment;
+  },
+  async migrateOpeningLots(payload?: { asOfDate?: string; offsetAccountId?: number | null }) {
+    const d = await requestJson<any>('/api/inventory/migrate-opening-lots', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+    emitAccountingUpdated();
+    return d;
   },
   async createInventoryLot(payload: { itemId: number; lotNumber: string; supplierRollId?: string | null; paperGrain?: string | null; receiptDate?: string | null; expiryDate?: string | null; quantityOnHand?: string | number | null }) {
     const d = await requestJson<{ lot: any }>('/api/inventory/lots', { method: 'POST', body: JSON.stringify(payload) });

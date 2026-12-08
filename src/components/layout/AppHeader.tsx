@@ -238,7 +238,7 @@ export const AppHeader: React.FC = () => {
                 .slice(0, 2)
                 .toUpperCase()}
             </span>
-            <span className="hdr-brand-text whitespace-normal break-words">
+            <span className="hdr-brand-text">
               {companyIdentity.company?.name || activeCompany?.name || 'Printing Management System'}
             </span>
           </button>

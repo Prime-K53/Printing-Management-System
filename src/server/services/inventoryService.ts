@@ -24,6 +24,7 @@ import {
   evaluateApprovalGate,
   type ApprovalRequestRow,
 } from './approvalService.ts';
+import { allocateFifoForIssue, createLotOnReceipt } from './fifoLotService.ts';
 
 /**
  * Server-side inventory master data and perpetual-inventory adjustments.
@@ -48,6 +49,11 @@ export interface AdjustInventoryInput {
    * policy is enabled and the write-off value meets its threshold.
    */
   approvalRequestId?: number | null;
+  /** Storage location the adjustment applies to (defaults to the item's). */
+  location?: string | null;
+  /** Permission-controlled manual FIFO lot override; requires overrideReason. */
+  manualLotAllocations?: Array<{ lotId: number; qty?: string | number; quantityBase?: string | number }> | null;
+  overrideReason?: string | null;
 }
 
 /**
@@ -297,6 +303,27 @@ export async function adjustInventoryStock(
     approvalRequestId = gate.request?.id ?? approvalRequestId;
   }
 
+  // A decrease is a FIFO stock issue: the authoritative cost comes from the
+  // oldest open lots, not from the item's current average cost.
+  let effectiveUnitCost6 = unitCost6;
+  let effectiveValue4 = value4;
+  let fifoAllocations: Array<{ lotId: number; qty: string }> = [];
+  if (direction === -1) {
+    const allocation = await allocateFifoForIssue(tx, companyId, actor, {
+      itemId: id,
+      quantityBase: formatDecimal6(-delta6),
+      sourceType: 'inventory_adjustment',
+      sourceId: id,
+      location: input.location || item.location,
+      manualLotAllocations: input.manualLotAllocations,
+      overrideReason: input.overrideReason,
+    });
+    effectiveUnitCost6 = parseDecimal6(allocation.unitCostBase);
+    effectiveValue4 = round6To4(mulRound6(delta6, effectiveUnitCost6));
+    fifoAllocations = allocation.allocations.map(a => ({ lotId: a.lotId, qty: a.qtyBase }));
+  }
+  const effectiveAbsValue4 = effectiveValue4 < 0n ? -effectiveValue4 : effectiveValue4;
+
   const posted = await postJournalEntry(tx, companyId, actor, {
     txnDate: adjDate,
     description,
@@ -308,12 +335,12 @@ export async function adjustInventoryStock(
     lines:
       direction === 1
         ? [
-            { accountId: Number(item.asset_account_id), debit: formatDecimal4(absValue4), description },
-            { accountId: counterAccountId, credit: formatDecimal4(absValue4), description: 'Inventory gain (found stock)' },
+            { accountId: Number(item.asset_account_id), debit: formatDecimal4(effectiveAbsValue4), description },
+            { accountId: counterAccountId, credit: formatDecimal4(effectiveAbsValue4), description: 'Inventory gain (found stock)' },
           ]
         : [
-            { accountId: Number(item.asset_account_id), credit: formatDecimal4(absValue4), description },
-            { accountId: counterAccountId, debit: formatDecimal4(absValue4), description: 'Inventory shrinkage / write-off' },
+            { accountId: Number(item.asset_account_id), credit: formatDecimal4(effectiveAbsValue4), description },
+            { accountId: counterAccountId, debit: formatDecimal4(effectiveAbsValue4), description: 'Inventory shrinkage / write-off' },
           ],
   });
 
@@ -323,11 +350,11 @@ export async function adjustInventoryStock(
           currentQty6: prevOnHand6,
           currentAvgCost6: currentAuthoritativeUsageCost6,
           receivedQty6: delta6,
-          receivedTotalCost6: scale4To6(absValue4),
+          receivedTotalCost6: scale4To6(effectiveAbsValue4),
         })
       : parseDecimal6(item.avg_cost || '0') > 0n
         ? parseDecimal6(item.avg_cost)
-        : unitCost6;
+        : effectiveUnitCost6;
 
   await tx.query(
     `UPDATE inventory_items
@@ -335,7 +362,7 @@ export async function adjustInventoryStock(
             avg_cost = $4::NUMERIC(19,6),
             unit_cost = CASE WHEN $5::NUMERIC(19,6) > 0 AND unit_cost = 0 THEN $5::NUMERIC(19,6) ELSE unit_cost END
       WHERE company_id = $1 AND id = $2`,
-    [companyId, id, formatDecimal6(nextOnHand6), formatDecimal6(nextAvg6), formatDecimal6(unitCost6)]
+    [companyId, id, formatDecimal6(nextOnHand6), formatDecimal6(nextAvg6), formatDecimal6(effectiveUnitCost6)]
   );
 
   // Keep the per-location balance in sync with on_hand (G1): apply the same
@@ -374,7 +401,7 @@ export async function adjustInventoryStock(
       companyId,
       id,
       formatDecimal6(delta6),
-      formatDecimal6(unitCost6),
+      formatDecimal6(effectiveUnitCost6),
       formatDecimal6(nextOnHand6),
       formatDecimal6(nextAvg6),
       posted.transaction.id,
@@ -389,6 +416,21 @@ export async function adjustInventoryStock(
      RETURNING id`,
     [companyId, adjDate, reason, posted.transaction.id, actor.userId]
   );
+
+  // An increase creates a new costed adjustment lot; its original cost is the
+  // staff-approved adjustment unit cost, never a later replacement price.
+  if (direction === 1) {
+    await createLotOnReceipt(tx, companyId, actor, {
+      itemId: id,
+      quantityBase: formatDecimal6(delta6),
+      landedTotalCost: formatDecimal4(effectiveValue4),
+      unitCostBase: formatDecimal6(effectiveUnitCost6),
+      sourceType: 'inventory_adjustment',
+      sourceId: Number(adjIns.rows[0].id),
+      location: input.location || item.location || 'Main',
+      notes: reason,
+    });
+  }
 
   if (approvalRequestId) {
     await consumeApprovalRequest(
@@ -413,9 +455,10 @@ export async function adjustInventoryStock(
       quantityDelta: formatDecimal4(delta4),
       onHandBefore: item.on_hand,
       onHandAfter: formatDecimal4(nextOnHand4),
-      value: formatDecimal4(value4),
+      value: formatDecimal4(effectiveValue4),
       reason,
       journalTransactionId: posted.transaction.id,
+      fifoAllocations,
     },
   });
 
@@ -427,8 +470,8 @@ export async function adjustInventoryStock(
     quantityDelta: formatDecimal4(delta4),
     onHandBefore: item.on_hand,
     onHandAfter: formatDecimal4(nextOnHand4),
-    unitCost: formatDecimal4(round6To4(unitCost6)),
-    value: formatDecimal4(value4),
+    unitCost: formatDecimal4(round6To4(effectiveUnitCost6)),
+    value: formatDecimal4(effectiveValue4),
     counterAccountId,
     journalTransactionId: posted.transaction.id,
     entryNumber: posted.transaction.entryNumber,
@@ -452,6 +495,7 @@ export interface UpdateInventoryItemInput {
   cogsAccountId?: number | null;
   incomeAccountId?: number | null;
   assetAccountId?: number | null;
+  isStockManaged?: boolean;
 }
 
 export async function updateInventoryItem(
@@ -645,9 +689,15 @@ export async function updateInventoryItem(
   const incomeAccountId = await resolveAccount(input.incomeAccountId, item.income_account_id ?? null, 'Income account');
   const assetAccountId = await resolveAccount(input.assetAccountId, item.asset_account_id ?? null, 'Asset account');
 
+  const isStockManaged =
+    input.isStockManaged === undefined
+      ? Boolean(item.is_stock_managed ?? ['raw_material', 'stationery'].includes(item.item_type))
+      : Boolean(input.isStockManaged);
+
   const updated = await tx.query<Record<string, any>>(
     `UPDATE inventory_items
-        SET sku = $11,
+        SET is_stock_managed = $18,
+            sku = $11,
             name = $3,
             description = $4,
             reorder_point = $5::NUMERIC(19,6),
@@ -685,6 +735,7 @@ export async function updateInventoryItem(
       assetAccountId,
       purchaseUnitCost,
       avgCost,
+      isStockManaged,
     ]
   );
 
@@ -915,24 +966,43 @@ export async function updateInventoryLot(
 ): Promise<any> {
   const id = Number(lotId);
   if (!Number.isInteger(id) || id <= 0) throw new AccountingError(400, 'Invalid lot id', 'INVALID_LOT_ID');
-  const lotRes = await tx.query<{ id: number; lot_number: string }>(
-    `SELECT id, lot_number FROM inventory_lots WHERE company_id=$1 AND id=$2 FOR UPDATE`,
+  const lotRes = await tx.query<{
+    id: number;
+    lot_number: string;
+    source_type: string | null;
+    received_qty_base: string | null;
+    remaining_qty_base: string | null;
+  }>(
+    `SELECT id, lot_number, source_type, received_qty_base::text, remaining_qty_base::text
+       FROM inventory_lots WHERE company_id=$1 AND id=$2 FOR UPDATE`,
     [companyId, id]
   );
   if (!lotRes.rows.length) throw new AccountingError(404, 'Lot not found', 'LOT_NOT_FOUND');
-  const lotNumber = input.lotNumber != null ? String(input.lotNumber).trim() : lotRes.rows[0].lot_number;
+  const existing = lotRes.rows[0];
+  const lotNumber = input.lotNumber != null ? String(input.lotNumber).trim() : existing.lot_number;
   if (!lotNumber) throw new AccountingError(400, 'Lot number is required', 'LOT_NUMBER_REQUIRED');
   const qty = input.quantityOnHand != null ? parseDecimal4(input.quantityOnHand) : null;
   if (qty != null && qty < 0n) throw new AccountingError(400, 'Quantity on hand cannot be negative', 'NEGATIVE_LOT_QTY');
+  const isPostedLot =
+    Boolean(existing.source_type && existing.source_type !== 'manual_lot') ||
+    parseDecimal4(existing.received_qty_base ?? '0') > 0n;
+  if (qty != null && isPostedLot && qty !== parseDecimal4(existing.remaining_qty_base ?? '0')) {
+    throw new AccountingError(
+      409,
+      'Posted lot quantities cannot be edited directly; use stock adjustments, transfers, or landed-cost adjustments.',
+      'LOT_QTY_IMMUTABLE'
+    );
+  }
   const r = await tx.query(
     `UPDATE inventory_lots
         SET lot_number = $3,
             quantity_on_hand = COALESCE($4::NUMERIC(19,6), quantity_on_hand),
+            remaining_qty_base = COALESCE($4::NUMERIC(19,6), remaining_qty_base),
             expiry_date = $5::DATE,
             updated_at = now()
       WHERE company_id=$1 AND id=$2
       RETURNING id, lot_number, quantity_on_hand::text, expiry_date::text`,
-    [companyId, id, lotNumber, qty != null ? formatDecimal4(qty) : null, input.expiryDate ?? null]
+    [companyId, id, lotNumber, qty != null && !isPostedLot ? formatDecimal4(qty) : null, input.expiryDate ?? null]
   );
   await writeAuditLog(tx, { companyId, actorUserId: actor.userId, actorUsername: actor.username, action: 'INVENTORY_LOT_UPDATED', tableName: 'inventory_lots', recordId: id, newValues: { lotNumber } });
   return r.rows[0];
@@ -947,7 +1017,10 @@ export async function voidInventoryLot(
   const id = Number(lotId);
   if (!Number.isInteger(id) || id <= 0) throw new AccountingError(400, 'Invalid lot id', 'INVALID_LOT_ID');
   const del = await tx.query<{ id: number }>(
-    `DELETE FROM inventory_lots WHERE company_id=$1 AND id=$2 AND quantity_on_hand = 0 RETURNING id`,
+    `UPDATE inventory_lots
+        SET lot_status = 'voided', remaining_qty_base = 0, quantity_on_hand = 0
+      WHERE company_id=$1 AND id=$2 AND remaining_qty_base = 0
+      RETURNING id`,
     [companyId, id]
   );
   if (!del.rows.length) throw new AccountingError(409, 'Only empty lots (quantity 0) can be voided', 'LOT_NOT_EMPTY');

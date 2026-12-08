@@ -47,6 +47,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Stock-managed toggle (mandatory for raw_material & stationery, opt-in for manufactured printed_product)
+  const [isStockManaged, setIsStockManaged] = useState(false);
+
   // Raw material unit conversion
   const [purchaseUnit, setPurchaseUnit] = useState('Ream');
   const [usageUnit, setUsageUnit] = useState('Sheet');
@@ -94,6 +97,12 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
   useEffect(() => {
     if (!editItem) return;
     setType(editItem.type as ItemType);
+    setIsStockManaged(
+      Boolean(
+        editItem.isStockManaged ??
+          (editItem.type === 'raw_material' || editItem.type === 'stationery')
+      )
+    );
     setSku(editItem.sku);
     setName(editItem.name);
     setDescription(editItem.description || '');
@@ -123,7 +132,10 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
   if (!open) return null;
 
-  const isStocked = type === 'raw_material' || type === 'stationery';
+  const isStocked =
+    type === 'raw_material' ||
+    type === 'stationery' ||
+    (type === 'printed_product' && isStockManaged);
   const isInvoiceable = type !== 'raw_material';
   const supportsBom = type === 'printed_product' || type === 'printing_service';
   const supportsVariants = type === 'stationery' || type === 'printed_product';
@@ -206,6 +218,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           sku: sku.trim(),
           name: name.trim(),
           description: description.trim() || null,
+          isStockManaged: isStocked,
           reorderPoint: isStocked ? reorderPoint : 0,
           unitCost: type === 'stationery' ? effectiveUnitCost : undefined,
           purchaseUnitCost: type === 'raw_material' ? effectiveUnitCost : undefined,
@@ -256,6 +269,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
         sku: sku.trim(),
         autoGenerateSku: true,
         itemType: type,
+        isStockManaged: isStocked,
         description,
         unitCost: type === 'raw_material' ? undefined : effectiveUnitCost,
         purchaseUnitCost: type === 'raw_material' ? effectiveUnitCost : undefined,
@@ -377,15 +391,36 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand-700 dark:text-brand-600" />
             <span>
               {type === 'raw_material' &&
-                'Raw materials are bought in bulk units (for example reams or cartridges) and converted automatically into usage units (for example sheets or impressions). They are for internal use only.'}
+                'Raw materials are bought in bulk units (reams/cartridges), converted into usage units, and tracked across perpetual FIFO lots. Internal use only.'}
               {type === 'printed_product' &&
-                'Printed products hold zero stock. Cost is driven automatically by raw-material BOMs while the selling price is entered manually. Variants are supported.'}
+                (isStockManaged
+                  ? 'Stock-managed manufactured goods track finished-goods FIFO lots created from production completions and are issued on FIFO cost when sold.'
+                  : 'Made-to-order printed products hold zero stock. Advisory cost is driven by raw-material BOMs while actual job costing uses FIFO raw material lots.')}
               {type === 'stationery' &&
-                'Stationery items are purchased for resale, tracked on hand (with optional variants such as 1-quire or 2-quire) and sold directly on invoices.'}
+                'Stationery items are purchased for resale, tracked on hand with perpetual FIFO lot costing, and sold directly on invoices.'}
               {type === 'printing_service' &&
-                'Printing services (for example quick photocopy or type and print) derive material cost from raw materials while the selling price is entered manually.'}
+                'Non-stock printing services derive optional material estimates from raw materials while the selling price is entered manually.'}
             </span>
           </div>
+
+          {type === 'printed_product' && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-white/10 dark:bg-white/[0.03]">
+              <input
+                type="checkbox"
+                checked={isStockManaged}
+                onChange={e => setIsStockManaged(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
+              />
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  Hold in stock as FIFO finished goods
+                </div>
+                <div className="text-2xs text-slate-500 dark:text-slate-400">
+                  Enable when this manufactured product is produced into finished-goods inventory lots before sale. Keep unchecked for made-to-order jobs.
+                </div>
+              </div>
+            </label>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">

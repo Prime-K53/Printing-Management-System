@@ -61,7 +61,9 @@ export function createReportsRouter(db: ServerDatabase): Router {
       const report = await db.withCompanyDb(req.auth!.companyId, tx =>
         getPrintingSpoilageReport(tx, req.auth!.companyId, dateOptions(req))
       );
-      return res.json({ report });
+      // Keep the historical flat shape (including totals) alongside the
+      // current { report } envelope.
+      return res.json({ ...((report as any).totals || {}), ...report, report });
     } catch (err) {
       return handleError(res, err);
     }

@@ -1,7 +1,9 @@
 import type { Transaction } from '@electric-sql/pglite';
 import { AccountingError, postJournalEntry, reverseJournalEntry, type ActorContext } from './accountingEngine.ts';
 import { formatDecimal4, parseDecimal4 } from '../lib/decimal.ts';
+import { formatDecimal6, parseDecimal6 } from './commercialHelpers.ts';
 import { writeAuditLog } from '../audit.ts';
+import { allocateFifoForIssue, createLotOnReceipt, transferLotsFifo } from './fifoLotService.ts';
 import { resolveCounterAccountId } from './inventoryService.ts';
 import { getConfiguredDefaultLocation } from './settingsService.ts';
 
@@ -150,6 +152,9 @@ async function requireStockedItem(
             avg_cost::text   AS avg_cost,
             on_hand::text    AS on_hand,
             COALESCE(reserved_qty, 0)::text AS reserved_qty,
+            COALESCE(conversion_factor, 1)::text AS conversion_factor,
+            usage_unit, purchase_unit,
+            COALESCE(is_stock_managed, FALSE) AS is_stock_managed,
             asset_account_id, location
        FROM inventory_items
       WHERE company_id = $1 AND id = $2
@@ -184,6 +189,11 @@ export interface RecordDamageInput {
   idempotencyKey?: string | null;
   jobReference?: string | null;
   scrapType?: string | null;
+  /** Storage location to write the damage off from (defaults to the item's). */
+  location?: string | null;
+  /** Permission-controlled manual FIFO override; requires overrideReason. */
+  manualLotAllocations?: Array<{ lotId: number; qty?: string | number; quantityBase?: string | number }> | null;
+  overrideReason?: string | null;
 }
 
 /**
@@ -224,15 +234,21 @@ export async function recordStockDamage(
     );
   }
 
-  const unitCost4 =
-    input.unitCost !== undefined && input.unitCost !== null
-      ? parseDecimal4(input.unitCost)
-      : parseDecimal4(item.avg_cost) || parseDecimal4(item.unit_cost);
+  // Authoritative cost of a write-off is the FIFO cost of the lots consumed.
+  const fifoAllocation = await allocateFifoForIssue(tx, companyId, actor, {
+    itemId: Number(item.id),
+    quantityBase: formatDecimal6(qty4 * 100n),
+    sourceType: 'stock_damage',
+    sourceId: Number(item.id),
+    location: input.location || (item as any).location || null,
+    manualLotAllocations: input.manualLotAllocations || null,
+    overrideReason: input.overrideReason || null,
+  });
+  const value4 = parseDecimal4(fifoAllocation.totalCost);
+  const unitCost4 = qty4 > 0n ? (value4 * 10000n) / qty4 : 0n;
   if (unitCost4 < 0n) {
     throw new AccountingError(400, 'Unit cost cannot be negative', 'INVALID_UNIT_COST');
   }
-
-  const value4 = (qty4 * unitCost4) / 10000n;
   if (value4 === 0n) {
     throw new AccountingError(400, 'Damage has no monetary value', 'ZERO_VALUE_DAMAGE');
   }
@@ -523,6 +539,16 @@ export async function transferStock(
       [companyId, itemId, formatDecimal4(qty4), formatDecimal4(unitCost4), formatDecimal4(onHand4), formatDecimal4(unitCost4), transferId, dstLocation]
     );
 
+    // Preserve lot identity and unit cost across the location move.
+    await transferLotsFifo(tx, companyId, actor, {
+      itemId,
+      quantityBase: formatDecimal6(qty4 * 100n),
+      fromLocation,
+      toLocation: dstLocation,
+      sourceId: transferId,
+      lotId: raw.lotId ? Number(raw.lotId) : null,
+    });
+
     await assertLocationBalancesReconcile(tx, companyId, itemId, onHand4, String(item.sku));
 
     applied.push({
@@ -790,6 +816,27 @@ export async function postStockCount(
       );
     }
 
+    // A negative count variance is a FIFO issue; a positive variance creates a
+    // new, explicitly costed adjustment layer.
+    let effectiveUnitCost4 = unitCost4;
+    let effectiveValue4: bigint | null = null;
+    if (variance4 < 0n) {
+      const alloc = await allocateFifoForIssue(tx, companyId, actor, {
+        itemId: Number(item.id),
+        quantityBase: formatDecimal6(-variance4 * 100n),
+        sourceType: 'stock_count',
+        sourceId: id,
+        location: item.location || defaultLoc,
+      });
+      const allocCost4 = parseDecimal4(alloc.totalCost);
+      effectiveValue4 = -allocCost4;
+      effectiveUnitCost4 = (-variance4) > 0n ? (allocCost4 * 10000n) / (-variance4) : 0n;
+      await tx.query(
+        `UPDATE stock_count_lines SET unit_cost = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
+        [companyId, Number(row.id), formatDecimal4(effectiveUnitCost4)]
+      );
+    }
+
     await tx.query(
       `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6)
         WHERE company_id = $1 AND id = $2`,
@@ -831,15 +878,28 @@ export async function postStockCount(
         companyId,
         item.id,
         formatDecimal4(variance4),
-        formatDecimal4(unitCost4),
+        formatDecimal4(effectiveUnitCost4),
         formatDecimal4(nextOnHand4),
-        formatDecimal4(unitCost4),
+        formatDecimal4(effectiveUnitCost4),
         id,
         item.location || defaultLoc,
       ]
     );
 
-    const value4 = (variance4 * unitCost4) / 10000n;
+    const value4 =
+      effectiveValue4 !== null ? effectiveValue4 : (variance4 * effectiveUnitCost4) / 10000n;
+    if (variance4 > 0n) {
+      await createLotOnReceipt(tx, companyId, actor, {
+        itemId: Number(item.id),
+        quantityBase: formatDecimal6(variance4 * 100n),
+        unitCostBase: formatDecimal6(parseDecimal4(formatDecimal4(effectiveUnitCost4)) * 100n),
+        landedTotalCost: formatDecimal4(value4),
+        sourceType: 'stock_count',
+        sourceId: id,
+        location: item.location || defaultLoc,
+        notes: 'Stock count gain',
+      });
+    }
     netVariance4 += value4;
 
     if (value4 !== 0n) {
@@ -862,7 +922,7 @@ export async function postStockCount(
       name: item.name,
       systemQty: row.system_qty,
       countedQty: row.counted_qty,
-      unitCost: formatDecimal4(unitCost4),
+      unitCost: formatDecimal4(effectiveUnitCost4),
       varianceQty: formatDecimal4(variance4),
       value: formatDecimal4(value4),
     });
@@ -1160,6 +1220,14 @@ export async function receiveStockTransfer(
       [companyId, itemId, formatDecimal4(receiveQty4), formatDecimal4(unitCost4), formatDecimal4(onHand4), formatDecimal4(unitCost4), transferId, toLocation]
     );
 
+    await transferLotsFifo(tx, companyId, actor, {
+      itemId,
+      quantityBase: formatDecimal6(receiveQty4 * 100n),
+      fromLocation: transitLocation,
+      toLocation,
+      sourceId: transferId,
+    });
+
     await tx.query(
       `UPDATE stock_transfer_lines SET received_qty = (COALESCE(received_qty,0) + $3::NUMERIC(19,6)) WHERE company_id = $1 AND id = $2`,
       [companyId, Number(line.line_id), formatDecimal4(receiveQty4)]
@@ -1273,7 +1341,17 @@ export async function recordScrapWriteOff(
   tx: Transaction,
   companyId: number,
   actor: ActorContext,
-  input: { itemId: number; quantity: string | number; reasonCode?: string | null; reason?: string | null; jobReference?: string | null; damageDate?: string | null }
+  input: {
+    itemId: number;
+    quantity: string | number;
+    reasonCode?: string | null;
+    reason?: string | null;
+    jobReference?: string | null;
+    damageDate?: string | null;
+    location?: string | null;
+    manualLotAllocations?: Array<{ lotId: number; qty?: string | number; quantityBase?: string | number }> | null;
+    overrideReason?: string | null;
+  }
 ) {
   const damage = await recordStockDamage(tx, companyId, actor, Number(input.itemId), {
     quantity: input.quantity,
@@ -1282,6 +1360,9 @@ export async function recordScrapWriteOff(
     damageDate: input.damageDate || null,
     jobReference: input.jobReference || null,
     scrapType: 'scrap',
+    location: input.location || null,
+    manualLotAllocations: input.manualLotAllocations || null,
+    overrideReason: input.overrideReason || null,
   });
   await writeAuditLog(tx, {
     companyId,
@@ -1303,6 +1384,11 @@ export async function listInventoryLots(tx: Transaction, companyId: number, item
     `SELECT l.id, l.item_id, l.lot_number, l.supplier_roll_id, l.paper_grain,
             l.receipt_date::text AS receipt_date, l.expiry_date::text AS expiry_date,
             l.quantity_on_hand::text AS quantity_on_hand, l.created_at,
+            l.receipt_seq, l.lot_status, l.location, l.source_type,
+            COALESCE(l.received_qty_base, l.quantity_on_hand)::text AS received_qty_base,
+            COALESCE(l.remaining_qty_base, l.quantity_on_hand)::text AS remaining_qty_base,
+            l.landed_unit_cost_base::text AS landed_unit_cost_base,
+            l.landed_total_cost::text AS landed_total_cost,
             i.sku, i.name AS item_name
        FROM inventory_lots l
        JOIN inventory_items i ON i.company_id = l.company_id AND i.id = l.item_id
@@ -1322,6 +1408,15 @@ export async function listInventoryLots(tx: Transaction, companyId: number, item
     receiptDate: r.receipt_date,
     expiryDate: r.expiry_date,
     quantityOnHand: r.quantity_on_hand,
+    receiptSeq: r.receipt_seq == null ? null : Number(r.receipt_seq),
+    lotStatus: r.lot_status,
+    location: r.location,
+    sourceType: r.source_type || null,
+    isPosted: Boolean(r.source_type && r.source_type !== 'manual_lot') || Number(r.received_qty_base || 0) > 0,
+    receivedQtyBase: r.received_qty_base,
+    remainingQtyBase: r.remaining_qty_base,
+    landedUnitCostBase: r.landed_unit_cost_base,
+    landedTotalCost: r.landed_total_cost,
     createdAt: r.created_at,
   }));
 }
@@ -1339,16 +1434,32 @@ export async function createInventoryLot(
   if (!lotNumber) throw new AccountingError(400, 'lotNumber is required', 'MISSING_LOT_NUMBER');
   const qty4 = parseQty(input.quantityOnHand ?? 0, 'quantityOnHand');
   const ins = await tx.query<any>(
-    `INSERT INTO inventory_lots (company_id, item_id, lot_number, supplier_roll_id, paper_grain, receipt_date, expiry_date, quantity_on_hand)
-     VALUES ($1,$2,$3,$4,$5,$6::DATE,$7::DATE,$8::NUMERIC(19,6))
+    `INSERT INTO inventory_lots (
+       company_id, item_id, lot_number, supplier_roll_id, paper_grain, receipt_date, expiry_date,
+       quantity_on_hand, received_qty_base, remaining_qty_base, base_unit, purchase_unit,
+       conversion_factor, landed_unit_cost_base, landed_total_cost, location, lot_status,
+       source_type, source_id, receipt_at, notes
+     ) VALUES (
+       $1,$2,$3,$4,$5,$6::DATE,$7::DATE,
+       $8::NUMERIC(19,6), $8::NUMERIC(19,6), $8::NUMERIC(19,6), $9, $10,
+       $11::NUMERIC(19,6), $12::NUMERIC(19,6), $13::NUMERIC(19,4), $14, 'open',
+       'manual_lot', $2, COALESCE($6::TIMESTAMPTZ, NOW()), 'Manually registered lot'
+     )
      ON CONFLICT (company_id, item_id, lot_number) DO UPDATE
        SET supplier_roll_id = COALESCE(EXCLUDED.supplier_roll_id, inventory_lots.supplier_roll_id),
            paper_grain = COALESCE(EXCLUDED.paper_grain, inventory_lots.paper_grain),
            receipt_date = COALESCE(EXCLUDED.receipt_date, inventory_lots.receipt_date),
-           expiry_date = COALESCE(EXCLUDED.expiry_date, inventory_lots.expiry_date),
-           quantity_on_hand = EXCLUDED.quantity_on_hand
+           expiry_date = COALESCE(EXCLUDED.expiry_date, inventory_lots.expiry_date)
      RETURNING *`,
-    [companyId, item.id, lotNumber, input.supplierRollId || null, input.paperGrain || null, input.receiptDate || null, input.expiryDate || null, formatDecimal4(qty4)]
+    [
+      companyId, item.id, lotNumber, input.supplierRollId || null, input.paperGrain || null,
+      input.receiptDate || null, input.expiryDate || null, formatDecimal4(qty4),
+      String(item.usage_unit || 'Unit'), String(item.purchase_unit || 'Unit'),
+      String(item.conversion_factor || 1),
+      String((item as any).avg_cost || (item as any).unit_cost || 0),
+      formatDecimal4((qty4 * parseDecimal4(String((item as any).avg_cost || (item as any).unit_cost || 0))) / 10000n),
+      String((item as any).location || 'Main'),
+    ]
   );
   const r = ins.rows[0];
   await writeAuditLog(tx, { companyId, actorUserId: actor.userId, actorUsername: actor.username, action: 'INVENTORY_LOT_UPSERTED', tableName: 'inventory_lots', recordId: Number(r.id), newValues: { itemId, lotNumber } });

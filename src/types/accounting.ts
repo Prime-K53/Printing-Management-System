@@ -104,8 +104,9 @@ export interface InventoryItem {
   usageUnitCost?: number; // Authoritative cost per usageUnit (e.g. K33.00 per Sheet)
   bomUnitCost?: number; // Live BOM roll-up cost for printed_product / printing_service
   effectiveUnitCost?: number; // Authoritative effective unit cost from server
-  avgCost?: number; // Moving weighted average cost in canonical usage/inventory unit
-  costingMethod?: 'bom_rollup' | 'weighted_average' | 'standard_cost' | string;
+  avgCost?: number; // Legacy/display unit cost in canonical usage/inventory unit
+  costingMethod?: 'fifo' | 'bom_rollup' | 'standard_service' | 'weighted_average' | 'standard_cost' | string;
+  isStockManaged?: boolean;
   onHandPurchaseEquivalent?: number; // onHand / conversionFactor in purchase units
   assetAccountId: string;
   cogsAccountId: string;

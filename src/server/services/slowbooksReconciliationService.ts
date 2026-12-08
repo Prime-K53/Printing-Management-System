@@ -22,6 +22,7 @@ import {
   SlowBooksSourceBundle,
   SlowBooksId,
 } from './slowbooksSourceAdapter.ts';
+import { getFifoSubledgerValuation } from './fifoLotService.ts';
 
 export interface DiscrepancyExplanation {
   domain: string;
@@ -555,20 +556,8 @@ export async function reconcileMigratedCompany(
     }
   }
 
-  const tgtItemsRes = await tx.query<{ on_hand: string; avg_cost: string; unit_cost: string }>(
-    `SELECT on_hand::text, avg_cost::text, unit_cost::text
-       FROM inventory_items
-      WHERE company_id = $1 AND item_type IN ('raw_material', 'stationery')`,
-    [companyId]
-  );
-  let tgtInvSub4 = 0n;
-  for (const r of tgtItemsRes.rows) {
-    const qty6 = parseDecimal6(r.on_hand);
-    const avg6 = parseDecimal6(r.avg_cost);
-    const unit6 = parseDecimal6(r.unit_cost);
-    const eff6 = avg6 > 0n ? avg6 : unit6;
-    tgtInvSub4 += divRoundBigInt(qty6 * eff6, 100000000n, 'HALF_EVEN');
-  }
+  const fifoVal = await getFifoSubledgerValuation(tx, companyId);
+  const tgtInvSub4 = parseDecimal4(fifoVal.totalSubledgerValue);
 
   // 6. Revenue & Expenses vs P&L
   const tgtRev4 = parseDecimal4(targetPnl.totals.totalIncome);

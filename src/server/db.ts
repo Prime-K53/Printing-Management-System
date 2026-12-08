@@ -679,34 +679,55 @@ export async function createServerDatabase(
 
   await migrateUp(pg);
 
+  // PGlite exposes one connection. Overlapping `transaction()` calls can
+  // interleave their statements and observe the same pre-commit row values,
+  // which would let two FIFO issues over-consume a lot. Serialise transactions
+  // through a promise queue so every transaction sees the previous commit.
+  // (The PostgreSQL test driver keeps database-level locking.)
+  let txQueue: Promise<unknown> = Promise.resolve();
+  function serialized<T>(run: () => Promise<T>): Promise<T> {
+    const next = txQueue.then(run, run);
+    txQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
   const db: ServerDatabase = {
     pg: pg as unknown as DatabaseDriver,
     config,
     async withSystemDb<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
-      return pg.transaction(async tx => {
-        await tx.exec(`SET LOCAL app.bypass_rls = 'on';`);
-        return fn(tx);
-      });
+      return serialized(() =>
+        pg.transaction(async tx => {
+          await tx.exec(`SET LOCAL app.bypass_rls = 'on';`);
+          return fn(tx);
+        })
+      );
     },
     async withCompanyDb<T>(companyId: number, fn: (tx: Transaction) => Promise<T>, userId?: number): Promise<T> {
       if (!Number.isInteger(companyId) || companyId <= 0) {
         throw new Error('Invalid companyId for scoped transaction');
       }
-      return pg.transaction(async tx => {
-        await tx.exec(`SET LOCAL ROLE pms_app_role;`);
-        await tx.exec(`SELECT set_config('app.bypass_rls', 'off', true);`);
-        await tx.query(`SELECT set_config('app.current_company_id', $1, true)`, [String(companyId)]);
-        if (userId && Number.isInteger(userId) && userId > 0) {
-          await tx.query(`SELECT set_config('app.user_id', $1, true)`, [String(userId)]);
-        }
-        return fn(tx);
-      });
+      return serialized(() =>
+        pg.transaction(async tx => {
+          await tx.exec(`SET LOCAL ROLE pms_app_role;`);
+          await tx.exec(`SELECT set_config('app.bypass_rls', 'off', true);`);
+          await tx.query(`SELECT set_config('app.current_company_id', $1, true)`, [String(companyId)]);
+          if (userId && Number.isInteger(userId) && userId > 0) {
+            await tx.query(`SELECT set_config('app.user_id', $1, true)`, [String(userId)]);
+          }
+          return fn(tx);
+        })
+      );
     },
     async createCompanyWithDefaults(params) {
-      return pg.transaction(async tx => {
-        const res = await createCompanyInTx(tx, params);
-        return { companyId: res.companyId, membershipId: res.membershipId, slug: res.slug };
-      });
+      return serialized(() =>
+        pg.transaction(async tx => {
+          const res = await createCompanyInTx(tx, params);
+          return { companyId: res.companyId, membershipId: res.membershipId, slug: res.slug };
+        })
+      );
     },
     async close() {
       await pg.close();

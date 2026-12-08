@@ -29,6 +29,11 @@ import {
 } from '../../shared/costingMath.ts';
 import { refreshAffectedBomParentsForMaterial } from './costingService.ts';
 import {
+  allocateFifoForIssue,
+  createLotOnReceipt,
+  returnQtyToOriginatingLots,
+} from './fifoLotService.ts';
+import {
   calculatePhotocopyPaper,
   computePaperCostForSheets,
   lookupPaperStockFromDb,
@@ -1123,9 +1128,16 @@ export async function issueJobMaterials(
       );
     }
 
-    const usageUnitCost6 = getEffectiveUsageUnitCost6(item);
-    // Exact 4-decimal cost = issueUsage6 * usageUnitCost6 / 10^8
-    const issueCost4 = divRoundBigInt(issueUsage6 * usageUnitCost6, 100000000n, ctx.roundingMode);
+    // Authoritative material cost is the FIFO cost of the lots consumed, not
+    // the item's current average cost.
+    const fifoIssue = await allocateFifoForIssue(tx, companyId, actor, {
+      itemId: Number(item.id),
+      quantityBase: formatDecimal6(issueUsage6),
+      sourceType: 'production_issue',
+      sourceId: jobId,
+    });
+    const usageUnitCost6 = parseDecimal6(fifoIssue.unitCostBase);
+    const issueCost4 = parseDecimal4(fifoIssue.totalCost);
 
     const nextOnHand6 = onHand6 - issueUsage6;
     const nextItemReserved6 = itemReserved6 - releaseReservedQty6;
@@ -1457,32 +1469,37 @@ export async function returnUnusedMaterials(
       [companyId, Number(r.raw_material_item_id)]
     );
     const it = itRes.rows[0];
-    const issuedAvg6 = parseDecimal6(r.issued_avg_unit_cost);
-    const returnCost4 = divRoundBigInt(returnUsage6 * issuedAvg6, 100000000n, ctx.roundingMode);
+
+    // Return to the originating lots and reverse the original issue cost.
+    const fifoReturn = await returnQtyToOriginatingLots(tx, companyId, actor, {
+      itemId: Number(it.id),
+      quantityBase: formatDecimal6(returnUsage6),
+      sourceType: 'production_return',
+      sourceId: jobId,
+      originalSourceType: 'production_issue',
+      originalSourceId: jobId,
+    });
+    const returnCost4 = parseDecimal4(fifoReturn.totalCost);
 
     const prevOnHand6 = parseDecimal6(it.on_hand);
     const nextOnHand6 = prevOnHand6 + returnUsage6;
-    const prevEffCost6 = getEffectiveUsageUnitCost6(it);
-    const prevVal6 = divRoundBigInt(prevOnHand6 * prevEffCost6, 1000000n, ctx.roundingMode);
-    const newAvg6 =
-      nextOnHand6 > 0n
-        ? divRoundBigInt((prevVal6 + returnCost4 * 100n) * 1000000n, nextOnHand6, ctx.roundingMode)
-        : prevEffCost6;
+    const valRes = await tx.query<{ avg: string }>(
+      `SELECT avg_cost::text AS avg FROM inventory_items WHERE company_id = $1 AND id = $2`,
+      [companyId, Number(it.id)]
+    );
+    const newAvg6 = parseDecimal6(valRes.rows[0]?.avg ?? '0');
     const returnUsageUnitCost6 =
       returnUsage6 > 0n
         ? divRoundBigInt(returnCost4 * 100n * 1000000n, returnUsage6, ctx.roundingMode)
-        : prevEffCost6;
+        : newAvg6;
 
     await tx.query(
       `UPDATE inventory_items
-          SET on_hand = $3::NUMERIC(19,6),
-              avg_cost = $4::NUMERIC(19,6)
+          SET on_hand = $3::NUMERIC(19,6)
         WHERE company_id = $1 AND id = $2`,
-      [companyId, Number(it.id), formatDecimal6(nextOnHand6), formatDecimal6(newAvg6)]
+      [companyId, Number(it.id), formatDecimal6(nextOnHand6)]
     );
-    if (newAvg6 !== prevEffCost6) {
-      await refreshAffectedBomParentsForMaterial(tx, companyId, Number(it.id));
-    }
+    await refreshAffectedBomParentsForMaterial(tx, companyId, Number(it.id));
 
     await tx.query(
       `INSERT INTO inventory_movements (
@@ -3085,5 +3102,223 @@ export async function linkQuickPrintJobToInvoice(
     jobId: Number(params.jobId),
     wipRelieved: toMoneyNumber(relief4),
     cogsJournalId,
+  };
+}
+
+export async function completeJobFinishedGoodsToStock(
+  tx: Transaction,
+  companyId: number,
+  actor: ActorContext,
+  jobId: number,
+  payload: Record<string, unknown> = {}
+): Promise<Record<string, unknown>> {
+  const jRes = await tx.query<any>(
+    `SELECT id, job_number, customer_id, title, status, ordered_qty::text AS ordered_qty,
+            produced_good_qty::text AS produced_good_qty,
+            wip_cost_accumulated::text AS wip_cost_accumulated,
+            wip_cost_relieved::text AS wip_cost_relieved
+       FROM printing_jobs WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    [companyId, Number(jobId)]
+  );
+  if (jRes.rows.length === 0) throw new AccountingError(404, 'Printing job not found');
+  const job = jRes.rows[0];
+
+  const finishedItemId = Number(payload.finishedItemId ?? payload.itemId ?? 0);
+  if (!Number.isInteger(finishedItemId) || finishedItemId <= 0) {
+    throw new AccountingError(
+      400,
+      'finishedItemId is required: only a stock-managed finished-good item can receive a production output lot',
+      'FINISHED_ITEM_REQUIRED'
+    );
+  }
+  const qty6 = parseDecimal6(
+    (payload.quantity ?? payload.quantityProduced ?? job.produced_good_qty ?? job.ordered_qty) as
+      | string
+      | number
+      | null
+      | undefined
+  );
+  if (qty6 <= 0n) {
+    throw new AccountingError(400, 'Completed production quantity must be greater than zero', 'INVALID_OUTPUT_QTY');
+  }
+
+  const existing = await tx.query<any>(
+    `SELECT id, lot_number FROM inventory_lots
+      WHERE company_id = $1 AND source_type = 'production_completion' AND source_id = $2
+      LIMIT 1`,
+    [companyId, Number(jobId)]
+  );
+  if (existing.rows.length > 0) {
+    return {
+      jobId: Number(job.id),
+      status: job.status,
+      lotId: Number(existing.rows[0].id),
+      lotNumber: existing.rows[0].lot_number,
+      alreadyCompleted: true,
+    };
+  }
+
+  const itemRes = await tx.query<any>(
+    `SELECT id, sku, name, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed,
+            on_hand::text, avg_cost::text, unit_cost::text, location, asset_account_id
+       FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    [companyId, finishedItemId]
+  );
+  if (itemRes.rows.length === 0) throw new AccountingError(404, 'Finished-goods item not found');
+  const item = itemRes.rows[0];
+  const stockManaged =
+    ['raw_material', 'stationery'].includes(String(item.item_type)) || Boolean(item.is_stock_managed);
+  if (!stockManaged) {
+    throw new AccountingError(
+      400,
+      `Item "${item.sku}" is not stock-managed; made-to-order jobs keep job-level cost without a finished-goods stock balance`,
+      'FINISHED_ITEM_NOT_STOCK_MANAGED'
+    );
+  }
+
+  const wipAvailable4 =
+    parseDecimal4(job.wip_cost_accumulated) - parseDecimal4(job.wip_cost_relieved);
+  let totalCost4: bigint;
+  if (payload.totalCost !== undefined && payload.totalCost !== null) {
+    totalCost4 = parseDecimal4(payload.totalCost as string | number);
+  } else if (wipAvailable4 > 0n) {
+    totalCost4 = wipAvailable4;
+  } else if (payload.unitCost !== undefined && payload.unitCost !== null) {
+    totalCost4 = divRoundBigInt(
+      qty6 * parseDecimal6(payload.unitCost as string | number),
+      100000000n,
+      'HALF_EVEN'
+    );
+  } else {
+    totalCost4 = 0n;
+  }
+  if (totalCost4 < 0n) throw new AccountingError(400, 'Production output cost cannot be negative', 'NEGATIVE_OUTPUT_COST');
+
+  const lot = await createLotOnReceipt(tx, companyId, actor, {
+    itemId: finishedItemId,
+    quantityBase: formatDecimal6(qty6),
+    landedTotalCost: formatDecimal4(totalCost4),
+    sourceType: 'production_completion',
+    sourceId: Number(job.id),
+    location: item.location || 'Main',
+    lotNumber: `FG-${job.job_number}-${Date.now()}`,
+    notes: `Production output lot for job ${job.job_number}`, isOpeningMigration: false,
+  });
+  if (!lot) {
+    throw new AccountingError(400, 'Finished-goods item is not lot-tracked', 'FINISHED_ITEM_NOT_STOCK_MANAGED');
+  }
+
+  const prevOnHand6 = parseDecimal6(item.on_hand);
+  const nextOnHand6 = prevOnHand6 + qty6;
+  await tx.query(
+    `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
+    [companyId, finishedItemId, formatDecimal6(nextOnHand6)]
+  );
+  const loc = item.location || 'Main';
+  const balRes = await tx.query<{ id: number; qty: string }>(
+    `SELECT id, qty::text AS qty FROM stock_balances
+      WHERE company_id = $1 AND item_id = $2 AND variant_id IS NULL AND lower(location) = lower($3)
+      FOR UPDATE`,
+    [companyId, finishedItemId, loc]
+  );
+  if (balRes.rows.length > 0) {
+    await tx.query(
+      `UPDATE stock_balances SET qty = $3::NUMERIC(19,6), updated_at = NOW() WHERE company_id = $1 AND id = $2`,
+      [companyId, balRes.rows[0].id, formatDecimal6(parseDecimal6(balRes.rows[0].qty) + qty6)]
+    );
+  } else {
+    await tx.query(
+      `INSERT INTO stock_balances (company_id, item_id, variant_id, location, qty)
+       VALUES ($1, $2, NULL, $3, $4::NUMERIC(19,6))`,
+      [companyId, finishedItemId, loc, formatDecimal6(qty6)]
+    );
+  }
+
+  const avgRes = await tx.query<{ avg: string }>(
+    `SELECT avg_cost::text AS avg FROM inventory_items WHERE company_id = $1 AND id = $2`,
+    [companyId, finishedItemId]
+  );
+  await tx.query(
+    `INSERT INTO inventory_movements (
+       company_id, item_id, movement_type, quantity_delta, unit_cost,
+       balance_qty, balance_avg_cost, source_type, source_id, location, lot_id
+     ) VALUES ($1, $2, 'return_in', $3::NUMERIC(19,6), $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), 'production_completion', $7, $8, $9)`,
+    [
+      companyId,
+      finishedItemId,
+      formatDecimal6(qty6),
+      lot.landedUnitCostBase,
+      formatDecimal6(nextOnHand6),
+      avgRes.rows[0]?.avg ?? lot.landedUnitCostBase,
+      Number(job.id),
+      loc,
+      lot.id,
+    ]
+  );
+
+  let journalTxnId: number | null = null;
+  if (totalCost4 > 0n) {
+    const ctx = await resolveWorkflowAccounts(tx, companyId, actor);
+    const posted = await postJournalEntry(tx, companyId, actor, {
+      txnDate: todayIsoDate(),
+      description: `Finished goods produced — ${job.job_number}`,
+      reference: job.job_number,
+      sourceType: 'production_wip',
+      sourceId: Number(job.id),
+      idempotencyKey: `production-completion:${companyId}:${job.id}`,
+      lines: [
+        {
+          accountId: Number(item.asset_account_id) || ctx.inventory1200,
+          debit: formatDecimal4(totalCost4),
+          credit: '0.0000',
+          description: `Finished-goods inventory — ${job.job_number}`,
+        },
+        {
+          accountId: ctx.wip1250,
+          debit: '0.0000',
+          credit: formatDecimal4(totalCost4),
+          description: `WIP relieved to finished goods — ${job.job_number}`,
+        },
+      ],
+    });
+    journalTxnId = posted.transaction.id;
+  }
+
+  await tx.query(
+    `UPDATE printing_jobs
+        SET wip_cost_relieved = wip_cost_relieved + $3::NUMERIC(19,4),
+            produced_good_qty = GREATEST(produced_good_qty, $4::NUMERIC(19,6)),
+            status = 'completed'
+      WHERE company_id = $1 AND id = $2`,
+    [companyId, Number(job.id), formatDecimal4(totalCost4), formatDecimal6(qty6)]
+  );
+
+  await writeAuditLog(tx, {
+    companyId,
+    actorUserId: actor.userId,
+    actorUsername: actor.username,
+    action: 'PRODUCTION_FINISHED_GOODS_LOT_CREATED',
+    tableName: 'inventory_lots',
+    recordId: Number(lot.id),
+    newValues: {
+      jobId: Number(job.id),
+      jobNumber: job.job_number,
+      itemId: finishedItemId,
+      quantity: formatDecimal6(qty6),
+      totalCost: formatDecimal4(totalCost4),
+      unitCostBase: lot.landedUnitCostBase,
+      journalTxnId,
+    },
+  });
+
+  return {
+    jobId: Number(job.id),
+    status: 'completed',
+    lotId: lot.id,
+    lotNumber: lot.lotNumber,
+    quantity: formatDecimal6(qty6),
+    totalCost: formatDecimal4(totalCost4),
+    unitCostBase: lot.landedUnitCostBase,
+    journalTxnId,
   };
 }

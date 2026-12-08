@@ -39,6 +39,15 @@ import { recordReferralAttribution } from './referralAttributionService.ts';
 import { resolveTaxRatePct } from './taxService.ts';
 import { getConfiguredPaymentTermsDays, readMasterSettingsBundle } from './settingsService.ts';
 import { resolveAuthoritativeBom, resolveAuthoritativeItemCost } from './costingService.ts';
+import {
+  allocateFifoForIssue,
+  isStockManagedCategory,
+  recordReturnDisposition,
+  restockReturnedGoods,
+  returnQtyToOriginatingLots,
+  reverseLotAllocationsForSource,
+  reverseReceiptLotsForSource,
+} from './fifoLotService.ts';
 import { resolveRawMaterialUsageUnitCost6 } from '../../shared/costingMath.ts';
 
 // ============================================================================
@@ -817,7 +826,27 @@ async function adjustLocationStockBalanceForDeduction(
       FOR UPDATE`,
     [companyId, itemId, variantId]
   );
-  if (balRes.rows.length === 0) return;
+  if (balRes.rows.length === 0) {
+    // Legacy item with no location breakdown: create the home-location row at
+    // the post-deduction on_hand so SUM(stock_balances) stays equal to it.
+    const itemRes = await tx.query<{ on_hand: string; location: string | null }>(
+      `SELECT on_hand::text, location FROM inventory_items WHERE company_id = $1 AND id = $2`,
+      [companyId, itemId]
+    );
+    if (itemRes.rows.length === 0) return;
+    await tx.query(
+      `INSERT INTO stock_balances (company_id, item_id, variant_id, location, qty)
+       VALUES ($1, $2, $3, $4, $5::NUMERIC(19,6))`,
+      [
+        companyId,
+        itemId,
+        variantId,
+        itemRes.rows[0].location || 'Main',
+        itemRes.rows[0].on_hand,
+      ]
+    );
+    return;
+  }
   for (let idx = 0; idx < balRes.rows.length && remaining6 > 0n; idx++) {
     const row = balRes.rows[idx];
     const rowQty6 = parseDecimal6(row.qty);
@@ -856,6 +885,7 @@ export async function consumeLineInventory(
     id: number;
     name: string;
     item_type: string;
+    is_stock_managed: boolean;
     unit_cost: string;
     avg_cost: string;
     on_hand: string;
@@ -865,7 +895,8 @@ export async function consumeLineInventory(
     cogs_account_id: number;
     income_account_id: number;
   }>(
-    `SELECT id, name, item_type, unit_cost::text, avg_cost::text, on_hand::text,
+    `SELECT id, name, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed,
+            unit_cost::text, avg_cost::text, on_hand::text,
             COALESCE(reserved_qty, 0)::text AS reserved_qty,
             conversion_factor::text, asset_account_id, cogs_account_id, income_account_id
        FROM inventory_items
@@ -889,7 +920,11 @@ export async function consumeLineInventory(
   let unitCost6 = line.explicitUnitCost6 > 0n ? line.explicitUnitCost6 : (avgCost6 > 0n ? avgCost6 : parseDecimal6(item.unit_cost));
   let inventoryCredit4 = 0n;
 
-  if (item.item_type === 'stationery') {
+  const isStockedFinishedOrRetail =
+    item.item_type === 'stationery' ||
+    (item.item_type === 'printed_product' && isStockManagedCategory(item.item_type, item.is_stock_managed));
+
+  if (isStockedFinishedOrRetail) {
     const skipOnHand6 = line.skipStockOnHandDeductionQty6 ?? 0n;
     const deductOnHand6 = line.quantity6 > skipOnHand6 ? line.quantity6 - skipOnHand6 : 0n;
 
@@ -934,6 +969,17 @@ export async function consumeLineInventory(
           prevReserved6 > 0n ? 'INSUFFICIENT_AVAILABLE_STOCK' : 'INSUFFICIENT_STOCK'
         );
       }
+      // Authoritative COGS for stocked goods is the FIFO cost of the lots sold.
+      const fifoIssue = await allocateFifoForIssue(tx, companyId, null, {
+        itemId: line.itemId,
+        quantityBase: formatDecimal6(deductOnHand6),
+        sourceType: sourceType,
+        sourceId: sourceId,
+      });
+      const fifoUnitCost6 = parseDecimal6(fifoIssue.unitCostBase);
+      if (line.explicitUnitCost6 === 0n && fifoUnitCost6 > 0n) {
+        unitCost6 = fifoUnitCost6;
+      }
       const nextOnHand6 = prevOnHand6 - deductOnHand6;
       await tx.query(
         `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
@@ -941,11 +987,12 @@ export async function consumeLineInventory(
       );
       await adjustLocationStockBalanceForDeduction(tx, companyId, line.itemId, line.variantId, deductOnHand6);
 
+      const singleLotId = fifoIssue.allocations.length === 1 ? fifoIssue.allocations[0].lotId : null;
       await tx.query(
         `INSERT INTO inventory_movements (
            company_id, item_id, variant_id, movement_type, quantity_delta, unit_cost,
-           balance_qty, balance_avg_cost, source_type, source_id
-         ) VALUES ($1, $2, $3, 'sale', $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), $5::NUMERIC(19,6), $7, $8)`,
+           balance_qty, balance_avg_cost, source_type, source_id, lot_id
+         ) VALUES ($1, $2, $3, 'sale', $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), $5::NUMERIC(19,6), $7, $8, $9)`,
         [
           companyId,
           line.itemId,
@@ -955,6 +1002,7 @@ export async function consumeLineInventory(
           formatDecimal6(nextOnHand6),
           sourceType,
           sourceId,
+          singleLotId,
         ]
       );
     }
@@ -1017,7 +1065,6 @@ export async function consumeLineInventory(
         conversionFactor6: parseDecimal6(rm.conversion_factor || '1'),
       });
       const bomQty6 = parseDecimal6(comp.quantity_per_unit);
-      computedUnitCost6 += divRoundBigInt(rmUsageCost6 * bomQty6, 1000000n, 'HALF_EVEN');
 
       // Raw material on_hand is tracked canonically in usage/inventory units (e.g. Sheets, Impressions).
       const totalUsage6 = divRoundBigInt(line.quantity6 * bomQty6, 1000000n, 'HALF_EVEN');
@@ -1031,10 +1078,20 @@ export async function consumeLineInventory(
           'INSUFFICIENT_AVAILABLE_STOCK'
         );
       }
-      const nextRmOnHand6 = rmAvailable6 >= totalUsage6 ? rmOnHand6 - totalUsage6 : rmOnHand6 >= totalUsage6 ? rmOnHand6 - totalUsage6 : 0n;
+      const nextRmOnHand6 = rmOnHand6 >= totalUsage6 ? rmOnHand6 - totalUsage6 : 0n;
       const actualDeducted6 = rmOnHand6 - nextRmOnHand6;
 
       if (actualDeducted6 > 0n) {
+        // FIFO allocation is authoritative for BOM material consumption too, so
+        // the lot ledger and on_hand never diverge on invoiced printing jobs.
+        const fifoConsume = await allocateFifoForIssue(tx, companyId, null, {
+          itemId: Number(rm.id),
+          quantityBase: formatDecimal6(actualDeducted6),
+          sourceType,
+          sourceId,
+        });
+        const fifoUnit6 = parseDecimal6(fifoConsume.unitCostBase);
+        computedUnitCost6 += divRoundBigInt(fifoUnit6 * bomQty6, 1000000n, 'HALF_EVEN');
         await tx.query(
           `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
           [companyId, Number(rm.id), formatDecimal6(nextRmOnHand6)]
@@ -1049,13 +1106,15 @@ export async function consumeLineInventory(
             companyId,
             Number(rm.id),
             formatDecimal6(-actualDeducted6),
-            formatDecimal6(rmUsageCost6),
+            formatDecimal6(fifoUnit6),
             formatDecimal6(nextRmOnHand6),
             sourceType,
             sourceId,
           ]
         );
-        totalConsumedCost4 += divRoundBigInt(actualDeducted6 * rmUsageCost6, 100000000n, 'HALF_EVEN');
+        totalConsumedCost4 += parseDecimal4(fifoConsume.totalCost);
+      } else {
+        computedUnitCost6 += divRoundBigInt(rmUsageCost6 * bomQty6, 1000000n, 'HALF_EVEN');
       }
     }
 
@@ -1813,6 +1872,23 @@ export async function voidInvoice(
     );
   }
 
+  // Prevent voiding an invoice after returns/restocks have already been processed against it.
+  const retChk = await tx.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt
+       FROM customer_return_dispositions
+      WHERE company_id = $1
+        AND original_source_type IN ('invoice', 'sales_receipt', 'pos_sale')
+        AND original_source_id = $2`,
+    [companyId, invoiceId]
+  );
+  if (Number(retChk.rows[0]?.cnt ?? '0') > 0) {
+    throw new AccountingError(
+      409,
+      `Cannot void ${inv.invoice_number} because customer returns have already been recorded against it.`,
+      'INVOICE_HAS_RETURNS'
+    );
+  }
+
   let reversalJournalId: number | null = null;
   if (inv.journal_txn_id) {
     const rev = await reverseJournalEntry(tx, companyId, actor, Number(inv.journal_txn_id), {
@@ -1828,6 +1904,15 @@ export async function voidInvoice(
       `UPDATE bank_transactions SET status = 'voided' WHERE company_id = $1 AND journal_txn_id = $2`,
       [companyId, inv.journal_txn_id]
     );
+  }
+
+  // Restore the costed FIFO layers consumed by this sale, then the quantities.
+  for (const st of ['invoice', 'sales_receipt'] as const) {
+    await reverseLotAllocationsForSource(tx, companyId, actor, {
+      sourceType: st,
+      sourceId: invoiceId,
+      reason: reason || 'Invoice void',
+    });
   }
 
   // Restore inventory movements created by this invoice/sales receipt
@@ -1848,11 +1933,12 @@ export async function voidInvoice(
   );
   for (const m of movs.rows) {
     const restoreQty6 = -parseDecimal6(m.quantity_delta);
-    const itRes = await tx.query<{ on_hand: string; item_type: string }>(
-      `SELECT on_hand::text, item_type FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    const itRes = await tx.query<{ on_hand: string; item_type: string; is_stock_managed: boolean }>(
+      `SELECT on_hand::text, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed
+         FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
       [companyId, Number(m.item_id)]
     );
-    if (itRes.rows.length > 0 && ['raw_material', 'stationery'].includes(itRes.rows[0].item_type)) {
+    if (itRes.rows.length > 0 && isStockManagedCategory(itRes.rows[0].item_type, itRes.rows[0].is_stock_managed)) {
       const nextBal6 = parseDecimal6(itRes.rows[0].on_hand) + restoreQty6;
       await tx.query(
         `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
@@ -2682,6 +2768,19 @@ export async function createCreditMemo(
       rate: string | number;
       incomeAccountId?: number | null;
     }>;
+    /**
+     * Inspected customer returns tied to the original sale invoice. Restocked
+     * goods are valued at the original FIFO issue cost; scrap/quarantine never
+     * changes inventory.
+     */
+    returns?: Array<{
+      itemId: number;
+      quantity: string | number;
+      variantId?: number | null;
+      originalInvoiceId?: number | null;
+      disposition?: 'restock' | 'scrap' | 'quarantine' | 'return_to_supplier';
+      conditionNotes?: string | null;
+    }>;
   }
 ) {
   const idem = await checkRouteIdempotency<{ creditMemo: any }>(
@@ -2767,6 +2866,174 @@ export async function createCreditMemo(
     );
   }
 
+  // Customer-return inspection and disposition. Restocking reverses the
+  // original FIFO issue cost into the exact lots that supplied the sale and
+  // debits inventory / credits COGS by that same original value.
+  const restockPairs = new Map<string, { assetAccountId: number; cogsAccountId: number; amount4: bigint }>();
+  if (Array.isArray(input.returns) && input.returns.length > 0) {
+    for (const raw of input.returns) {
+      const itemId = Number(raw.itemId);
+      const qty6 = parseDecimal6(raw.quantity);
+      if (qty6 <= 0n) throw new AccountingError(400, 'Return quantity must be greater than zero', 'RETURN_INVALID_QTY');
+      const disposition = raw.disposition || 'restock';
+      const originalInvoiceId = raw.originalInvoiceId ? Number(raw.originalInvoiceId) : null;
+      if (disposition === 'restock' && originalInvoiceId == null) {
+        throw new AccountingError(
+          400,
+          'Restocking a customer return requires the originalInvoiceId so FIFO cost can be traced.',
+          'RETURN_ORIGINAL_INVOICE_REQUIRED'
+        );
+      }
+
+      if (originalInvoiceId == null) {
+        if (disposition === 'restock') {
+          throw new AccountingError(
+            400,
+            'Restocking requires an original invoice or sales receipt so FIFO lot cost can be preserved.',
+            'RESTOCK_ORIGINAL_INVOICE_REQUIRED'
+          );
+        }
+        await recordReturnDisposition(tx, companyId, actor, {
+          itemId,
+          variantId: raw.variantId ?? null,
+          quantityBase: formatDecimal6(qty6),
+          disposition,
+          sourceType: 'credit_memo',
+          sourceId: cmId,
+          originalSourceType: null,
+          originalSourceId: null,
+          conditionNotes: raw.conditionNotes ?? null,
+        });
+        continue;
+      }
+
+      const invRes = await tx.query<{ id: number; customer_id: number; is_sales_receipt: boolean }>(
+        `SELECT id, customer_id, COALESCE(is_sales_receipt, FALSE) AS is_sales_receipt
+           FROM invoices WHERE company_id = $1 AND id = $2`,
+        [companyId, originalInvoiceId]
+      );
+      if (invRes.rows.length === 0) throw new AccountingError(404, 'Original invoice not found', 'RETURN_INVOICE_NOT_FOUND');
+      if (Number(invRes.rows[0].customer_id) !== customerId) {
+        throw new AccountingError(400, 'Original invoice belongs to a different customer', 'RETURN_INVOICE_CUSTOMER_MISMATCH');
+      }
+
+      const allocSrc = await tx.query<{ source_type: string }>(
+        `SELECT source_type
+           FROM inventory_lot_allocations
+          WHERE company_id = $1 AND source_id = $2 AND item_id = $3
+            AND source_type IN ('invoice','sales_receipt') AND qty_base < 0
+          ORDER BY CASE source_type WHEN 'invoice' THEN 0 ELSE 1 END
+          LIMIT 1`,
+        [companyId, originalInvoiceId, itemId]
+      );
+      const originalSourceType =
+        allocSrc.rows[0]?.source_type || (invRes.rows[0].is_sales_receipt ? 'sales_receipt' : 'invoice');
+
+      const returnedRes = await tx.query<{ qty: string }>(
+        `SELECT COALESCE(SUM(quantity), 0)::text AS qty
+           FROM customer_return_dispositions
+          WHERE company_id = $1
+            AND original_source_type IN ('invoice','sales_receipt','pos_sale')
+            AND original_source_id = $2
+            AND item_id = $3`,
+        [companyId, originalInvoiceId, itemId]
+      );
+      const alreadyReturned6 = parseDecimal6(returnedRes.rows[0]?.qty ?? '0');
+
+      const soldRes = await tx.query<{
+        qty: string;
+        unit_cost: string;
+        cogs_account_id: number | null;
+        asset_account_id: number | null;
+      }>(
+        `SELECT COALESCE(SUM(-im.quantity_delta), 0)::text AS qty,
+                COALESCE(MAX(im.unit_cost), 0)::text AS unit_cost,
+                ii.cogs_account_id,
+                ii.asset_account_id
+           FROM inventory_movements im
+           JOIN inventory_items ii ON ii.company_id = im.company_id AND ii.id = im.item_id
+          WHERE im.company_id = $1 AND im.source_type IN ('invoice','sales_receipt','pos_sale')
+            AND im.source_id = $2 AND im.item_id = $3
+            AND im.quantity_delta < 0 AND im.movement_type = 'sale'
+            AND im.reverses_movement_id IS NULL
+          GROUP BY ii.cogs_account_id, ii.asset_account_id`,
+        [companyId, originalInvoiceId, itemId]
+      );
+      let sold6 = parseDecimal6(soldRes.rows[0]?.qty ?? '0');
+      let historicalUnitCost = soldRes.rows[0]?.unit_cost ?? null;
+      let cogsAccountId = soldRes.rows[0]?.cogs_account_id ? Number(soldRes.rows[0].cogs_account_id) : ctx.cogs5000;
+      let assetAccountId = soldRes.rows[0]?.asset_account_id ? Number(soldRes.rows[0].asset_account_id) : ctx.inventory1200;
+
+      if (sold6 <= 0n) {
+        const invLineRes = await tx.query<{
+          qty: string;
+          unit_cost: string;
+          cogs_account_id: number | null;
+          asset_account_id: number | null;
+        }>(
+          `SELECT COALESCE(SUM(il.quantity), 0)::text AS qty,
+                  COALESCE(MAX(il.unit_cost), 0)::text AS unit_cost,
+                  ii.cogs_account_id,
+                  ii.asset_account_id
+             FROM invoice_lines il
+             JOIN inventory_items ii ON ii.company_id = il.company_id AND ii.id = il.item_id
+            WHERE il.company_id = $1 AND il.invoice_id = $2 AND il.item_id = $3
+            GROUP BY ii.cogs_account_id, ii.asset_account_id`,
+          [companyId, originalInvoiceId, itemId]
+        );
+        sold6 = parseDecimal6(invLineRes.rows[0]?.qty ?? '0');
+        if (sold6 > 0n) {
+          historicalUnitCost = invLineRes.rows[0]?.unit_cost ?? null;
+          cogsAccountId = invLineRes.rows[0]?.cogs_account_id ? Number(invLineRes.rows[0].cogs_account_id) : ctx.cogs5000;
+          assetAccountId = invLineRes.rows[0]?.asset_account_id ? Number(invLineRes.rows[0].asset_account_id) : ctx.inventory1200;
+        }
+      }
+
+      if (sold6 <= 0n) {
+        throw new AccountingError(400, `Item ${itemId} was not sold on invoice ${originalInvoiceId}`, 'RETURN_ITEM_NOT_SOLD');
+      }
+      if (qty6 > sold6 - alreadyReturned6) {
+        throw new AccountingError(
+          409,
+          `Return exceeds the unreturned sold quantity (remaining: ${formatDecimal6(sold6 - alreadyReturned6)})`,
+          'RETURN_EXCEEDS_SOLD_QTY'
+        );
+      }
+
+      if (disposition !== 'restock') {
+        await recordReturnDisposition(tx, companyId, actor, {
+          itemId,
+          variantId: raw.variantId ?? null,
+          quantityBase: formatDecimal6(qty6),
+          disposition,
+          sourceType: 'credit_memo',
+          sourceId: cmId,
+          originalSourceType,
+          originalSourceId: originalInvoiceId,
+          conditionNotes: raw.conditionNotes ?? null,
+          unitCostBase: historicalUnitCost,
+        });
+        continue;
+      }
+
+      const restocked = await restockReturnedGoods(tx, companyId, actor, {
+        itemId,
+        quantityBase: formatDecimal6(qty6),
+        variantId: raw.variantId ?? null,
+        sourceType: 'credit_memo',
+        sourceId: cmId,
+        originalSourceType,
+        originalSourceId: originalInvoiceId,
+        fallbackUnitCostBase: historicalUnitCost,
+        conditionNotes: raw.conditionNotes ?? null,
+      });
+      const key = `${assetAccountId}:${cogsAccountId}`;
+      const prev = restockPairs.get(key) ?? { assetAccountId, cogsAccountId, amount4: 0n };
+      prev.amount4 += parseDecimal4(restocked.totalCost);
+      restockPairs.set(key, prev);
+    }
+  }
+
   const jeLines: JournalLineInput[] = [];
   for (const [acctId, amt4] of revReversalByAcct.entries()) {
     jeLines.push({
@@ -2784,6 +3051,21 @@ export async function createCreditMemo(
       debit: formatDecimal4(tax4),
       credit: '0.0000',
       description: `Sales Tax Credit — ${creditNumber}`,
+    });
+  }
+  for (const { assetAccountId, cogsAccountId, amount4: value4 } of restockPairs.values()) {
+    if (value4 <= 0n) continue;
+    jeLines.push({
+      accountId: assetAccountId,
+      debit: formatDecimal4(value4),
+      credit: '0.0000',
+      description: `Returned goods to inventory — ${creditNumber}`,
+    });
+    jeLines.push({
+      accountId: cogsAccountId,
+      debit: '0.0000',
+      credit: formatDecimal4(value4),
+      description: `Original FIFO cost of returned goods — ${creditNumber}`,
     });
   }
   jeLines.push({
@@ -2810,6 +3092,12 @@ export async function createCreditMemo(
     cmId,
     postedJe.transaction.id,
   ]);
+  await tx.query(
+    `UPDATE customer_return_dispositions
+        SET journal_txn_id = $3
+      WHERE company_id = $1 AND source_type = 'credit_memo' AND source_id = $2`,
+    [companyId, cmId, postedJe.transaction.id]
+  );
   await recalculateCustomerBalance(tx, companyId, customerId);
 
   await writeAuditLog(tx, {
@@ -2990,6 +3278,97 @@ export async function voidCreditMemo(
       idempotencyKey: `void-cm-${cm.journal_txn_id}`,
     });
     reversalJournalId = rev.reversal.id;
+  }
+
+  // Reverse any restocked quantities and controlled return lots created by this credit memo.
+  const restockDisps = await tx.query<{
+    id: number;
+    item_id: number;
+    variant_id: number | null;
+    quantity: string;
+    lot_id: number | null;
+    unit_cost_base: string;
+  }>(
+    `SELECT id, item_id, variant_id, quantity::text, lot_id, unit_cost_base::text
+       FROM customer_return_dispositions
+      WHERE company_id = $1 AND source_type = 'credit_memo' AND source_id = $2 AND disposition = 'restock'
+      FOR UPDATE`,
+    [companyId, creditMemoId]
+  );
+  if (restockDisps.rows.length > 0) {
+    await reverseReceiptLotsForSource(tx, companyId, actor, {
+      sourceType: 'credit_memo',
+      sourceId: creditMemoId,
+    });
+    for (const d of restockDisps.rows) {
+      const qty6 = parseDecimal6(d.quantity);
+      if (d.lot_id) {
+        const lotChk = await tx.query<{ source_type: string; lot_status: string; remaining_qty_base: string }>(
+          `SELECT source_type, lot_status, remaining_qty_base::text
+             FROM inventory_lots WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+          [companyId, Number(d.lot_id)]
+        );
+        const lot = lotChk.rows[0];
+        if (lot && lot.source_type !== 'credit_memo') {
+          const rem6 = parseDecimal6(lot.remaining_qty_base);
+          if (rem6 < qty6) {
+            throw new AccountingError(
+              409,
+              `Cannot void credit memo ${cm.credit_number}: restocked stock has already been consumed`,
+              'LOT_ALREADY_CONSUMED'
+            );
+          }
+          await allocateFifoForIssue(tx, companyId, actor, {
+            itemId: Number(d.item_id),
+            quantityBase: formatDecimal6(qty6),
+            sourceType: 'credit_memo_void',
+            sourceId: creditMemoId,
+            manualAllocations: [{ lotId: Number(d.lot_id), qty: formatDecimal6(qty6) }],
+            overrideReason: `Void credit memo ${cm.credit_number}`,
+          });
+        }
+      }
+      const itRes = await tx.query<{ on_hand: string; avg_cost: string }>(
+        `SELECT on_hand::text, avg_cost::text FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+        [companyId, Number(d.item_id)]
+      );
+      if (itRes.rows.length > 0) {
+        const cur6 = parseDecimal6(itRes.rows[0].on_hand);
+        const next6 = cur6 >= qty6 ? cur6 - qty6 : 0n;
+        await tx.query(
+          `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
+          [companyId, Number(d.item_id), formatDecimal6(next6)]
+        );
+        if (d.variant_id) {
+          await tx.query(
+            `UPDATE item_variants SET on_hand = GREATEST(0, on_hand - $4::NUMERIC(19,6))
+              WHERE company_id = $1 AND id = $2 AND item_id = $3`,
+            [companyId, Number(d.variant_id), Number(d.item_id), formatDecimal6(qty6)]
+          );
+        }
+        await tx.query(
+          `INSERT INTO inventory_movements (
+             company_id, item_id, variant_id, movement_type, quantity_delta, unit_cost,
+             balance_qty, balance_avg_cost, source_type, source_id
+           ) VALUES ($1, $2, $3, 'void', $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), $7::NUMERIC(19,6), 'credit_memo_void', $8)`,
+          [
+            companyId,
+            Number(d.item_id),
+            d.variant_id ? Number(d.variant_id) : null,
+            formatDecimal6(-qty6),
+            d.unit_cost_base,
+            formatDecimal6(next6),
+            itRes.rows[0].avg_cost,
+            creditMemoId,
+          ]
+        );
+      }
+    }
+    await tx.query(
+      `DELETE FROM customer_return_dispositions
+        WHERE company_id = $1 AND source_type = 'credit_memo' AND source_id = $2`,
+      [companyId, creditMemoId]
+    );
   }
 
   // F3 fix: zero remaining_credit so voided credit memos cannot be re-applied or skew customer balance.
@@ -3442,6 +3821,28 @@ export async function convertEstimateToSalesOrder(
   }
   if (est.status !== 'accepted') {
     throw new AccountingError(409, 'Only an accepted estimate/quote can be converted to a Sales Order', 'ESTIMATE_NOT_ACCEPTED');
+  }
+
+  // `printing_jobs.sales_estimate_id` references the canonical `quotes`
+  // table (migration 0100). Legacy estimates created after that migration
+  // may not have a mirrored quote yet, so create the mirror before any
+  // downstream job insert can reference it.
+  if (sourceTable === 'estimates') {
+    await tx.query(
+      `INSERT INTO quotes (id, company_id, quote_number, customer_id, title, status, current_version, total, valid_until, notes, created_at)
+       VALUES ($1, $2, $3, $4, $5, 'converted', 1, $6::NUMERIC(19,4), $7::DATE, $8, NOW())
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        estimateId,
+        companyId,
+        est.estimate_number,
+        Number(est.customer_id),
+        `Estimate ${est.estimate_number}`,
+        est.total || 0,
+        est.expiry_date || null,
+        est.notes || null,
+      ]
+    );
   }
 
   let normalizedLines: any[] = [];

@@ -19,7 +19,7 @@ import {
 import { SmartOpsOverview, smartOpsApi } from '../../services/smartOpsApi';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
-import { InlineAlert, PageHeader, PageShell, Panel, StatCard, Tabs } from '../common/ui';
+import { InlineAlert, PageHeader, PageShell, Panel, Tabs } from '../common/ui';
 import { MarketingMessagesTab } from './smart-ops/MarketingMessagesTab';
 import { PriceCardsTab } from './smart-ops/PriceCardsTab';
 import { ReferralsTab } from './smart-ops/ReferralsTab';
@@ -283,54 +283,6 @@ export const SmartOperationsView: React.FC = () => {
                 </button>
               );
             })}
-          </div>
-
-          {/* Live Financial & Operational KPIs */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              label="POS Counter Revenue"
-              value={formatCurrency(overview?.pos.posRevenue || 0, currency)}
-              hint={`${overview?.pos.ordersCount || 0} completed orders · ${formatCurrency(
-                overview?.pos.todaySales || 0,
-                currency
-              )} today`}
-              icon={<ShoppingCart className="h-4 w-4" />}
-              tone="emerald"
-              loading={loading}
-            />
-            <StatCard
-              label="Promo & Referral Discounts"
-              value={formatCurrency(
-                (overview?.pos.posDiscounts || 0),
-                currency
-              )}
-              hint={`${overview?.promotions.totalRedemptions || 0} redemptions posted to 4100`}
-              icon={<Percent className="h-4 w-4" />}
-              tone="amber"
-              loading={loading}
-            />
-            <StatCard
-              label="Referral Liability vs Settled"
-              value={formatCurrency(overview?.referrals.rewardsPending || 0, currency)}
-              hint={`${formatCurrency(
-                overview?.referrals.rewardsSettled || 0,
-                currency
-              )} settled · ${overview?.referrals.conversions || 0} conversions`}
-              icon={<Gift className="h-4 w-4" />}
-              tone="blue"
-              loading={loading}
-            />
-            <StatCard
-              label="WhatsApp Campaigns & Comms"
-              value={overview?.marketing.messagesSent || 0}
-              hint={`${overview?.marketing.campaignsCount || 0} campaigns · ${formatCurrency(
-                overview?.marketing.totalSpend || 0,
-                currency
-              )} spend`}
-              icon={<Megaphone className="h-4 w-4" />}
-              tone="neutral"
-              loading={loading}
-            />
           </div>
 
           {/* Responsible Financial Accounts Ledger Strip */}

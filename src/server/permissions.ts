@@ -75,6 +75,8 @@ export type Permission =
   | 'inventory:damage'
   | 'inventory:deactivate'
   | 'inventory:reserve'
+  | 'inventory:override_lot'
+  | 'inventory:approve_valuation'
   | 'sales_orders:read'
   | 'sales_orders:write'
   | 'work_orders:read'
@@ -232,6 +234,8 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'inventory:damage',
       'inventory:deactivate',
       'inventory:reserve',
+      'inventory:override_lot',
+      'inventory:approve_valuation',
       'sales_orders:read',
       'sales_orders:write',
       'work_orders:read',
@@ -365,6 +369,7 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'inventory:adjust',
       'inventory:damage',
       'inventory:reserve',
+      'inventory:override_lot',
       'printing:read',
       'printing:write',
       'exams:view',
@@ -496,6 +501,8 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'inventory:damage',
       'inventory:deactivate',
       'inventory:reserve',
+      'inventory:override_lot',
+      'inventory:approve_valuation',
       'sales_orders:read',
       'work_orders:read',
       'work_orders:write',

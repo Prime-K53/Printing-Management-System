@@ -27,7 +27,6 @@ import {
   FormField,
   InlineAlert,
   LoadingState,
-  MetricTile,
   ModalBody,
   ModalFooter,
   ModalHeader,
@@ -424,7 +423,6 @@ export const CustomersView: React.FC = () => {
     invoicePage * INV_PAGE_SIZE
   );
 
-  const totalOutstanding = useMemo(() => customers.reduce((sum, c) => sum + c.balance, 0), [customers]);
   const activeCount = useMemo(() => customers.filter(c => c.customerStatus === 'active').length, [customers]);
   const holdCount = useMemo(
     () => customers.filter(c => c.customerStatus === 'blocked' || c.customerStatus === 'inactive').length,
@@ -833,41 +831,6 @@ export const CustomersView: React.FC = () => {
             {errorMsg}
           </InlineAlert>
         )}
-
-        <div className="kpi-strip grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <MetricTile
-            compact
-            tone="blue"
-            label="Total Customers"
-            value={customers.length}
-            hint="Active directory accounts"
-            icon={<Users className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone="emerald"
-            label="Active Accounts"
-            value={activeCount}
-            hint="Eligible for invoicing"
-            icon={<Building2 className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone={holdCount > 0 ? 'rose' : 'neutral'}
-            label="Credit Hold / Inactive"
-            value={holdCount}
-            hint="Restricted from new credit"
-            icon={<ShieldCheck className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone="amber"
-            label="Total A/R Exposure"
-            value={formatCurrency(totalOutstanding, currency)}
-            hint="Open receivables across company"
-            icon={<FileText className="h-4 w-4" />}
-          />
-        </div>
 
         <div className="register-shell">
           <div className="register-toolbar">

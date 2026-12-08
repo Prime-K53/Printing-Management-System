@@ -25,8 +25,19 @@ import {
   calcPurchaseUnitCostFromInventory6,
   convertPurchaseToInventoryQty6,
   formatDecimal6,
+  mulRound6,
   parseDecimal6,
+  round6To4,
 } from '../../shared/costingMath.ts';
+import { formatDecimal4 } from '../lib/decimal.ts';
+import { isStockManagedItem } from '../../shared/itemCapabilities.ts';
+import {
+  applyLandedCostAdjustment,
+  createLotOnReceipt,
+  getFifoSubledgerValuation,
+  getItemFifoLotsAndLedger,
+  migrateOpeningStockToFifoLots,
+} from '../services/fifoLotService.ts';
 import {
   getBom,
   getInventoryItemDetail,
@@ -249,7 +260,11 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
 
         const cf6 = validateConversionFactorOrThrow(b.conversionFactor ?? 1, 'conversionFactor');
         const isRawMaterial = itemType === 'raw_material';
-        const isNonStock = ['printed_product', 'printing_service'].includes(itemType);
+        const isStockManaged =
+          b.isStockManaged !== undefined
+            ? Boolean(b.isStockManaged)
+            : ['raw_material', 'stationery'].includes(itemType);
+        const isNonStock = !isStockManaged;
 
         let purchaseUnitCost6 = 0n;
         let usageUnitCost6 = 0n;
@@ -311,11 +326,11 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
           `INSERT INTO inventory_items (
              company_id, sku, name, item_type, description, purchase_unit_cost, unit_cost, avg_cost, sales_price,
              on_hand, reorder_point, purchase_unit, usage_unit, conversion_factor, costing_method, paper_spec_id,
-             asset_account_id, cogs_account_id, income_account_id
+             is_stock_managed, asset_account_id, cogs_account_id, income_account_id
            ) VALUES (
              $1, $2, $3, $4, $5, $6::NUMERIC(19,6), $7::NUMERIC(19,6), $8::NUMERIC(19,6), $9::NUMERIC(19,4),
              $10::NUMERIC(19,6), $11::NUMERIC(19,6), $12, $13, $14::NUMERIC(19,6), $15, $16,
-             $17, $18, $19
+             $20, $17, $18, $19
            ) RETURNING id, company_id, sku, name, item_type, purchase_unit_cost::text, unit_cost::text, avg_cost::text, sales_price::text, on_hand::text, purchase_unit, usage_unit, conversion_factor::text, costing_method, paper_spec_id`,
           [
             auth.companyId,
@@ -337,9 +352,23 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
             assetAcct,
             cogsAcct,
             incomeAcct,
+            isStockManaged,
           ]
         );
         const created = ins.rows[0];
+        if (isStockManaged && onHand6 > 0n) {
+          await createLotOnReceipt(tx, auth.companyId, toActor(req), {
+            itemId: Number(created.id),
+            quantityBase: formatDecimal6(onHand6),
+            unitCostBase: formatDecimal6(avgCost6 > 0n ? avgCost6 : usageUnitCost6),
+            sourceType: 'opening_balance',
+            sourceId: Number(created.id),
+            location: b.location || 'Main',
+            lotNumber: `OPEN-${String(sku).slice(0, 32)}`,
+            isOpeningMigration: true,
+            notes: 'Opening stock entered with the item master',
+          });
+        }
         if (b.materialSpec) {
           const ms = b.materialSpec;
           await tx.query(
@@ -461,6 +490,15 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid inventory item id' });
       const idemKey =
         (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
+      // Manual FIFO override is a separately permissioned, reason-required action.
+      if (Array.isArray(req.body?.manualLotAllocations) && req.body.manualLotAllocations.length > 0) {
+        if (!hasPermission(auth.role, 'inventory:override_lot')) {
+          return res.status(403).json({ error: 'Overriding FIFO lot allocation requires the inventory:override_lot permission' });
+        }
+        if (!String(req.body?.overrideReason || '').trim()) {
+          return res.status(400).json({ error: 'overrideReason is required when overriding FIFO lot allocation' });
+        }
+      }
       const outcome = await db.withCompanyDb(auth.companyId, async tx => {
         const idem = await checkRouteIdempotency(tx, auth.companyId, 'inventory-adjust', idemKey, req.body);
         if (idem.hit) return { replay: true as const, statusCode: idem.statusCode, body: idem.response };
@@ -472,6 +510,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
           counterAccountId: req.body?.counterAccountId ?? null,
           unitCost: req.body?.unitCost ?? null,
           idempotencyKey: idemKey,
+          location: req.body?.location ?? null,
+          manualLotAllocations: Array.isArray(req.body?.manualLotAllocations) ? req.body.manualLotAllocations : null,
+          overrideReason: req.body?.overrideReason ?? null,
           approvalRequestId: req.body?.approvalRequestId ?? null,
         });
         if (result.approvalRequired) {
@@ -502,6 +543,91 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
   // the dynamic /inventory/:id routes, otherwise Express matches "reorder-levels"
   // as an :id and the request 400s.
 
+  // Authoritative FIFO Subledger Valuation & GL 1200 Reconciliation
+  router.get('/inventory/fifo-valuation', requirePermission('inventory:read'), async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const itemId = req.query.itemId ? Number(req.query.itemId) : null;
+      const location = req.query.location ? String(req.query.location) : null;
+      const includeCosts =
+        hasPermission(auth.role, 'reports:read') ||
+        hasPermission(auth.role, 'estimates:read_costs') ||
+        hasPermission(auth.role, 'inventory:write');
+      const val = await db.withCompanyDb(auth.companyId, tx =>
+        getFifoSubledgerValuation(tx, auth.companyId, { itemId, location })
+      );
+      if (!includeCosts) {
+        return res.json({
+          valuationMethod: val.valuationMethod,
+          totalSubledgerValue: null,
+          glInventoryBalance: null,
+          varianceAmount: null,
+          isReconciled: val.isReconciled,
+          items: val.items.map(i => ({
+            ...i,
+            fifoTotalValue: null,
+            fifoWeightedAvgUnitCostBase: null,
+            oldestOpenLotCostBase: null,
+            latestLandedUnitCostBase: null,
+          })),
+          lots: val.lots.map(l => ({
+            ...l,
+            purchaseUnitPrice: null,
+            discountAmount: null,
+            freightAllocated: null,
+            taxAllocated: null,
+            otherLandedCost: null,
+            landedTotalCost: null,
+            landedUnitCostBase: null,
+            remainingLedgerValue: null,
+          })),
+        });
+      }
+      return res.json(val);
+    } catch (err) {
+      return handleProtectedError(res, err);
+    }
+  });
+
+  router.post('/inventory/migrate-opening-lots', requirePermission('inventory:approve_valuation'), async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const result = await db.withCompanyDb(auth.companyId, tx =>
+        migrateOpeningStockToFifoLots(tx, auth.companyId, toActor(req), {
+          notes: req.body?.notes ?? null,
+        })
+      );
+      return res.status(201).json(result);
+    } catch (err) {
+      return handleProtectedError(res, err);
+    }
+  });
+
+  router.post('/inventory/lots/:id/landed-cost', requirePermission('inventory:approve_valuation'), async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const lotId = Number(req.params.id);
+      if (!Number.isInteger(lotId) || lotId <= 0) {
+        return res.status(400).json({ error: 'Invalid inventory lot id' });
+      }
+      const adjustment = await db.withCompanyDb(auth.companyId, tx =>
+        applyLandedCostAdjustment(tx, auth.companyId, toActor(req), {
+          lotId,
+          adjustmentType: req.body?.adjustmentType || 'other_landed',
+          sourceType: String(req.body?.sourceType || 'manual'),
+          sourceId: Number(req.body?.sourceId || lotId),
+          totalAdjustmentAmount: req.body?.totalAdjustmentAmount ?? 0,
+          reason: String(req.body?.reason || ''),
+          offsetAccountId: req.body?.offsetAccountId ? Number(req.body.offsetAccountId) : null,
+          txnDate: req.body?.txnDate ?? null,
+        })
+      );
+      return res.status(201).json({ adjustment });
+    } catch (err) {
+      return handleProtectedError(res, err);
+    }
+  });
+
   // Company-wide reorder levels and shortfall summary.
   router.get('/inventory/reorder-levels', requirePermission('inventory:read'), async (req: Request, res: Response) => {
     try {
@@ -510,6 +636,57 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
         getReorderLevels(tx, auth.companyId)
       );
       return res.json(levels);
+    } catch (err) {
+      return handleProtectedError(res, err);
+    }
+  });
+
+  // Per-item FIFO cost layers, allocations & cost adjustment ledger.
+  router.get('/inventory/:id/lots', requirePermission('inventory:read'), async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ error: 'Invalid inventory item id' });
+      }
+      const includeCosts =
+        hasPermission(auth.role, 'reports:read') ||
+        hasPermission(auth.role, 'estimates:read_costs') ||
+        hasPermission(auth.role, 'inventory:write');
+      const raw = await db.withCompanyDb(auth.companyId, tx =>
+        getItemFifoLotsAndLedger(tx, auth.companyId, id)
+      );
+      if (includeCosts) return res.json(raw);
+      const redactLot = (l: any) => ({
+        ...l,
+        purchaseUnitPrice: null,
+        discountAmount: null,
+        freightAllocated: null,
+        taxAllocated: null,
+        otherLandedCost: null,
+        landedTotalCost: null,
+        landedUnitCostBase: null,
+        remainingLedgerValue: null,
+      });
+      return res.json({
+        lots: raw.lots.map(redactLot),
+        allocations: raw.allocations.map(a => ({
+          ...a,
+          lotUnitCostBase: null,
+          extendedCost: null,
+        })),
+        costAdjustments: raw.costAdjustments.map(ca => ({
+          ...ca,
+          totalAdjustmentAmount: null,
+          remainingQtyPortion: null,
+          consumedQtyPortion: null,
+          prevUnitCostBase: null,
+          newUnitCostBase: null,
+        })),
+        oldestOpenLot: raw.oldestOpenLot ? redactLot(raw.oldestOpenLot) : null,
+        latestLot: raw.latestLot ? redactLot(raw.latestLot) : null,
+        valuationTotal: null,
+      });
     } catch (err) {
       return handleProtectedError(res, err);
     }
@@ -535,6 +712,8 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
           canAdjust: hasPermission(role, 'inventory:adjust'),
           canTransfer: hasPermission(role, 'inventory:transfer'),
           canDamage: hasPermission(role, 'inventory:damage'),
+          canOverrideLot: hasPermission(role, 'inventory:override_lot'),
+          canApproveValuation: hasPermission(role, 'inventory:approve_valuation'),
           canReadAudit: hasPermission(role, 'audit:read'),
           canReadPurchasing: hasPermission(role, 'bills:read'),
           canReadSales: hasPermission(role, 'invoices:read'),
@@ -669,6 +848,14 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid inventory item id' });
       const idemKey =
         (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
+      if (Array.isArray(req.body?.manualLotAllocations) && req.body.manualLotAllocations.length > 0) {
+        if (!hasPermission(auth.role, 'inventory:override_lot')) {
+          return res.status(403).json({ error: 'Overriding FIFO lot allocation requires the inventory:override_lot permission' });
+        }
+        if (!String(req.body?.overrideReason || '').trim()) {
+          return res.status(400).json({ error: 'overrideReason is required when overriding FIFO lot allocation' });
+        }
+      }
       const outcome = await db.withCompanyDb(auth.companyId, async tx => {
         const idem = await checkRouteIdempotency(tx, auth.companyId, 'inventory-damage', idemKey, req.body);
         if (idem.hit) return { replay: true as const, statusCode: idem.statusCode, body: idem.response };
@@ -682,6 +869,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
           idempotencyKey: idemKey,
           jobReference: req.body?.jobReference ?? null,
           scrapType: req.body?.scrapType ?? null,
+          location: req.body?.location ?? null,
+          manualLotAllocations: Array.isArray(req.body?.manualLotAllocations) ? req.body.manualLotAllocations : null,
+          overrideReason: req.body?.overrideReason ?? null,
         });
         const body = { damage: result };
         await saveRouteIdempotency(tx, auth.companyId, 'inventory-damage', idemKey, idem.payloadHash, 201, body, auth.userId);
@@ -698,6 +888,14 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
       const auth = req.auth!;
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid inventory item id' });
+      if (Array.isArray(req.body?.manualLotAllocations) && req.body.manualLotAllocations.length > 0) {
+        if (!hasPermission(auth.role, 'inventory:override_lot')) {
+          return res.status(403).json({ error: 'Overriding FIFO lot allocation requires the inventory:override_lot permission' });
+        }
+        if (!String(req.body?.overrideReason || '').trim()) {
+          return res.status(400).json({ error: 'overrideReason is required when overriding FIFO lot allocation' });
+        }
+      }
       const result = await db.withCompanyDb(auth.companyId, tx =>
         recordScrapWriteOff(tx, auth.companyId, toActor(req), {
           itemId: id,
@@ -706,6 +904,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
           reasonCode: req.body?.reasonCode ?? 'scrap',
           jobReference: req.body?.jobReference ?? null,
           damageDate: req.body?.damageDate ?? req.body?.date ?? null,
+          location: req.body?.location ?? null,
+          manualLotAllocations: Array.isArray(req.body?.manualLotAllocations) ? req.body.manualLotAllocations : null,
+          overrideReason: req.body?.overrideReason ?? null,
         })
       );
       return res.status(201).json({ scrap: result });

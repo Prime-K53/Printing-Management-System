@@ -1,11 +1,12 @@
 import type { Transaction } from '@electric-sql/pglite';
 import { AccountingError } from './accountingEngine.ts';
 import { formatDecimal4, parseDecimal4 } from '../lib/decimal.ts';
-import { getItemCapabilities } from '../../shared/itemCapabilities.ts';
+import { deriveItemCategoryRole, getItemCapabilities, isStockManagedItem } from '../../shared/itemCapabilities.ts';
 import {
   resolveAuthoritativeBom,
   resolveAuthoritativeItemCost,
 } from './costingService.ts';
+import { getItemFifoLotsAndLedger } from './fifoLotService.ts';
 
 /**
  * Read models for inventory.
@@ -44,7 +45,8 @@ async function requireItem(
   itemId: number
 ): Promise<Record<string, any>> {
   const res = await tx.query(
-    `SELECT id, company_id, sku, name, item_type, description,
+    `SELECT id, company_id, sku, name, item_type,
+            COALESCE(is_stock_managed, FALSE) AS is_stock_managed, description,
             COALESCE(purchase_unit_cost, 0)::text AS purchase_unit_cost,
             unit_cost::text  AS unit_cost,
             avg_cost::text   AS avg_cost,
@@ -54,7 +56,7 @@ async function requireItem(
             reorder_point::text AS reorder_point,
             purchase_unit, usage_unit,
             conversion_factor::text AS conversion_factor,
-            COALESCE(costing_method, 'weighted_average') AS costing_method,
+            COALESCE(costing_method, 'fifo') AS costing_method,
             location, is_active, is_taxable,
             asset_account_id, cogs_account_id, income_account_id,
             paper_spec_id
@@ -122,8 +124,8 @@ export async function getInventoryItemDetail(
       avg_cost: formatDecimal4(parseDecimal4(authCost.avgCost)),
       usage_unit_cost: authCost.authoritativeUsageUnitCost,
       valuation: formatDecimal4(valuation4),
-      is_stocked: STOCKED_TYPES.includes(String(item.item_type)),
-      is_valued: VALUED_TYPES.includes(String(item.item_type)),
+      is_stocked: isStockManagedItem(String(item.item_type), item.is_stock_managed),
+      is_valued: isStockManagedItem(String(item.item_type), item.is_stock_managed) || VALUED_TYPES.includes(String(item.item_type)),
       bom_unit_cost: authCost.bomUnitCost ?? '0.0000',
       effective_unit_cost: authCost.effectiveUnitCost,
       expected_unit_profit: authCost.expectedUnitProfit,
@@ -324,9 +326,13 @@ export async function getMaterialConsumption(
     summary: {
       jobCount: (rows.rows as unknown[]).length,
       totalIssued: formatDecimal4(issued),
+      totalIssuedQty: formatDecimal4(issued),
       totalGood: formatDecimal4(good),
+      totalGoodQty: formatDecimal4(good),
       totalWaste: formatDecimal4(waste),
+      totalWasteQty: formatDecimal4(waste),
       totalReturned: formatDecimal4(returned),
+      totalReturnedQty: formatDecimal4(returned),
       wasteValue: formatDecimal4(wasteValue4),
       issuedValue: formatDecimal4(issuedValue4),
       wastePct: issued > 0n ? `${((Number(waste) / Number(issued)) * 100).toFixed(2)}%` : '0.00%',
@@ -383,7 +389,8 @@ export async function getInventoryTransactions(
 /** Every stocked item with its reorder position and shortfall. */
 export async function getReorderLevels(tx: Transaction, companyId: number) {
   const rows = await tx.query(
-    `SELECT i.id, i.sku, i.name, i.item_type, i.purchase_unit, i.usage_unit,
+    `SELECT i.id, i.sku, i.name, i.item_type, COALESCE(i.is_stock_managed, FALSE) AS is_stock_managed,
+            i.purchase_unit, i.usage_unit,
             i.on_hand::text      AS on_hand,
             COALESCE(i.reserved_qty, 0)::text AS reserved_qty,
             i.reorder_point::text AS reorder_point,
@@ -397,7 +404,7 @@ export async function getReorderLevels(tx: Transaction, companyId: number) {
        FROM inventory_items i
       WHERE i.company_id = $1
         AND i.is_active = TRUE
-        AND i.item_type = ANY($2::text[])
+        AND (i.item_type = ANY($2::text[]) OR i.is_stock_managed = TRUE)
       ORDER BY i.name ASC, i.id ASC`,
     [companyId, STOCKED_TYPES]
   );
@@ -505,6 +512,8 @@ export interface InventoryWorkspaceOptions {
   canAdjust?: boolean;
   canTransfer?: boolean;
   canDamage?: boolean;
+  canOverrideLot?: boolean;
+  canApproveValuation?: boolean;
   canReadAudit?: boolean;
   canReadPurchasing?: boolean;
   canReadSales?: boolean;
@@ -532,7 +541,10 @@ export async function getInventoryItemWorkspace(
   const canReadProduction = opts.canReadProduction !== false;
 
   const itemRes = await tx.query<any>(
-    `SELECT i.id, i.company_id, i.sku, i.name, i.item_type, i.description,
+    `SELECT i.id, i.company_id, i.sku, i.name, i.item_type,
+            COALESCE(i.is_stock_managed, FALSE) AS is_stock_managed,
+            COALESCE(i.costing_method, 'fifo') AS costing_method,
+            i.description,
             i.unit_cost::text AS unit_cost,
             i.avg_cost::text AS avg_cost,
             i.sales_price::text AS sales_price,
@@ -571,6 +583,8 @@ export async function getInventoryItemWorkspace(
     throw new AccountingError(404, 'Inventory item not found in active company', 'ITEM_NOT_FOUND');
   }
   const raw = itemRes.rows[0];
+  const stockManaged = isStockManagedItem(raw.item_type, raw.is_stock_managed);
+  const categoryRole = deriveItemCategoryRole(raw.item_type, raw.is_stock_managed);
   const capabilities = getItemCapabilities(raw.item_type);
 
   const variantsRes = await tx.query<any>(
@@ -618,8 +632,17 @@ export async function getInventoryItemWorkspace(
     damages: any[];
   } | null = null;
 
+  let fifoLots: {
+    lots: any[];
+    allocations: any[];
+    costAdjustments: any[];
+    oldestOpenLot: any | null;
+    latestLot: any | null;
+    valuationTotal: string | null;
+  } | null = null;
+
   if (capabilities.tracksInventory) {
-    const [locRes, ledgerData, txnData] = await Promise.all([
+    const [locRes, ledgerData, txnData, fifoRaw] = await Promise.all([
       tx.query<any>(
         `SELECT location, variant_id, qty::text AS qty, updated_at::text AS updated_at
            FROM stock_balances
@@ -629,7 +652,43 @@ export async function getInventoryItemWorkspace(
       ),
       getInventoryLedger(tx, companyId, id),
       getInventoryTransactions(tx, companyId, id),
+      getItemFifoLotsAndLedger(tx, companyId, id),
     ]);
+
+    const redactLot = (l: any) =>
+      includeCosts
+        ? l
+        : {
+            ...l,
+            purchaseUnitPrice: null,
+            discountAmount: null,
+            freightAllocated: null,
+            taxAllocated: null,
+            otherLandedCost: null,
+            landedTotalCost: null,
+            landedUnitCostBase: null,
+            remainingLedgerValue: null,
+          };
+
+    fifoLots = {
+      lots: fifoRaw.lots.map(redactLot),
+      allocations: fifoRaw.allocations.map(a => ({
+        ...a,
+        lotUnitCostBase: includeCosts ? a.lotUnitCostBase : null,
+        extendedCost: includeCosts ? a.extendedCost : null,
+      })),
+      costAdjustments: fifoRaw.costAdjustments.map(ca => ({
+        ...ca,
+        totalAdjustmentAmount: includeCosts ? ca.totalAdjustmentAmount : null,
+        remainingQtyPortion: includeCosts ? ca.remainingQtyPortion : null,
+        consumedQtyPortion: includeCosts ? ca.consumedQtyPortion : null,
+        prevUnitCostBase: includeCosts ? ca.prevUnitCostBase : null,
+        newUnitCostBase: includeCosts ? ca.newUnitCostBase : null,
+      })),
+      oldestOpenLot: fifoRaw.oldestOpenLot ? redactLot(fifoRaw.oldestOpenLot) : null,
+      latestLot: fifoRaw.latestLot ? redactLot(fifoRaw.latestLot) : null,
+      valuationTotal: includeCosts ? fifoRaw.valuationTotal : null,
+    };
 
     const reorderStatus: 'healthy' | 'below_reorder' | 'out_of_stock' =
       onHand4 <= 0n ? 'out_of_stock' : shortfall4 > 0n ? 'below_reorder' : 'healthy';
@@ -1022,6 +1081,8 @@ export async function getInventoryItemWorkspace(
       sku: raw.sku,
       name: raw.name,
       itemType: capabilities.itemType,
+      isStockManaged: stockManaged,
+      categoryRole,
       costingMethod: authCost.costingMethod,
       description: raw.description || '',
       purchaseUnit: raw.purchase_unit || 'Unit',
@@ -1069,6 +1130,7 @@ export async function getInventoryItemWorkspace(
       isActive: Boolean(v.is_active),
     })),
     stock,
+    fifoLots,
     bom,
     bomWhereUsed,
     consumption,
@@ -1094,6 +1156,8 @@ export async function getInventoryItemWorkspace(
       canAdjust: Boolean(opts.canAdjust),
       canTransfer: Boolean(opts.canTransfer),
       canDamage: Boolean(opts.canDamage),
+      canOverrideLot: Boolean(opts.canOverrideLot),
+      canApproveValuation: Boolean(opts.canApproveValuation),
       canReadAudit: Boolean(opts.canReadAudit),
       canReadPurchasing,
       canReadSales,

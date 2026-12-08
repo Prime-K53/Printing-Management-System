@@ -28,6 +28,8 @@ import {
   todayIsoDate,
 } from './commercialHelpers.ts';
 import { refreshAffectedBomParentsForMaterial } from './costingService.ts';
+import { isStockManagedCategory, reverseReceiptLotsForSource } from './fifoLotService.ts';
+import { createSupplierBillFromPo, recordGoodsReceipt } from './procurementService.ts';
 
 // ============================================================================
 // VENDORS / SUPPLIERS
@@ -838,123 +840,67 @@ export async function receivePurchaseOrderToBill(
     idempotencyKey?: string | null;
   }
 ) {
-  const poRes = await tx.query<{
-    id: number;
-    po_number: string;
-    vendor_id: number;
-    status: string;
-  }>(
-    `SELECT po.id, po.po_number, po.vendor_id, po.status, v.status AS vendor_status,
-            v.company_name AS vendor_name
-       FROM purchase_orders po
-       JOIN vendors v ON v.company_id = po.company_id AND v.id = po.vendor_id
-      WHERE po.company_id = $1 AND po.id = $2
-      FOR UPDATE OF po`,
-    [companyId, poId]
-  );
-  if (poRes.rows.length === 0) throw new AccountingError(404, 'Purchase order not found');
-  const po = poRes.rows[0] as typeof poRes.rows[0] & { vendor_status: string; vendor_name: string };
-  if (['inactive', 'blocked'].includes(po.vendor_status)) {
-    throw new AccountingError(
-      409,
-      `Supplier ${po.vendor_name} is ${po.vendor_status.replace('_', ' ')} and cannot be billed`,
-      'VENDOR_NOT_BILLABLE'
-    );
-  }
-  if (po.status === 'closed' || po.status === 'cancelled') {
-    throw new AccountingError(409, `Purchase order ${po.po_number} is already ${po.status}`);
-  }
+  const idem = await checkRouteIdempotency<{
+    purchaseOrderId: number;
+    poStatus: string;
+    bill: any;
+    goodsReceipt?: any;
+  }>(tx, companyId, 'po_receive_to_bill', input.idempotencyKey, { poId, ...input });
+  if (idem.hit) return { ...idem.response, idempotentReplay: true };
 
-  const linesRes = await tx.query<{
-    id: number;
-    item_id: number | null;
-    account_id: number | null;
-    description: string;
-    quantity: string;
-    received_qty: string;
-    rate: string;
-    billed_amount: string;
-  }>(
-    `SELECT id, item_id, account_id, description, quantity::text, received_qty::text, rate::text, billed_amount::text
-       FROM purchase_order_lines
-      WHERE company_id = $1 AND purchase_order_id = $2
-      ORDER BY line_order ASC
-      FOR UPDATE`,
-    [companyId, poId]
-  );
+  const grLines = Array.isArray(input.receiveLines) && input.receiveLines.length > 0
+    ? input.receiveLines.map(rl => ({
+        poLineId: Number(rl.poLineId),
+        receiveQty: rl.receiveQty,
+        unitCost: rl.unitCost,
+      }))
+    : undefined;
 
-  const reqMap = new Map<number, { qty6: bigint; rate?: string | number }>();
-  if (Array.isArray(input.receiveLines) && input.receiveLines.length > 0) {
-    for (const rl of input.receiveLines) {
-      reqMap.set(Number(rl.poLineId), { qty6: parseDecimal6(rl.receiveQty), rate: rl.unitCost });
-    }
-  }
-
-  const billLines: BillLineInput[] = [];
-  let anyRemaining = false;
-
-  for (const l of linesRes.rows) {
-    const lid = Number(l.id);
-    const ordered6 = parseDecimal6(l.quantity);
-    const already6 = parseDecimal6(l.received_qty);
-    const remaining6 = ordered6 - already6;
-
-    const req = reqMap.get(lid);
-    const rec6 = reqMap.size > 0 ? (req?.qty6 ?? 0n) : remaining6;
-    if (rec6 < 0n || rec6 > remaining6) {
-      throw new AccountingError(400, `Cannot receive more than remaining open quantity on PO line ${lid}`);
-    }
-
-    const newReceived6 = already6 + rec6;
-    if (newReceived6 < ordered6) anyRemaining = true;
-
-    if (rec6 > 0n) {
-      const rateStr = req?.rate !== undefined ? req.rate : l.rate;
-      const amt4 = multiplyQty6ByRate4(rec6, parseDecimal4(rateStr), 'HALF_EVEN');
-      await tx.query(
-        `UPDATE purchase_order_lines
-            SET received_qty = $3::NUMERIC(19,6),
-                billed_amount = (billed_amount + $4::NUMERIC(19,4))
-          WHERE company_id = $1 AND id = $2`,
-        [companyId, lid, formatDecimal6(newReceived6), formatDecimal4(amt4)]
-      );
-      billLines.push({
-        poLineId: lid,
-        itemId: l.item_id !== null ? Number(l.item_id) : null,
-        accountId: l.account_id !== null ? Number(l.account_id) : undefined,
-        description: l.description,
-        quantity: formatDecimal6(rec6),
-        unitCost: rateStr,
-      });
-    }
-  }
-
-  if (billLines.length === 0) {
-    throw new AccountingError(400, 'No open purchase order lines selected to receive');
-  }
-
-  const billResult = await createBill(tx, companyId, actor, {
-    vendorId: Number(po.vendor_id),
+  // Physical receipt always creates the authorized goods receipt and FIFO lot(s).
+  const grResult = await recordGoodsReceipt(tx, companyId, actor, {
     purchaseOrderId: poId,
+    receiptDate: input.billDate,
+    notes: input.memo || undefined,
+    lines: grLines,
+  });
+
+  // Supplier bill clears 2055 GRNI against the received quantities without duplicating lots.
+  const billLines = (grResult.goodsReceipt.lines || []).map((l: any) => ({
+    poLineId: Number(l.poLineId),
+    billQty: l.quantityReceived,
+    unitCost: l.unitCost,
+  }));
+
+  const billResult = await createSupplierBillFromPo(tx, companyId, actor, poId, {
     billNumber: input.billNumber,
     billDate: input.billDate,
     dueDate: input.dueDate,
-    memo: input.memo || `Received from PO ${po.po_number}`,
-    idempotencyKey: input.idempotencyKey,
-    lines: billLines,
+    memo: input.memo || `Received from PO ${grResult.goodsReceipt.poNumber}`,
+    billLines,
   });
 
-  const nextStatus = anyRemaining ? 'partially_received' : 'closed';
   await tx.query(
-    `UPDATE purchase_orders SET status = $3 WHERE company_id = $1 AND id = $2`,
-    [companyId, poId, nextStatus]
+    `UPDATE goods_receipts SET bill_id = $3 WHERE company_id = $1 AND id = $2`,
+    [companyId, Number(grResult.goodsReceipt.id), Number(billResult.bill.id)]
   );
 
-  return {
+  const response = {
     purchaseOrderId: poId,
-    poStatus: nextStatus,
+    poStatus: grResult.poStatus,
     bill: billResult.bill,
+    goodsReceipt: grResult.goodsReceipt,
   };
+  await saveRouteIdempotency(
+    tx,
+    companyId,
+    'po_receive_to_bill',
+    input.idempotencyKey,
+    idem.payloadHash,
+    201,
+    response,
+    actor.userId
+  );
+  return response;
 }
 
 // ============================================================================
@@ -1157,7 +1103,6 @@ export async function createBill(
   let foreignUseTax4 = 0n;
   const debitByAccountBase = new Map<number, bigint>();
   const preparedLines: any[] = [];
-  const inventoryReceipts: Array<{ itemId: number; qtyPurchase6: bigint; lineCostBase4: bigint }> = [];
 
   for (const raw of input.lines) {
     const qty6 = parseDecimal6(raw.quantity ?? 1);
@@ -1178,28 +1123,28 @@ export async function createBill(
     if (raw.itemId) {
       const itemRes = await tx.query<{
         id: number;
+        name: string;
         item_type: string;
+        is_stock_managed: boolean;
         asset_account_id: number;
         cogs_account_id: number;
       }>(
-        `SELECT id, item_type, asset_account_id, cogs_account_id
+        `SELECT id, name, item_type, COALESCE(is_stock_managed, FALSE) AS is_stock_managed,
+                asset_account_id, cogs_account_id
            FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
         [companyId, Number(raw.itemId)]
       );
       if (itemRes.rows.length === 0) throw new AccountingError(404, `Inventory item ${raw.itemId} not found`);
       const item = itemRes.rows[0];
-      if (!raw.accountId) {
-        accountId =
-          item.item_type === 'raw_material' || item.item_type === 'stationery'
-            ? Number(item.asset_account_id)
-            : Number(item.cogs_account_id);
+      if (isStockManagedCategory(item.item_type, item.is_stock_managed)) {
+        throw new AccountingError(
+          409,
+          `Stock-managed item "${item.name}" cannot be received directly via an unreceived supplier bill. Record an authorized Goods Receipt against a Purchase Order first.`,
+          'GOODS_RECEIPT_REQUIRED'
+        );
       }
-      if (item.item_type === 'raw_material' || item.item_type === 'stationery') {
-        inventoryReceipts.push({
-          itemId: Number(item.id),
-          qtyPurchase6: qty6,
-          lineCostBase4: lineAmtBase4,
-        });
+      if (!raw.accountId) {
+        accountId = Number(item.cogs_account_id);
       }
     }
 
@@ -1280,70 +1225,11 @@ export async function createBill(
     );
   }
 
-  // Receive stocked items into perpetual inventory ledger (applying conversion_factor for raw materials!)
-  for (const rec of inventoryReceipts) {
-    const itemRes = await tx.query<{
-      id: number;
-      on_hand: string;
-      avg_cost: string;
-      conversion_factor: string;
-    }>(
-      `SELECT id, on_hand::text, avg_cost::text, conversion_factor::text
-         FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
-      [companyId, rec.itemId]
-    );
-    const it = itemRes.rows[0];
-    const conv6 = parseDecimal6(it.conversion_factor || '1');
-    const safeConv6 = conv6 > 0n ? conv6 : 1000000n;
-    const addedUsage6 = divRoundBigInt(rec.qtyPurchase6 * safeConv6, 1000000n, ctx.roundingMode);
-    if (addedUsage6 > 0n) {
-      const prevQty6 = parseDecimal6(it.on_hand);
-      const prevAvg6 = parseDecimal6(it.avg_cost);
-      const prevVal8 = prevQty6 * prevAvg6;
-      const prevValBase6 = divRoundBigInt(prevVal8, 1000000n, ctx.roundingMode);
-      const newValBase6 = prevValBase6 + rec.lineCostBase4 * 100n;
-      const newQty6 = prevQty6 + addedUsage6;
-      const newAvg6 = divRoundBigInt(newValBase6 * 1000000n, newQty6, ctx.roundingMode);
-      const lineUnitCostUsage6 = divRoundBigInt(rec.lineCostBase4 * 100n * 1000000n, addedUsage6, ctx.roundingMode);
-      const lineUnitCostPurchase6 = divRoundBigInt(rec.lineCostBase4 * 100n * 1000000n, rec.qtyPurchase6, ctx.roundingMode);
+  // Physical inventory receipts and FIFO lots are created only through
+  // authorized Goods Receipts (`recordGoodsReceipt`), never via standalone
+  // supplier bill entry.
 
-      await tx.query(
-        `UPDATE inventory_items
-            SET on_hand = $3::NUMERIC(19,6),
-                avg_cost = $4::NUMERIC(19,6),
-                unit_cost = $5::NUMERIC(19,6),
-                purchase_unit_cost = $6::NUMERIC(19,6)
-          WHERE company_id = $1 AND id = $2`,
-        [
-          companyId,
-          rec.itemId,
-          formatDecimal6(newQty6),
-          formatDecimal6(newAvg6),
-          formatDecimal6(lineUnitCostUsage6),
-          formatDecimal6(lineUnitCostPurchase6),
-        ]
-      );
-
-      await tx.query(
-        `INSERT INTO inventory_movements (
-           company_id, item_id, movement_type, quantity_delta, unit_cost, balance_qty, balance_avg_cost, source_type, source_id
-         ) VALUES ($1, $2, 'purchase', $3::NUMERIC(19,6), $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), 'bill', $7)`,
-        [
-          companyId,
-          rec.itemId,
-          formatDecimal6(addedUsage6),
-          formatDecimal6(lineUnitCostUsage6),
-          formatDecimal6(newQty6),
-          formatDecimal6(newAvg6),
-          billId,
-        ]
-      );
-
-      await refreshAffectedBomParentsForMaterial(tx, companyId, rec.itemId, ctx.roundingMode);
-    }
-  }
-
-  // Build balanced GL journal: Dr Expense/Inventory (+ Use Tax Debit if > 0) | Cr AP 2000 (+ Cr Use Tax Payable 2200)
+  // Build balanced GL journal: Dr Expense (+ Use Tax Debit if > 0) | Cr AP 2000 (+ Cr Use Tax Payable 2200)
   const jeLines: JournalLineInput[] = [];
   for (const [acctId, amt4] of debitByAccountBase.entries()) {
     if (amt4 > 0n) {
@@ -1470,6 +1356,116 @@ export async function voidBill(
       idempotencyKey: `void-bill-${bill.journal_txn_id}`,
     });
     reversalJournalId = rev.reversal.id;
+  }
+
+  // Reverse any legacy bill-sourced FIFO lots AND any linked 1-click Goods Receipt
+  // created atomically with this bill (blocked when received stock was consumed).
+  await reverseReceiptLotsForSource(tx, companyId, actor, { sourceType: 'bill', sourceId: billId });
+
+  const linkedGrs = await tx.query<{
+    id: number;
+    receipt_number: string;
+    purchase_order_id: number;
+    journal_txn_id: number | null;
+  }>(
+    `SELECT id, receipt_number, purchase_order_id, journal_txn_id
+       FROM goods_receipts
+      WHERE company_id = $1 AND bill_id = $2 AND status <> 'voided'
+      FOR UPDATE`,
+    [companyId, billId]
+  );
+  for (const gr of linkedGrs.rows) {
+    await reverseReceiptLotsForSource(tx, companyId, actor, {
+      sourceType: 'goods_receipt',
+      sourceId: Number(gr.id),
+    });
+    if (gr.journal_txn_id) {
+      await reverseJournalEntry(tx, companyId, actor, Number(gr.journal_txn_id), {
+        reason: reason || `Void goods receipt ${gr.receipt_number} with bill ${bill.bill_number}`,
+        idempotencyKey: `void-gr-${gr.journal_txn_id}`,
+      });
+    }
+    const grMovs = await tx.query<{ id: number; item_id: number; quantity_delta: string; unit_cost: string }>(
+      `SELECT id, item_id, quantity_delta::text, unit_cost::text
+         FROM inventory_movements
+        WHERE company_id = $1 AND source_type = 'goods_receipt' AND source_id = $2 AND movement_type = 'purchase'`,
+      [companyId, Number(gr.id)]
+    );
+    for (const m of grMovs.rows) {
+      const itRes = await tx.query<{ on_hand: string; avg_cost: string }>(
+        `SELECT on_hand::text, avg_cost::text FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+        [companyId, Number(m.item_id)]
+      );
+      if (itRes.rows.length > 0) {
+        const cur6 = parseDecimal6(itRes.rows[0].on_hand);
+        const curAvg6 = parseDecimal6(itRes.rows[0].avg_cost);
+        const delta6 = parseDecimal6(m.quantity_delta);
+        const next6 = cur6 >= delta6 ? cur6 - delta6 : 0n;
+        await tx.query(
+          `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
+          [companyId, Number(m.item_id), formatDecimal6(next6)]
+        );
+        await tx.query(
+          `INSERT INTO inventory_movements (
+             company_id, item_id, movement_type, quantity_delta, unit_cost, balance_qty, balance_avg_cost, source_type, source_id, reverses_movement_id
+           ) VALUES ($1, $2, 'void', $3::NUMERIC(19,6), $4::NUMERIC(19,6), $5::NUMERIC(19,6), $6::NUMERIC(19,6), 'goods_receipt_void', $7, $8)`,
+          [
+            companyId,
+            Number(m.item_id),
+            formatDecimal6(-delta6),
+            m.unit_cost,
+            formatDecimal6(next6),
+            formatDecimal6(curAvg6),
+            Number(gr.id),
+            Number(m.id),
+          ]
+        );
+        await refreshAffectedBomParentsForMaterial(tx, companyId, Number(m.item_id));
+      }
+    }
+    const grLinesRes = await tx.query<{ po_line_id: number; quantity_received: string }>(
+      `SELECT po_line_id, quantity_received::text FROM goods_receipt_lines WHERE company_id = $1 AND goods_receipt_id = $2`,
+      [companyId, Number(gr.id)]
+    );
+    for (const grl of grLinesRes.rows) {
+      await tx.query(
+        `UPDATE purchase_order_lines
+            SET received_qty = GREATEST(0, received_qty - $3::NUMERIC(19,6))
+          WHERE company_id = $1 AND id = $2`,
+        [companyId, Number(grl.po_line_id), grl.quantity_received]
+      );
+    }
+    await tx.query(
+      `UPDATE goods_receipts SET status = 'voided' WHERE company_id = $1 AND id = $2`,
+      [companyId, Number(gr.id)]
+    );
+    const remPoRes = await tx.query<{ rec_cnt: string }>(
+      `SELECT COUNT(*)::text AS rec_cnt
+         FROM purchase_order_lines
+        WHERE company_id = $1 AND purchase_order_id = $2 AND received_qty > 0`,
+      [companyId, Number(gr.purchase_order_id)]
+    );
+    await tx.query(
+      `UPDATE purchase_orders SET status = $3 WHERE company_id = $1 AND id = $2 AND status <> 'cancelled'`,
+      [companyId, Number(gr.purchase_order_id), Number(remPoRes.rows[0]?.rec_cnt || '0') > 0 ? 'partially_received' : 'open']
+    );
+  }
+
+  // Reopen PO billed_qty / billed_amount for any billed PO lines on this voided bill.
+  const billedPoLines = await tx.query<{ po_line_id: number; quantity: string; amount: string }>(
+    `SELECT po_line_id, quantity::text, amount::text
+       FROM bill_lines
+      WHERE company_id = $1 AND bill_id = $2 AND po_line_id IS NOT NULL`,
+    [companyId, billId]
+  );
+  for (const bl of billedPoLines.rows) {
+    await tx.query(
+      `UPDATE purchase_order_lines
+          SET billed_qty = GREATEST(0, billed_qty - $3::NUMERIC(19,6)),
+              billed_amount = GREATEST(0, billed_amount - $4::NUMERIC(19,4))
+        WHERE company_id = $1 AND id = $2`,
+      [companyId, Number(bl.po_line_id), bl.quantity, bl.amount]
+    );
   }
 
   // Reverse perpetual inventory receipts from this bill
@@ -3008,7 +3004,7 @@ export async function evaluateThreeWayMatch(
         `SELECT grl.po_line_id, SUM(grl.quantity_received::numeric)::text AS qty_received
            FROM goods_receipt_lines grl
            JOIN goods_receipts gr ON gr.company_id = grl.company_id AND gr.id = grl.goods_receipt_id
-          WHERE gr.company_id = $1 AND gr.purchase_order_id = $2
+          WHERE gr.company_id = $1 AND gr.purchase_order_id = $2 AND gr.status <> 'voided'
           GROUP BY grl.po_line_id`,
         [companyId, poId]
       );

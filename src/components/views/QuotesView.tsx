@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Button, EmptyState, InlineAlert, LoadingState, PageHeader, PageShell } from '../common/ui';
 import { RowActionMenu, RowActionItem } from '../common/RowActionMenu';
-import { NewQuoteModal } from '../modals/NewQuoteModal';
+import { NewInvoiceModal } from '../modals/NewInvoiceModal';
 import { QuoteDetailsWorkspace } from './QuoteDetailsWorkspace';
 import { openQuotationPreview, downloadQuotationPdf } from './quotationDocument';
 import { STATUS_TONE, statusLabel } from './quoteEditorParts';
@@ -373,13 +373,14 @@ export const QuotesView: React.FC = () => {
         </InlineAlert>
       )}
 
-      <NewQuoteModal
+      <NewInvoiceModal
+        mode="quote"
         open={showForm}
-        onClose={() => setShowForm(false)}
-        onCreated={async created => {
-          setDetail(created);
-          setEditOnOpen(false);
-          await load();
+        onClose={() => {
+          setShowForm(false);
+          // Reload so a quotation just created via the shared New Invoice modal
+          // appears in the quotation list.
+          void load();
         }}
       />
 

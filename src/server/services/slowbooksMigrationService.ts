@@ -21,11 +21,14 @@ import {
   parseDecimal4,
 } from '../lib/decimal.ts';
 import {
+  divRoundBigInt,
   formatDecimal6,
   parseDecimal6,
   recalculateCustomerBalance,
   recalculateVendorBalance,
 } from './commercialHelpers.ts';
+import { isStockManagedItem } from '../../shared/itemCapabilities.ts';
+import { createLotOnReceipt } from './fifoLotService.ts';
 import {
   canonicalJsonHash,
   createSourceBackupArtifact,
@@ -1442,18 +1445,24 @@ async function migrateSingleCompany(
       const incomeAcct = getMappedId('accounts', it.income_account_id) ?? defaultIncomeId;
       const isArchOrDel = Boolean(it.is_archived || it.is_deleted || it.is_active === false);
       const conv6 = parseDecimal6(it.conversion_factor ?? 1);
+      const stockManaged = isStockManagedItem(
+        mappedType,
+        (it as { is_stock_managed?: boolean }).is_stock_managed
+      );
 
       const ins = await tx.query<{ id: number }>(
         `INSERT INTO inventory_items (
            company_id, sku, name, item_type, description,
            unit_cost, avg_cost, sales_price, on_hand, reorder_point,
            purchase_unit, usage_unit, conversion_factor,
-           is_taxable, asset_account_id, cogs_account_id, income_account_id, is_active
+           is_taxable, asset_account_id, cogs_account_id, income_account_id, is_active,
+           is_stock_managed, costing_method
          ) VALUES (
            $1, $2, $3, $4, $5,
            $6::NUMERIC(19,6), $7::NUMERIC(19,6), $8::NUMERIC(19,4), $9::NUMERIC(19,6), $10::NUMERIC(19,6),
            $11, $12, $13::NUMERIC(19,6),
-           $14, $15, $16, $17, $18
+           $14, $15, $16, $17, $18,
+           $19, 'fifo'
          ) RETURNING id`,
         [
           companyId,
@@ -1474,9 +1483,26 @@ async function migrateSingleCompany(
           cogsAcct,
           incomeAcct,
           !isArchOrDel,
+          stockManaged,
         ]
       );
       const tid = Number(ins.rows[0].id);
+      if (stockManaged && onHand6 > 0n) {
+        const effCost6 = avgCost6 > 0n ? avgCost6 : unitCost6;
+        const landedTotal4 = divRoundBigInt(onHand6 * effCost6, 100000000n, 'HALF_EVEN');
+        await createLotOnReceipt(tx, companyId, actor, {
+          itemId: tid,
+          location: 'Main',
+          lotNumber: `OPEN-${skuClean.slice(0, 32)}`,
+          sourceType: 'opening_migration',
+          sourceId: tid,
+          quantityBase: formatDecimal6(onHand6),
+          unitCostBase: formatDecimal6(effCost6),
+          landedTotalCost: formatDecimal4(landedTotal4),
+          isOpeningMigration: true,
+          skipMovement: true,
+        });
+      }
       if (isArchOrDel) {
         arch++;
         await setMapped('items', sid, 'inventory_items', tid, 'archived_preserved', it);

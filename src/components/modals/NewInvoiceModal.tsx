@@ -268,10 +268,16 @@ export const NewInvoiceModal: React.FC<{
     [items]
   );
 
-  const itemCatalog = useMemo(() => catalog.filter(c => !c.itemType.includes('service')), [catalog]);
+  // Raw materials are non-invoiceable (they carry zero sales price and are
+  // consumed via BOM roll-up on print jobs), so they must never appear in the
+  // item/services search dropdowns on quote/invoice modals.
+  const itemCatalog = useMemo(
+    () => catalog.filter(c => !c.itemType.includes('service') && !c.itemType.includes('raw_material')),
+    [catalog],
+  );
   const serviceCatalog = useMemo(() => {
     const svc = catalog.filter(c => c.itemType.includes('service'));
-    return svc.length ? svc : catalog;
+    return svc.length ? svc : catalog.filter(c => !c.itemType.includes('raw_material'));
   }, [catalog]);
 
   const examCatalog = useMemo(
@@ -1404,7 +1410,7 @@ export const NewInvoiceModal: React.FC<{
                       onChange={e => setOverrideReason(e.target.value)}
                       rows={2}
                       placeholder="Why is this over the limit?"
-                      className="app-input !h-auto resize-none py-1.5"
+                      className="app-input py-1.5"
                     />
                   </div>
                 </InlineAlert>
@@ -1424,7 +1430,9 @@ export const NewInvoiceModal: React.FC<{
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">Gross Profit</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Gross Profit{costKnown && grossMarginPct != null ? ` (${grossMarginPct.toFixed(2)}%)` : ''}
+                    </span>
                     <span
                       className={`font-mono font-semibold tabular-nums ${
                         costKnown
@@ -1434,9 +1442,7 @@ export const NewInvoiceModal: React.FC<{
                           : 'text-slate-500'
                       }`}
                     >
-                      {costKnown && grossProfit != null
-                        ? `${fmt(grossProfit)}${grossMarginPct != null ? ` (${grossMarginPct.toFixed(2)}%)` : ''}`
-                        : 'Unavailable'}
+                      {costKnown && grossProfit != null ? fmt(grossProfit) : 'Unavailable'}
                     </span>
                   </div>
                   {!costKnown && (

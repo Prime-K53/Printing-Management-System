@@ -100,14 +100,13 @@ export const InventoryAndProductionPanels: React.FC<SettingsPanelProps> = ({
             <FieldRow label="Valuation Method">
               <select
                 className="app-input w-full"
-                value={invForm.valuationMethod}
+                value={invForm.valuationMethod || 'fifo'}
                 disabled={!canEdit}
                 onChange={e =>
                   setInvForm({ ...invForm, valuationMethod: e.target.value as any })
                 }
               >
-                <option value="weighted_average">Weighted Average Cost</option>
-                <option value="fifo">FIFO (First-In, First-Out)</option>
+                <option value="fifo">Perpetual FIFO (Authoritative)</option>
               </select>
             </FieldRow>
             <FieldRow label="Default Consumption Posting">

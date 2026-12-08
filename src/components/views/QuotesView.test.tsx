@@ -101,8 +101,8 @@ vi.mock('../../design-system', async (importOriginal) => {
   };
 });
 
-vi.mock('../modals/NewQuoteModal', () => ({
-  NewQuoteModal: () => null,
+vi.mock('../modals/NewInvoiceModal', () => ({
+  NewInvoiceModal: () => null,
 }));
 
 vi.mock('./quotationDocument', () => ({

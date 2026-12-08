@@ -23,6 +23,7 @@ import { createInvoiceOrSalesReceipt, type InvoiceLineInput } from './salesServi
 import { getConfiguredDefaultLocation } from './settingsService.ts';
 import { releaseActiveReservationsForLine, reserveStockForSalesOrderLine } from './stockReservationService.ts';
 import { createWorkOrderForSalesOrderLine } from './workOrderService.ts';
+import { allocateFifoForIssue } from './fifoLotService.ts';
 
 export async function confirmSalesOrder(
   tx: Transaction,
@@ -1043,12 +1044,22 @@ export async function completeAndInvoiceSalesOrder(
         'INSUFFICIENT_STOCK'
       );
     }
-    const rmUsageCost6 = resolveRawMaterialUsageUnitCost6({
-      purchaseUnitCost6: parseDecimal6(rm.purchase_unit_cost || '0'),
-      avgCost6: parseDecimal6(rm.avg_cost || '0'),
-      unitCost6: parseDecimal6(rm.unit_cost || '0'),
-      conversionFactor6: parseDecimal6(rm.conversion_factor || '1'),
+    // Wastage is a real FIFO consumption: cost the layers the waste consumed.
+    const wasteFifo = await allocateFifoForIssue(tx, companyId, null, {
+      itemId: rmId,
+      quantityBase: formatDecimal6(wasteInfo.qty6),
+      sourceType: 'production_wastage',
+      sourceId: Number(so.id),
+      location: String(rm.location || defaultLoc || 'Main'),
     });
+    const rmUsageCost6 = parseDecimal6(wasteFifo.unitCostBase) > 0n
+      ? parseDecimal6(wasteFifo.unitCostBase)
+      : resolveRawMaterialUsageUnitCost6({
+          purchaseUnitCost6: parseDecimal6(rm.purchase_unit_cost || '0'),
+          avgCost6: parseDecimal6(rm.avg_cost || '0'),
+          unitCost6: parseDecimal6(rm.unit_cost || '0'),
+          conversionFactor6: parseDecimal6(rm.conversion_factor || '1'),
+        });
     const nextOnHand6 = rmOnHand6 - wasteInfo.qty6;
     await tx.query(
       `UPDATE inventory_items SET on_hand = $3::NUMERIC(19,6) WHERE company_id = $1 AND id = $2`,
@@ -1056,7 +1067,7 @@ export async function completeAndInvoiceSalesOrder(
     );
     await decrementLocationBalances(tx, companyId, rmId, null, wasteInfo.qty6);
 
-    const wasteCost4 = divRoundBigInt(wasteInfo.qty6 * rmUsageCost6, 100000000n, 'HALF_EVEN');
+    const wasteCost4 = parseDecimal4(wasteFifo.totalCost);
     totalWasteCost4 += wasteCost4;
     const assetAcct = Number(rm.asset_account_id) || ctx.inventory1200;
     const reasonText = wasteInfo.reason || `Production wastage on ${so.sales_order_number}`;
@@ -1197,14 +1208,14 @@ export async function completeAndInvoiceSalesOrder(
         `INSERT INTO printing_jobs (
            company_id, job_number, job_type, customer_id, customer_name,
            sales_estimate_id, raw_paper_item_id, raw_toner_item_id, title,
-           pages, copies, print_side, ordered_qty, produced_good_qty, delivered_qty, invoiced_qty,
+           pages, copies, print_side, ordered_qty, produced_good_qty, qc_approved_qty, delivered_qty, invoiced_qty,
            sheets_used, impressions_used, paper_cost, toner_cost, extra_cost,
            actual_material_cost, actual_waste_cost, manual_selling_price,
            job_date, status, invoice_id, created_by, notes
          ) VALUES (
            $1, $2, 'printed_product', $3, $4,
            $5, $6, $7, $8,
-           1, $9, 'Single-Sided', $10::NUMERIC(19,4), $10::NUMERIC(19,4), $10::NUMERIC(19,4), $10::NUMERIC(19,4),
+           1, $9, 'Single-Sided', $10::NUMERIC(19,4), $10::NUMERIC(19,4), $10::NUMERIC(19,4), $10::NUMERIC(19,4), $10::NUMERIC(19,4),
            $11::NUMERIC(19,6), $12::NUMERIC(19,6), $13::NUMERIC(19,4), $14::NUMERIC(19,4), 0.0000,
            $15::NUMERIC(19,4), $16::NUMERIC(19,4), $17::NUMERIC(19,4),
            $18::DATE, 'completed', $19, $20, $21

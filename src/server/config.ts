@@ -55,11 +55,9 @@ export function loadServerConfig(): ServerConfig {
   }
 
   return {
-    port: isProduction
-      ? parsePositiveInt(process.env.PMS_PORT || process.env.PORT, 5282)
-      : parsePositiveInt(process.env.PMS_PORT, 5282),
+    port: parsePositiveInt(process.env.PMS_PORT || process.env.PORT, 3000),
     nodeEnv,
-    appUrl: (process.env.APP_URL || 'http://localhost:5282').trim(),
+    appUrl: (process.env.APP_URL || 'http://localhost:3000').trim(),
     dbDataDir: (process.env.PMS_PG_DATA_DIR || path.resolve(process.cwd(), '.data', 'pms-pg')).trim(),
     attachmentsDir: (
       process.env.PMS_ATTACHMENTS_DIR || path.resolve(process.cwd(), '.data', 'attachments')

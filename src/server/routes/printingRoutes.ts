@@ -9,6 +9,7 @@ import { hasPermission, type Permission } from '../permissions.ts';
 import {
   approveJobBudget,
   cancelPrintingJob,
+  completeJobFinishedGoodsToStock,
   createControlledReprint,
   createDeliveryNote,
   createMachine,
@@ -642,6 +643,20 @@ export function createPrintingRouter(db: ServerDatabase): Router {
         })
       );
       return res.status(result.idempotentReplay ? 200 : 201).json(result);
+    } catch (err) {
+      return handlePrintingError(res, err);
+    }
+  });
+
+  // Stock-managed Finished Goods Production Lot Completion (WIP -> Inventory 1200 FIFO lot)
+  router.post('/printing/jobs/:id/complete-stock', requirePermission('printing:write'), async (req: Request, res: Response) => {
+    try {
+      const jobId = Number(req.params.id);
+      if (!Number.isInteger(jobId) || jobId <= 0) return res.status(400).json({ error: 'Invalid job id' });
+      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
+        completeJobFinishedGoodsToStock(tx, req.auth!.companyId, toActor(req), jobId, req.body || {})
+      );
+      return res.status(201).json(result);
     } catch (err) {
       return handlePrintingError(res, err);
     }

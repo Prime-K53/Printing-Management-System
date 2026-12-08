@@ -18,21 +18,25 @@ import {
 import { Layers, Pencil, Plus, Search, X } from 'lucide-react';
 
 function getLotStatus(lot: any): { label: string; tone: 'danger' | 'warning' | 'success' | 'neutral' } {
-  const qty = Number(lot.quantity_on_hand ?? 0);
-  if (qty <= 0) return { label: 'Empty', tone: 'neutral' };
+  const fifoStatus = String(lot.lot_status || lot.lotStatus || '').toLowerCase();
+  if (fifoStatus === 'voided') return { label: 'Voided', tone: 'danger' };
+  if (fifoStatus === 'quarantined') return { label: 'Quarantined', tone: 'warning' };
+  const qty = Number(lot.remaining_qty_base ?? lot.remainingQtyBase ?? lot.quantity_on_hand ?? 0);
+  if (qty <= 0 || fifoStatus === 'depleted') return { label: 'Depleted', tone: 'neutral' };
   const rawExp = String(lot.expiry_date || '').slice(0, 10);
-  if (!rawExp) return { label: 'OK', tone: 'success' };
+  if (!rawExp) return { label: 'Active (FIFO)', tone: 'success' };
   const expTime = new Date(`${rawExp}T23:59:59`).getTime();
-  if (Number.isNaN(expTime)) return { label: 'OK', tone: 'success' };
+  if (Number.isNaN(expTime)) return { label: 'Active (FIFO)', tone: 'success' };
   const now = Date.now();
   if (expTime < now) return { label: 'Expired', tone: 'danger' };
   const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
   if (expTime - now <= thirtyDaysMs) return { label: 'Expiring Soon', tone: 'warning' };
-  return { label: 'OK', tone: 'success' };
+  return { label: 'Active (FIFO)', tone: 'success' };
 }
 
 export const LotsView: React.FC = () => {
-  const { triggerShortcutNotice } = useAccounting();
+  const { triggerShortcutNotice, companyProfile } = useAccounting();
+  const currency = companyProfile.currency || 'ZMW';
 
   const [lots, setLots] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
@@ -54,10 +58,10 @@ export const LotsView: React.FC = () => {
     try {
       const [ls, its] = await Promise.all([
         commercialApi.listInventoryLots().catch(() => [] as any[]),
-        commercialApi.listInventory().catch(() => ({ items: [] } as any)),
+        commercialApi.listInventory().catch(() => [] as any[]),
       ]);
       setLots(ls || []);
-      setItems((its as any)?.items || []);
+      setItems(Array.isArray(its) ? its : (its as any)?.items || []);
     } catch (e: any) {
       setError(e?.message || 'Failed to load lots');
     } finally {
@@ -98,11 +102,13 @@ export const LotsView: React.FC = () => {
     setEditingLot(lot);
     setEditForm({
       lotNumber: lot.lot_number || lot.lotNumber || '',
-      quantityOnHand: String(lot.quantity_on_hand ?? 0),
+      quantityOnHand: String(lot.remaining_qty_base ?? lot.quantity_on_hand ?? 0),
       expiryDate: String(lot.expiry_date || '').slice(0, 10),
     });
     setEditError(null);
   };
+
+  const editingLotIsPosted = Boolean(editingLot?.is_posted ?? editingLot?.isPosted ?? false);
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,7 +119,7 @@ export const LotsView: React.FC = () => {
       return;
     }
     const qtyNum = Number(editForm.quantityOnHand);
-    if (editForm.quantityOnHand === '' || !Number.isFinite(qtyNum) || qtyNum < 0) {
+    if (!editingLotIsPosted && (editForm.quantityOnHand === '' || !Number.isFinite(qtyNum) || qtyNum < 0)) {
       setEditError('Quantity on hand must be a valid non-negative number.');
       return;
     }
@@ -122,7 +128,7 @@ export const LotsView: React.FC = () => {
     try {
       await commercialApi.updateInventoryLot(editingLot.id, {
         lotNumber: trimmed,
-        quantityOnHand: qtyNum,
+        ...(editingLotIsPosted ? {} : { quantityOnHand: qtyNum }),
         expiryDate: editForm.expiryDate || null,
       });
       triggerShortcutNotice(`Lot ${trimmed} updated`);
@@ -247,9 +253,14 @@ export const LotsView: React.FC = () => {
             <table className="data-table w-full">
               <thead>
                 <tr>
+                  <th className="text-left">Seq</th>
                   <th className="text-left">Lot #</th>
                   <th className="text-left">Item</th>
-                  <th className="text-right">Qty on hand</th>
+                  <th className="text-left">Location</th>
+                  <th className="text-right">Orig Qty</th>
+                  <th className="text-right">Remaining</th>
+                  <th className="text-right">Reserved</th>
+                  <th className="text-right">Landed Unit Cost</th>
                   <th className="text-left">Received</th>
                   <th className="text-left">Expires</th>
                   <th className="text-left">Status</th>
@@ -259,13 +270,24 @@ export const LotsView: React.FC = () => {
               <tbody>
                 {filteredLots.map(l => {
                   const status = getLotStatus(l);
+                  const remaining = Number(l.remaining_qty_base ?? l.remainingQtyBase ?? l.quantity_on_hand ?? 0);
+                  const orig = Number(l.original_qty_base ?? l.originalQtyBase ?? remaining);
+                  const reserved = Number(l.reserved_qty_base ?? l.reservedQtyBase ?? 0);
+                  const unitCost = l.landed_unit_cost_base ?? l.landedUnitCostBase;
                   return (
                     <tr key={l.id}>
+                      <td className="font-mono text-xs text-slate-500">#{l.receipt_seq ?? l.receiptSeq ?? l.id}</td>
                       <td className="font-mono font-semibold">{l.lot_number || l.lotNumber}</td>
                       <td>{l.item_name || itemName(l.item_id)}</td>
-                      <td className="text-right font-mono tabular-nums">{Number(l.quantity_on_hand ?? 0)}</td>
-                      <td className="font-mono">{String(l.receipt_date || '').slice(0, 10) || '—'}</td>
-                      <td className="font-mono">{String(l.expiry_date || '').slice(0, 10) || '—'}</td>
+                      <td className="text-xs">{l.location || 'Main'}</td>
+                      <td className="text-right font-mono tabular-nums text-slate-500">{orig}</td>
+                      <td className="text-right font-mono font-semibold tabular-nums">{remaining}</td>
+                      <td className="text-right font-mono tabular-nums text-amber-600">{reserved > 0 ? reserved : '—'}</td>
+                      <td className="text-right font-mono tabular-nums">
+                        {unitCost != null ? `${currency} ${Number(unitCost).toFixed(4)}` : '—'}
+                      </td>
+                      <td className="font-mono">{String(l.receipt_date || l.receiptDate || '').slice(0, 10) || '—'}</td>
+                      <td className="font-mono">{String(l.expiry_date || l.expiryDate || '').slice(0, 10) || '—'}</td>
                       <td>
                         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
                       </td>
@@ -316,15 +338,24 @@ export const LotsView: React.FC = () => {
                 required
               />
             </FormField>
-            <FormField label="Quantity on hand" required>
+            <FormField
+              label="Quantity on hand"
+              required={!editingLotIsPosted}
+              hint={
+                editingLotIsPosted
+                  ? 'Posted FIFO lot balances are immutable; use Stock Adjustment or Reversal.'
+                  : undefined
+              }
+            >
               <input
                 type="number"
                 min="0"
                 step="0.0001"
                 value={editForm.quantityOnHand}
                 onChange={e => setEditForm(f => ({ ...f, quantityOnHand: e.target.value }))}
-                className="app-input font-mono"
-                required
+                disabled={editingLotIsPosted}
+                className={`app-input font-mono ${editingLotIsPosted ? 'cursor-not-allowed opacity-60' : ''}`}
+                required={!editingLotIsPosted}
               />
             </FormField>
             <FormField label="Expiry date">

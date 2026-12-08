@@ -689,15 +689,16 @@ async function main() {
       assert.equal(inv2Res.json.job.status, 'completed');
       assert.equal(inv2Res.json.job.wipCostAccumulated, inv2Res.json.job.wipCostRelieved, 'Final invoice must relieve 100% of job WIP');
 
-      // Profitability check: Revenue 3500 - (Material 173.75 + Labour 200 + Machine 50 = 423.75) = 3076.25
+      // Profitability check under the authoritative FIFO lot cost:
+      // Revenue 3500 - (Material 170.00 + Labour 200 + Machine 50 = 420.00) = 3080.00
       const profRes = await adminClient.request('GET', `/api/printing/jobs/${parentJobId}/profitability`);
       assert.equal(profRes.status, 200);
       assert.equal(profRes.json.profitability.invoicedRevenue, 3500);
-      assert.equal(profRes.json.profitability.actualCosts.combinedTotal, 423.75);
-      assert.equal(profRes.json.profitability.actualProfit, 3076.25);
+      assert.equal(profRes.json.profitability.actualCosts.combinedTotal, 420);
+      assert.equal(profRes.json.profitability.actualProfit, 3080);
 
       await assertAccountingInvariants('After Workflows 1 & 4');
-      return 'Quotation gate, Job costing, Partial Press/Finishing/QC/Delivery, Duplicate Invoice 409 guard, 100% WIP COGS relief, and Profit=3076.25 verified';
+      return 'Quotation gate, Job costing, Partial Press/Finishing/QC/Delivery, Duplicate Invoice 409 guard, 100% WIP COGS relief, and FIFO Profit=3080.00 verified';
     });
 
     // =========================================================================

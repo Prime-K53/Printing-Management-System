@@ -1133,7 +1133,9 @@ export const NewQuoteModal: React.FC<{
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Gross Profit</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Gross Profit{costKnown && grossMarginPct != null ? ` (${grossMarginPct.toFixed(2)}%)` : ''}
+                </span>
                 <span
                   className={`font-mono font-semibold tabular-nums ${
                     costKnown
@@ -1143,9 +1145,7 @@ export const NewQuoteModal: React.FC<{
                       : 'text-slate-500'
                   }`}
                 >
-                  {costKnown && grossProfit != null
-                    ? `${fmt(grossProfit)}${grossMarginPct != null ? ` (${grossMarginPct.toFixed(2)}%)` : ''}`
-                    : 'Unavailable'}
+                  {costKnown && grossProfit != null ? fmt(grossProfit) : 'Unavailable'}
                 </span>
               </div>
               {!costKnown && (

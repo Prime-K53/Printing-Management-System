@@ -1280,12 +1280,15 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       const mapped: InventoryItem[] = (list as any[]).map((row) => {
         const migratedType = migrateItemType(row.item_type);
         const isRaw = migratedType === 'raw_material';
-        const isNonStock =
-          migratedType === 'printed_product' || migratedType === 'printing_service';
+        const isStockManaged = Boolean(
+          row.is_stock_managed ??
+            (migratedType === 'raw_material' || migratedType === 'stationery')
+        );
+        const isNonStock = !isStockManaged;
         const bomComponentCount = Number(row.bom_component_count ?? 0);
         const conv = Number(row.conversion_factor ?? 1);
         const safeConv = Number.isFinite(conv) && conv > 0 ? conv : 1;
-        // Prefer the server's live rolled-up BOM unit cost for BOM-backed items.
+        // Prefer the server's live rolled-up BOM unit cost for non-stock BOM-backed items.
         const bomUnitCost =
           isNonStock && bomComponentCount > 0 && row.bom_unit_cost != null
             ? Number(row.bom_unit_cost)
@@ -1325,6 +1328,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           sku: row.sku || '',
           name: row.name || '',
           type: migratedType,
+          isStockManaged,
           description: row.description || '',
           cost: isRaw ? usageUnitCost : effectiveUnitCost,
           salesPrice: Number(row.sales_price ?? 0),
@@ -1339,7 +1343,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           bomUnitCost,
           effectiveUnitCost,
           avgCost,
-          costingMethod: row.costing_method,
+          costingMethod: row.costing_method || (isStockManaged ? 'fifo' : undefined),
           onHandPurchaseEquivalent,
           assetAccountId: row.asset_account_id != null ? String(row.asset_account_id) : '',
           cogsAccountId: row.cogs_account_id != null ? String(row.cogs_account_id) : '',

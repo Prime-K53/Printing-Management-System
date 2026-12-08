@@ -133,3 +133,18 @@ export function getItemAvailabilityBadge(
   }
   return { label: 'In Stock', tone: 'success' };
 }
+
+export function isStockManagedItem(itemType: unknown, isStockManaged?: unknown): boolean {
+  const t = String(itemType || '').trim().toLowerCase();
+  if (t === 'raw_material' || t === 'stationery') return true;
+  return Boolean(isStockManaged);
+}
+
+export function deriveItemCategoryRole(itemType: unknown, isStockManaged?: unknown): string {
+  const t = normalizeItemType(itemType);
+  if (t === 'raw_material') return 'raw_material';
+  if (t === 'stationery') return 'stationery';
+  if (t === 'printed_product') return 'printed_product';
+  if (Boolean(isStockManaged)) return 'stocked_service';
+  return 'service';
+}
