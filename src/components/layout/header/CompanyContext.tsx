@@ -7,8 +7,6 @@ interface CompanyContextProps {
   loading: boolean;
   error: string | null;
   fallbackName?: string;
-  /** Suppress the leading building icon (e.g. when nested in the brand button). */
-  hideIcon?: boolean;
 }
 
 interface RegistrationParts {
@@ -46,7 +44,6 @@ export const CompanyContext: React.FC<CompanyContextProps> = ({
   loading,
   error,
   fallbackName,
-  hideIcon = false,
 }) => {
   const registration = parseRegistration(company?.ein);
   const displayName =
@@ -66,18 +63,16 @@ export const CompanyContext: React.FC<CompanyContextProps> = ({
     .join(' · ');
 
   return (
-    <span
+    <div
       className={`hdr-company${loading ? ' hdr-company-loading' : ''}${
         error ? ' hdr-company-error' : ''
       }`}
       title={details}
       aria-label={details}
     >
-      {!hideIcon && (
-        <span className="hdr-company-icon" aria-hidden="true">
-          <Building2 className="h-3.5 w-3.5" />
-        </span>
-      )}
+      <span className="hdr-company-icon" aria-hidden="true">
+        <Building2 className="h-3.5 w-3.5" />
+      </span>
       <span className="hdr-company-copy">
         <span className="hdr-company-name">{displayName}</span>
         {registration && !loading ? (
@@ -95,6 +90,6 @@ export const CompanyContext: React.FC<CompanyContextProps> = ({
           Loading company information
         </span>
       ) : null}
-    </span>
+    </div>
   );
 };

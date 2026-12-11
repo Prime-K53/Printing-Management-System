@@ -30,7 +30,6 @@ interface NavDropdownProps {
   align?: 'start' | 'end';
   onOpenChange: (open: boolean) => void;
   onAction: (action: HeaderActionId) => void;
-  onNavigate?: (view: string) => void;
   renderMenu: (select: (item: HeaderMenuItem) => void) => React.ReactNode;
 }
 
@@ -46,7 +45,6 @@ const NavDropdown: React.FC<NavDropdownProps> = ({
   align = 'start',
   onOpenChange,
   onAction,
-  onNavigate,
   renderMenu,
 }) => {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -56,7 +54,6 @@ const NavDropdown: React.FC<NavDropdownProps> = ({
   const handleSelect = (item: HeaderMenuItem) => {
     onOpenChange(false);
     if (item.action) onAction(item.action);
-    else if (item.targetView) onNavigate?.(item.targetView);
     // Returning focus to the trigger is the expected menu-button behaviour for
     // navigation commands. Modal-opening commands take focus when they mount.
     window.setTimeout(() => triggerRef.current?.focus(), 0);
@@ -138,7 +135,6 @@ interface PrimaryNavigationProps {
   openMenuId: string | null;
   onOpenChange: (id: string | null) => void;
   onAction: (action: HeaderActionId) => void;
-  onNavigate?: (view: string) => void;
 }
 
 export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
@@ -147,7 +143,6 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
   openMenuId,
   onOpenChange,
   onAction,
-  onNavigate,
 }) => {
   if (tier === 'mobile') return null;
 
@@ -174,7 +169,6 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
           open={isMenuOpen('menu')}
           onOpenChange={setMenuOpen('menu')}
           onAction={onAction}
-          onNavigate={onNavigate}
           triggerClassName="hdr-nav-trigger hdr-nav-trigger-menu"
           panelClassName="hdr-menu-panel-wide"
           renderMenu={select => <FlattenedMenus menus={HEADER_MENUS} onSelect={select} />}
@@ -183,10 +177,7 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
     );
   }
 
-  // Wide and medium share the priority + More layout: the sidebar already
-  // carries every destination, so the topbar only surfaces the priority
-  // menus inline and folds the rest behind "More" at every desktop width.
-  if (tier === 'medium' || tier === 'wide') {
+  if (tier === 'medium') {
     const priorityMenus = HEADER_MENUS.filter(menu => PRIORITY_MENU_IDS.includes(menu.id));
     const overflowMenus = HEADER_MENUS.filter(menu => !PRIORITY_MENU_IDS.includes(menu.id));
     const overflowActive = overflowMenus.some(menu => getMenuActiveState(menu, currentView));
@@ -199,12 +190,10 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
             id={`nav-${menu.id}`}
             label={menu.triggerLabel ?? menu.label}
             accessibleLabel={menu.triggerLabel ? menu.label : undefined}
-            icon={menu.id === 'ai' ? Sparkles : undefined}
             active={getMenuActiveState(menu, currentView)}
             open={isMenuOpen(menu.id)}
             onOpenChange={setMenuOpen(menu.id)}
             onAction={onAction}
-            onNavigate={onNavigate}
             renderMenu={select => menuContent(menu, select)}
           />
         ))}
@@ -217,7 +206,6 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
           open={isMenuOpen('more')}
           onOpenChange={setMenuOpen('more')}
           onAction={onAction}
-          onNavigate={onNavigate}
           triggerClassName="hdr-nav-trigger hdr-nav-trigger-more"
           panelClassName="hdr-menu-panel-wide"
           renderMenu={select => <FlattenedMenus menus={overflowMenus} onSelect={select} />}
@@ -226,5 +214,22 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
     );
   }
 
-  return null;
+  return (
+    <nav className="hdr-nav" aria-label="Primary navigation">
+      {HEADER_MENUS.map(menu => (
+        <NavDropdown
+          key={menu.id}
+          id={`nav-${menu.id}`}
+          label={menu.triggerLabel ?? menu.label}
+          accessibleLabel={menu.triggerLabel ? menu.label : undefined}
+          icon={menu.id === 'ai' ? Sparkles : undefined}
+          active={getMenuActiveState(menu, currentView)}
+          open={isMenuOpen(menu.id)}
+          onOpenChange={setMenuOpen(menu.id)}
+          onAction={onAction}
+          renderMenu={select => menuContent(menu, select)}
+        />
+      ))}
+    </nav>
+  );
 };

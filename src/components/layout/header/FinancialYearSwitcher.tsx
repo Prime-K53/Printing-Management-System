@@ -7,12 +7,13 @@ import { DropdownPanel } from './DropdownPanel';
 interface FinancialYearSwitcherProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  variant?: 'header' | 'statusbar';
+  variant?: 'header' | 'statusbar' | 'sidebar';
   placement?: 'bottom' | 'top';
+  align?: 'start' | 'end';
 }
 
 /**
- * Top-bar Financial Year selector.
+ * Top-bar / Sidebar Financial Year selector.
  *
  * Allows switching between Year 2 (current), Year 1 (historical), any custom
  * created year, or "All Years" to inspect comparative / historical activity across
@@ -23,9 +24,10 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
   onOpenChange,
   variant = 'header',
   placement = 'bottom',
+  align,
 }) => {
   const {
-    financialYears,
+    financialYears = [],
     activeFinancialYear,
     activeFinancialYearId,
     setActiveFinancialYearId,
@@ -35,9 +37,9 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
   } = useAccounting();
 
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const buttonId = 'hdr-fy-button';
-  const panelId = 'hdr-fy-menu';
-  const currency = companyProfile.currency || 'K';
+  const buttonId = variant === 'sidebar' ? 'sidebar-fy-button' : variant === 'statusbar' ? 'sb-fy-button' : 'hdr-fy-button';
+  const panelId = variant === 'sidebar' ? 'sidebar-fy-menu' : variant === 'statusbar' ? 'sb-fy-menu' : 'hdr-fy-menu';
+  const currency = companyProfile?.currency || 'K';
 
   if (financialYears.length === 0) {
     return null;
@@ -70,18 +72,19 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
   };
 
   const isStatusbar = variant === 'statusbar';
+  const isSidebar = variant === 'sidebar';
+  const resolvedAlign = align ?? (isSidebar ? 'start' : 'end');
 
   return (
-    <div className="hdr-fy">
+    <div className={`hdr-fy ${isSidebar ? 'w-full' : ''}`}>
       <button
         ref={triggerRef}
         id={buttonId}
         type="button"
-        className={`hdr-fy-trigger ${isStatusbar ? 'hdr-fy-trigger-statusbar' : ''} ${isHistorical ? 'hdr-fy-trigger-historical' : ''}`}
+        className={`hdr-fy-trigger ${isStatusbar ? 'hdr-fy-trigger-statusbar' : ''} ${isSidebar ? 'hdr-fy-trigger-sidebar' : ''} ${isHistorical ? 'hdr-fy-trigger-historical' : ''}`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={`Financial year: ${triggerLabel}`}
         title={
           isAllYears
             ? 'Viewing all financial years — click to switch year'
@@ -96,8 +99,8 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
         ) : (
           <Calendar className="hdr-fy-icon" aria-hidden="true" strokeWidth={1.9} />
         )}
-        <span className="hdr-fy-label">{triggerLabel}</span>
-        {isHistorical && !isStatusbar && <span className="hdr-fy-tag">Historical</span>}
+        <span className="hdr-fy-label min-w-0 flex-1 truncate text-left">{triggerLabel}</span>
+        {isHistorical && !isStatusbar && !isSidebar && <span className="hdr-fy-tag">Historical</span>}
         <ChevronDown className="hdr-fy-chevron" aria-hidden="true" strokeWidth={1.9} />
       </button>
 
@@ -107,7 +110,7 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
         onClose={() => onOpenChange(false)}
         anchorRef={triggerRef}
         labelledBy={buttonId}
-        align="end"
+        align={resolvedAlign}
         placement={placement}
         className="hdr-fy-panel"
       >

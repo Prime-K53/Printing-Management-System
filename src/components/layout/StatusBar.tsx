@@ -15,6 +15,8 @@ import {
   ShieldCheck,
   WifiOff,
 } from 'lucide-react';
+import { FinancialYearSwitcher } from './header/FinancialYearSwitcher';
+
 type VerifyState = 'loading' | 'ready' | 'error' | 'restricted';
 
 export const StatusBar: React.FC = () => {
@@ -34,6 +36,7 @@ export const StatusBar: React.FC = () => {
 
   const [state, setState] = useState<VerifyState>(canVerify ? 'loading' : 'restricted');
   const [trialBalance, setTrialBalance] = useState<ApiTrialBalanceReport | null>(null);
+  const [fyMenuOpen, setFyMenuOpen] = useState(false);
 
   // Connection state for the status bar (same pattern as the POS banner).
   const [isOnline, setIsOnline] = useState(() =>
@@ -308,6 +311,14 @@ export const StatusBar: React.FC = () => {
           </span>
         </div>
 
+        <div className="hidden sm:flex items-center">
+          <FinancialYearSwitcher
+            open={fyMenuOpen}
+            onOpenChange={setFyMenuOpen}
+            variant="statusbar"
+            placement="top"
+          />
+        </div>
       </div>
     </footer>
   );

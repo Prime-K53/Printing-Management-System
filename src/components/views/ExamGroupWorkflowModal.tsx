@@ -190,7 +190,7 @@ export const ExamGroupWorkflowModal: React.FC<{ groupId: number; onClose: () => 
                         type="date"
                         value={dispatchDate}
                         onChange={e => setDispatchDate(e.target.value)}
-                        className="app-input-mono"
+                        className="app-input app-input-mono"
                       />
                     </div>
                   </div>

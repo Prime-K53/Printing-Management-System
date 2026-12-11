@@ -35,7 +35,6 @@ interface QuickMenuProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAction: (action: HeaderActionId) => void;
-  onNavigate?: (view: string) => void;
   triggerClassName: string;
   panelClassName?: string;
 }
@@ -50,7 +49,6 @@ const QuickMenu: React.FC<QuickMenuProps> = ({
   open,
   onOpenChange,
   onAction,
-  onNavigate,
   triggerClassName,
   panelClassName = '',
 }) => {
@@ -61,7 +59,6 @@ const QuickMenu: React.FC<QuickMenuProps> = ({
   const handleSelect = (item: HeaderMenuItem) => {
     onOpenChange(false);
     if (item.action) onAction(item.action);
-    else if (item.targetView) onNavigate?.(item.targetView);
     window.setTimeout(() => triggerRef.current?.focus(), 0);
   };
 
@@ -111,7 +108,6 @@ interface NewSplitButtonProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAction: (action: HeaderActionId) => void;
-  onNavigate?: (view: string) => void;
 }
 
 /**
@@ -119,7 +115,7 @@ interface NewSplitButtonProps {
  * chevron menu carrying every quick action. Replaces the always-visible row of
  * quick-action buttons so the bar stays one row tall.
  */
-const NewSplitButton: React.FC<NewSplitButtonProps> = ({ open, onOpenChange, onAction, onNavigate }) => {
+const NewSplitButton: React.FC<NewSplitButtonProps> = ({ open, onOpenChange, onAction }) => {
   const menuRef = useRef<HTMLButtonElement>(null);
   const buttonId = 'hdr-new-button';
   const panelId = 'hdr-new-menu';
@@ -127,7 +123,6 @@ const NewSplitButton: React.FC<NewSplitButtonProps> = ({ open, onOpenChange, onA
   const handleSelect = (item: HeaderMenuItem) => {
     onOpenChange(false);
     if (item.action) onAction(item.action);
-    else if (item.targetView) onNavigate?.(item.targetView);
     window.setTimeout(() => menuRef.current?.focus(), 0);
   };
 
@@ -187,7 +182,6 @@ interface QuickActionsBarProps {
   openMenuId: string | null;
   onOpenChange: (id: string | null) => void;
   onAction: (action: HeaderActionId) => void;
-  onNavigate?: (view: string) => void;
 }
 
 export const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
@@ -195,7 +189,6 @@ export const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
   openMenuId,
   onOpenChange,
   onAction,
-  onNavigate,
 }) => {
   if (tier === 'mobile') {
     return (
@@ -210,7 +203,6 @@ export const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
           open={openMenuId === 'quick-actions'}
           onOpenChange={open => onOpenChange(open ? 'quick-actions' : null)}
           onAction={onAction}
-          onNavigate={onNavigate}
           triggerClassName="hdr-quick-menu-trigger"
           panelClassName="hdr-quick-panel-wide"
         />
@@ -224,7 +216,6 @@ export const QuickActionsBar: React.FC<QuickActionsBarProps> = ({
         open={openMenuId === 'quick-new'}
         onOpenChange={open => onOpenChange(open ? 'quick-new' : null)}
         onAction={onAction}
-        onNavigate={onNavigate}
       />
     </div>
   );

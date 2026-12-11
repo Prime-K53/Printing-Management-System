@@ -1,8 +1,9 @@
-import React, { Suspense, useEffect } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
+import React, { Suspense, useEffect, useMemo } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Home, Info, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AccountingProvider, useAccounting } from '../../context/AccountingContext';
 import { canAccessView, VIEW_REQUIRED_PERMISSION } from '../../config/viewPermissions';
+import { isHubViewId, resolveHubForView } from '../../config/navigationConfig';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { isDynamicImportError, lazyWithRetry } from '../../utils/lazyWithRetry';
 import {
@@ -13,6 +14,7 @@ import {
 import { AppHeader } from './AppHeader';
 import { SidebarNavigator } from './SidebarNavigator';
 import { StatusBar } from './StatusBar';
+import { WorkspaceHubView } from '../views/WorkspaceHubView';
 
 // Route-level code splitting for all feature workspaces.
 const ChartOfAccountsView = lazyWithRetry(() =>
@@ -41,6 +43,36 @@ const DashboardView = lazyWithRetry(() =>
 );
 const InvoicesView = lazyWithRetry(() =>
   import('../views/InvoicesView').then(m => ({ default: m.InvoicesView }))
+);
+const PaymentsView = lazyWithRetry(() =>
+  import('../views/PaymentsView').then(m => ({ default: m.PaymentsView }))
+);
+const CreditMemosView = lazyWithRetry(() =>
+  import('../views/CreditMemosView').then(m => ({ default: m.CreditMemosView }))
+);
+const RecurringInvoicesView = lazyWithRetry(() =>
+  import('../views/RecurringInvoicesView').then(m => ({ default: m.RecurringInvoicesView }))
+);
+const RemindersLogView = lazyWithRetry(() =>
+  import('../views/RemindersLogView').then(m => ({ default: m.RemindersLogView }))
+);
+const MarketingMessagesView = lazyWithRetry(() =>
+  import('../views/MarketingMessagesView').then(m => ({ default: m.MarketingMessagesView }))
+);
+const PriceCardsView = lazyWithRetry(() =>
+  import('../views/PriceCardsView').then(m => ({ default: m.PriceCardsView }))
+);
+const ReferralsView = lazyWithRetry(() =>
+  import('../views/ReferralsView').then(m => ({ default: m.ReferralsView }))
+);
+const CashierShiftView = lazyWithRetry(() =>
+  import('../views/CashierShiftView').then(m => ({ default: m.CashierShiftView }))
+);
+const PromotionsView = lazyWithRetry(() =>
+  import('../views/PromotionsView').then(m => ({ default: m.PromotionsView }))
+);
+const TranscriptionRedesignView = lazyWithRetry(() =>
+  import('../views/TranscriptionRedesignView').then(m => ({ default: m.TranscriptionRedesignView }))
 );
 const CustomersView = lazyWithRetry(() =>
   import('../views/CustomersView').then(m => ({ default: m.CustomersView }))
@@ -543,7 +575,7 @@ const AppContent: React.FC = () => {
     const applyLocation = () => {
       const parsed = parseWorkspaceLocation(window.location);
       if (parsed) {
-        setCurrentView(parsed.view as any);
+        setCurrentView(parsed.view, parsed.query);
         dispatchRecordDeepLink(parsed);
       }
     };
@@ -562,7 +594,8 @@ const AppContent: React.FC = () => {
     if (!routeHydrated) return;
     const parsed = parseWorkspaceLocation(window.location);
     const keepRecord = parsed && parsed.view === currentView ? parsed.recordRef : null;
-    const nextHash = buildWorkspaceHash(currentView, keepRecord);
+    const keepQuery = parsed && parsed.view === currentView ? parsed.query : undefined;
+    const nextHash = buildWorkspaceHash(currentView, keepRecord, keepQuery);
     if (!window.location.hash) {
       window.history.replaceState(null, '', nextHash);
     } else if (window.location.hash !== nextHash) {
@@ -570,7 +603,22 @@ const AppContent: React.FC = () => {
     }
   }, [currentView, routeHydrated]);
 
+  const currentRouteQuery = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    const parsed = parseWorkspaceLocation(window.location);
+    if (parsed && parsed.view === currentView) return parsed.query;
+    return undefined;
+  }, [currentView]);
+
+  const activeHubContext = useMemo(
+    () => resolveHubForView(currentView, currentRouteQuery),
+    [currentView, currentRouteQuery]
+  );
+
   const renderActiveView = () => {
+    if (isHubViewId(currentView)) {
+      return <WorkspaceHubView hubId={currentView} />;
+    }
     switch (currentView) {
       case 'workflow':
         return <HomeWorkflowView />;
@@ -578,6 +626,26 @@ const AppContent: React.FC = () => {
         return <DashboardView />;
       case 'invoices':
         return <InvoicesView />;
+      case 'payments':
+        return <PaymentsView />;
+      case 'credit-memos':
+        return <CreditMemosView />;
+      case 'recurring':
+        return <RecurringInvoicesView />;
+      case 'reminders-log':
+        return <RemindersLogView />;
+      case 'marketing-messages':
+        return <MarketingMessagesView />;
+      case 'price-cards':
+        return <PriceCardsView />;
+      case 'referrals':
+        return <ReferralsView />;
+      case 'cashier-shift':
+        return <CashierShiftView />;
+      case 'promotions':
+        return <PromotionsView />;
+      case 'transcription-redesign':
+        return <TranscriptionRedesignView />;
       case 'quotes':
         return <QuotesView />;
       case 'customers':
@@ -698,6 +766,30 @@ const AppContent: React.FC = () => {
                 <strong>Offline — online-only mode.</strong> Financial, inventory, payroll, and settings changes require an active server connection and are not queued in the background. Leave open forms intact, reconnect, and retry.
               </span>
             </div>
+          )}
+          {activeHubContext && activeHubContext.module && canAccessView(currentView, permissions) && (
+            <nav aria-label="Module breadcrumb" className="module-breadcrumb no-print">
+              <button
+                type="button"
+                onClick={() => setCurrentView('workflow')}
+                className="module-breadcrumb-btn"
+              >
+                <Home className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Home</span>
+              </button>
+              <ChevronRight className="h-3.5 w-3.5 opacity-45" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => setCurrentView(activeHubContext.hub.id)}
+                className="module-breadcrumb-btn"
+              >
+                <span>{activeHubContext.hub.title}</span>
+              </button>
+              <ChevronRight className="h-3.5 w-3.5 opacity-45" aria-hidden="true" />
+              <span aria-current="page" className="module-breadcrumb-current">
+                {activeHubContext.module.label}
+              </span>
+            </nav>
           )}
           <ViewErrorBoundary viewKey={currentView} onHome={() => setCurrentView('workflow')}>
             <Suspense fallback={<ViewLoadingFallback />}>

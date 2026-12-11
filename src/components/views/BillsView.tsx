@@ -2161,7 +2161,7 @@ export const BillsView: React.FC = () => {
                             value={billNumberInput}
                             onChange={e => setBillNumberInput(e.target.value)}
                             placeholder={billNumberPreview || 'Auto if blank'}
-                            className="app-input-mono"
+                            className="app-input app-input-mono"
                           />
                           {billNumberPreview && (
                             <p className="mt-1 text-2xs font-mono text-brand-700 dark:text-brand-300">
@@ -2170,7 +2170,7 @@ export const BillsView: React.FC = () => {
                           )}
                         </FormField>
                         <FormField label="Bill Date">
-                          <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className="app-input-mono" />
+                          <input type="date" value={billDate} onChange={e => setBillDate(e.target.value)} className="app-input app-input-mono" />
                         </FormField>
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -2194,7 +2194,7 @@ export const BillsView: React.FC = () => {
                         </FormField>
                         {billCurrency !== baseCurrency && (
                           <FormField label="FX Rate">
-                            <input type="number" step="0.0001" value={billFxRate} onChange={e => setBillFxRate(e.target.value)} className="app-input-mono" />
+                            <input type="number" step="0.0001" value={billFxRate} onChange={e => setBillFxRate(e.target.value)} className="app-input app-input-mono text-right" />
                           </FormField>
                         )}
                         <FormField label="Memo">
@@ -2251,17 +2251,17 @@ export const BillsView: React.FC = () => {
                                   ))}
                                 </select>
                               </div>
-                              <div className="col-span-2">
-                                <input type="text" placeholder="Desc" value={l.description} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, description: e.target.value } : r)))} className="app-input !px-2 text-xs" required />
+                              <div className="col-span-2 min-w-0">
+                                <input type="text" placeholder="Desc" value={l.description} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, description: e.target.value } : r)))} className="app-input min-w-0 !px-2 text-xs" required />
                               </div>
-                              <div className="col-span-1">
-                                <input type="number" step="0.01" placeholder="Qty" value={l.quantity} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, quantity: e.target.value } : r)))} className="app-input-mono !px-1.5 text-right text-xs" />
+                              <div className="col-span-1 min-w-0">
+                                <input type="number" step="0.01" placeholder="Qty" value={l.quantity} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, quantity: e.target.value } : r)))} className="app-input app-input-mono min-w-0 !px-1.5 text-right text-xs" />
                               </div>
-                              <div className="col-span-2">
-                                <input type="number" step="0.01" placeholder="Cost" value={l.unitCost} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, unitCost: e.target.value } : r)))} className="app-input-mono !px-1.5 text-right text-xs" />
+                              <div className="col-span-2 min-w-0">
+                                <input type="number" step="0.01" placeholder="Cost" value={l.unitCost} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, unitCost: e.target.value } : r)))} className="app-input app-input-mono min-w-0 !px-1.5 text-right text-xs" />
                               </div>
-                              <div className="col-span-1">
-                                <input type="number" step="0.01" title="Use Tax %" placeholder="Tax%" value={l.useTaxRate} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, useTaxRate: e.target.value } : r)))} className="app-input-mono !px-1 text-right text-xs" />
+                              <div className="col-span-1 min-w-0">
+                                <input type="number" step="0.01" title="Use Tax %" placeholder="Tax%" value={l.useTaxRate} onChange={e => setBillLines(prev => prev.map((r, i) => (i === idx ? { ...r, useTaxRate: e.target.value } : r)))} className="app-input app-input-mono min-w-0 !px-1 text-right text-xs" />
                               </div>
                             </div>
                           ))}

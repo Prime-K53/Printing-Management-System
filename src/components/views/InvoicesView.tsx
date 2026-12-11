@@ -9,10 +9,14 @@ import { deliveryApi } from '../../services/v2Api';
 import { requestJson } from '../../services/http';
 import {
   OPEN_INVOICE_EVENT,
+  OPEN_VIEW_TAB_EVENT,
   consumePendingInvoiceTarget,
+  consumePendingViewTabTarget,
   openInvoiceRecord,
   type InvoiceOpenTarget,
+  type ViewTabTarget,
 } from '../../services/recordNavigation';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
 import { useFxRates } from '../../hooks/useFxRates';
 import { Pagination, pageSlice } from '../common/Pagination';
 import { FinancialDataNotice } from '../common/FinancialDataNotice';
@@ -825,7 +829,18 @@ export const InvoicesTable: React.FC<InvoicesTableProps> = (props) => (
 
 const newIdemKey = (): string => `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-export const InvoicesView: React.FC = () => {
+export interface InvoicesViewProps {
+  /**
+   * Standalone module mode: pin a single ledger section (credit memos,
+   * recurring, collections) and hide the invoice chrome/tab switcher so the
+   * section opens as its own module page.
+   */
+  lockedTab?: SalesTab;
+  title?: string;
+  subtitle?: string;
+}
+
+export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, subtitle }) => {
   const {
     companyProfile,
     tableDensity,
@@ -845,8 +860,67 @@ export const InvoicesView: React.FC = () => {
   const canWriteEst = hasPermission('estimates:write');
   const { options: fxOptions, baseCurrency, rateFor: fxRateFor } = useFxRates();
 
-  const [activeTab, setActiveTab] = useState<SalesTab>('invoices');
-  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'open' | 'paid' | 'receipts' | 'voided'>('all');
+  const [activeTab, setActiveTab] = useState<SalesTab>(() => {
+    if (lockedTab) return lockedTab;
+    const pending = consumePendingViewTabTarget('invoices');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqTab = pending?.tab ?? urlQuery?.tab;
+    if (
+      reqTab === 'invoices' ||
+      reqTab === 'payments' ||
+      reqTab === 'creditMemos' ||
+      reqTab === 'estimates' ||
+      reqTab === 'recurring' ||
+      reqTab === 'collections'
+    ) {
+      return reqTab;
+    }
+    return 'invoices';
+  });
+  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'open' | 'paid' | 'receipts' | 'voided'>(() => {
+    const pending = consumePendingViewTabTarget('invoices');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqFilter = pending?.filter ?? urlQuery?.filter;
+    if (
+      reqFilter === 'all' ||
+      reqFilter === 'open' ||
+      reqFilter === 'paid' ||
+      reqFilter === 'receipts' ||
+      reqFilter === 'voided'
+    ) {
+      return reqFilter;
+    }
+    return 'all';
+  });
+
+  useEffect(() => {
+    const onTab = (e: Event) => {
+      if (lockedTab) return;
+      const detail = (e as CustomEvent<ViewTabTarget>).detail;
+      if (!detail || detail.view !== 'invoices') return;
+      if (
+        detail.tab === 'invoices' ||
+        detail.tab === 'payments' ||
+        detail.tab === 'creditMemos' ||
+        detail.tab === 'estimates' ||
+        detail.tab === 'recurring' ||
+        detail.tab === 'collections'
+      ) {
+        setActiveTab(detail.tab);
+      }
+      if (
+        detail.filter === 'all' ||
+        detail.filter === 'open' ||
+        detail.filter === 'paid' ||
+        detail.filter === 'receipts' ||
+        detail.filter === 'voided'
+      ) {
+        setInvoiceFilter(detail.filter);
+      }
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<'invoiceNumber' | 'date' | 'dueDate' | 'total' | 'balanceDue'>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -1138,6 +1212,26 @@ export const InvoicesView: React.FC = () => {
   const applyOpenTarget = useCallback(
     (target: InvoiceOpenTarget | null): boolean => {
       if (!target) return false;
+      // Locked standalone sections own their surface: ignore ledger deep-links,
+      // except credit-memo row highlights on the standalone Credit Memos page.
+      if (lockedTab) {
+        if (
+          lockedTab === 'creditMemos' &&
+          (target.tab === 'creditMemos' || target.creditMemoId || target.creditNumber)
+        ) {
+          const cm = creditMemos.find(
+            c =>
+              (target.creditMemoId != null && c.id === target.creditMemoId) ||
+              (target.creditNumber &&
+                String(c.creditNumber).trim().toUpperCase() === String(target.creditNumber).trim().toUpperCase())
+          );
+          if (!cm) return false;
+          setHighlightedCreditMemoId(cm.id);
+          scrollRowIntoView(`tr[data-record-id="cm-${cm.id}"]`);
+          return true;
+        }
+        return false;
+      }
 
       if (target.tab === 'payments' || target.paymentId || target.paymentNumber) {
         const pmt = payments.find(
@@ -1221,6 +1315,7 @@ export const InvoicesView: React.FC = () => {
       scrollRowIntoView,
       setActiveFinancialYearId,
       sortInvoicesList,
+      lockedTab,
     ]
   );
 
@@ -2415,10 +2510,13 @@ export const InvoicesView: React.FC = () => {
       ) : (
         <>
       <PageHeader
-        title="Invoices & Accounts Receivable (A/R)"
-        subtitle="Live A/R ledger for sales invoices, point-of-sale receipts, customer payments, credit memos, estimates, and recurring schedules."
+        title={title ?? 'Invoices & Accounts Receivable (A/R)'}
+        subtitle={
+          subtitle ??
+          'Live A/R ledger for sales invoices, point-of-sale receipts, customer payments, credit memos, estimates, and recurring schedules.'
+        }
         icon={<FileText className="h-4 w-4" strokeWidth={1.75} />}
-        actions={
+        actions={lockedTab ? undefined : (
           <>
             <Button
               variant="secondary"
@@ -2477,7 +2575,7 @@ export const InvoicesView: React.FC = () => {
               </>
             )}
           </>
-        }
+        )}
       />
 
       {errorMsg && (
@@ -2492,7 +2590,8 @@ export const InvoicesView: React.FC = () => {
         onRetry={loadData}
       />
 
-      {/* Unified Tabs + Search Toolbar */}
+      {/* Unified Tabs + Search Toolbar (hidden in locked standalone sections) */}
+      {!lockedTab && (
       <div className="surface flex flex-wrap items-center justify-between gap-3 p-2.5">
         <Tabs
           tabs={salesTabs}
@@ -2511,6 +2610,7 @@ export const InvoicesView: React.FC = () => {
           />
         </div>
       </div>
+      )}
 
       {loading ? (
         <div className="surface py-12 flex items-center justify-center gap-2 text-xs text-slate-500">

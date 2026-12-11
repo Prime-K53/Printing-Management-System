@@ -218,7 +218,7 @@ export const JournalEntryModal: React.FC = () => {
                     type="date"
                     value={date}
                     onChange={e => setDate(e.target.value)}
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                     required
                   />
                 </div>
@@ -230,7 +230,7 @@ export const JournalEntryModal: React.FC = () => {
                     value={reference}
                     onChange={e => setReference(e.target.value)}
                     placeholder="e.g. ADJ-2026-11"
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                   />
                 </div>
                 <div className="space-y-1 md:col-span-6">
@@ -324,7 +324,7 @@ export const JournalEntryModal: React.FC = () => {
                             </select>
                           </div>
 
-                          <div className="col-span-2">
+                          <div className="col-span-2 min-w-0">
                             <input
                               type="number"
                               step="0.01"
@@ -339,11 +339,11 @@ export const JournalEntryModal: React.FC = () => {
                               }}
                               placeholder="0.00"
                               aria-label="Debit amount"
-                              className="app-input-mono text-right tabular-nums"
+                              className="app-input app-input-mono min-w-0 text-right tabular-nums"
                             />
                           </div>
 
-                          <div className="col-span-2 flex items-center gap-1">
+                          <div className="col-span-2 flex min-w-0 items-center gap-1">
                             <input
                               type="number"
                               step="0.01"
@@ -358,13 +358,13 @@ export const JournalEntryModal: React.FC = () => {
                               }}
                               placeholder="0.00"
                               aria-label="Credit amount"
-                              className="app-input-mono text-right tabular-nums"
+                              className="app-input app-input-mono min-w-0 flex-1 text-right tabular-nums"
                             />
                             {lines.length > 2 && (
                               <button
                                 type="button"
                                 onClick={() => removeLine(line.id)}
-                                className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
+                                className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
                                 aria-label="Remove line"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />

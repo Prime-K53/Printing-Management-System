@@ -3,8 +3,9 @@ import { ArrowLeft } from 'lucide-react';
 import { Button, PageHeader, PageShell } from '../common/ui';
 
 /**
- * Reusable hub landing component aligned with Prime Printing ERP Design System
- * tokens (Plus Jakarta Sans + JetBrains Mono, brand-600 accents, .surface cards).
+ * Reusable hub landing component. Cards mirror the PrimeERP GenericHub
+ * button language (centered, always gradient-filled icon tile, inline count
+ * pill) on this app's token utilities.
  */
 export interface HubCard {
   id: string;
@@ -62,29 +63,30 @@ export const HubLandingView: React.FC<HubLandingViewProps> = ({
                   key={card.id}
                   type="button"
                   onClick={() => onOpen(card.id)}
-                  className="surface surface-hover group flex w-full flex-col items-start gap-3 p-5 text-left transition-all"
+                  className="surface surface-hover group flex w-full flex-col items-center gap-3.5 p-6 text-center transition-all"
                 >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600 dark:bg-brand-500/10 dark:text-brand-400"
-                      aria-hidden="true"
-                    >
-                      <Icon className="h-4 w-4" strokeWidth={1.75} />
-                    </span>
-                    {card.count !== undefined && (
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-2xs font-semibold tabular-nums text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
-                        {card.count}
+                  <span
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-white"
+                    style={{ boxShadow: '0 4px 10px -3px var(--color-brand-500)' }}
+                    aria-hidden="true"
+                  >
+                    <Icon className="h-[22px] w-[22px]" strokeWidth={1.75} />
+                  </span>
+                  <span className="flex flex-col items-center gap-1.5">
+                    <span className="flex items-center justify-center gap-2">
+                      <span className="text-base font-bold tracking-[0.01em] text-brand-700 group-hover:text-brand-600 dark:text-brand-300 dark:group-hover:text-brand-400">
+                        {card.label}
                       </span>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[14px] font-semibold text-slate-900 group-hover:text-brand-600 dark:text-white dark:group-hover:text-brand-400">
-                      {card.label}
-                    </div>
-                    <p className="text-caption leading-relaxed text-slate-500 dark:text-slate-400">
+                      {card.count !== undefined && (
+                        <span className="min-w-5 rounded-full bg-slate-100 px-2 py-px text-center text-[10px] leading-[18px] font-extrabold tabular-nums text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
+                          {card.count}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[12px] leading-relaxed text-slate-500 dark:text-slate-400">
                       {card.description}
-                    </p>
-                  </div>
+                    </span>
+                  </span>
                 </button>
               );
             })}

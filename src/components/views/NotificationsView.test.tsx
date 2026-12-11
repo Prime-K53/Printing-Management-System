@@ -31,6 +31,8 @@ vi.mock('../../context/AuthContext', () => ({
 }));
 
 vi.mock('../../services/recordNavigation', () => ({
+  OPEN_VIEW_TAB_EVENT: 'pms:open-view-tab',
+  consumePendingViewTabTarget: () => null,
   openContractRecord: (...args: any[]) => mockOpenContractRecord(...args),
   openCustomerRecord: vi.fn(),
   openInvoiceRecord: vi.fn(),

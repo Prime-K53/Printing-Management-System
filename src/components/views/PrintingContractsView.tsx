@@ -62,6 +62,7 @@ import {
   Undo2,
   CalendarDays,
   ReceiptText,
+  AlertCircle,
 } from 'lucide-react';
 import { Button, MetricTile, PageHeader, PageShell, StatusBadge } from '../common/ui';
 import { RecordNumberLink } from '../common/RecordNumberLink';
@@ -71,21 +72,6 @@ import {
   openInvoiceRecord,
   type GenericRecordOpenTarget,
 } from '../../services/recordNavigation';
-import {
-  buildPaperStockFromInventoryItem,
-  buildTonerSpecFromInventoryItem,
-  calculateContractMilestoneEstimate,
-} from '../../shared/printingWorkflows';
-import type { TonerMachineSpec } from '../../shared/tonerCalc';
-
-const CONTRACT_PRESS_CAPABILITY: TonerMachineSpec = {
-  machineId: 'contract-digital-press',
-  name: 'Contract Press',
-  processType: 'digital_press',
-  supportsColour: false,
-  supportsDuplex: true,
-  status: 'active',
-};
 
 export const PrintingContractsView: React.FC = () => {
   const {
@@ -136,9 +122,10 @@ export const PrintingContractsView: React.FC = () => {
     rawMaterials[0]?.id ||
     '';
   const defaultTonerId =
-    rawMaterials.find(r => (r.usageUnit || '').toLowerCase().includes('impression'))?.id ||
-    rawMaterials[1]?.id ||
-    rawMaterials[0]?.id ||
+    rawMaterials.find(
+      r => r.id !== defaultPaperId && (r.usageUnit || '').toLowerCase().includes('impression')
+    )?.id ||
+    rawMaterials.find(r => r.id !== defaultPaperId)?.id ||
     '';
 
   const [sendContractOpen, setSendContractOpen] = useState(false);
@@ -190,50 +177,55 @@ export const PrintingContractsView: React.FC = () => {
   const [academicYear, setAcademicYear] = useState('2026');
   const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [endDate, setEndDate] = useState('2026-12-15');
-  const [totalPrepaidAmount, setTotalPrepaidAmount] = useState<number>(80000);
-  const [totalAssessments, setTotalAssessments] = useState<2 | 3 | 4 | 5>(4);
-  const [splitEvenly, setSplitEvenly] = useState(true);
-  const [customAmounts, setCustomAmounts] = useState<number[]>([20000, 20000, 20000, 20000, 0]);
-  const [assessmentLabels, setAssessmentLabels] = useState<string[]>([
-    'Assessment 1 — Term 1 Mid-Term Exams',
-    'Assessment 2 — Term 1 End-of-Term Exams',
-    'Assessment 3 — Term 2 Mock Exams',
-    'Assessment 4 — Term 3 Final Exams',
-    'Assessment 5 — Supplementary National Prep',
-  ]);
-  const [assessmentDates, setAssessmentDates] = useState<string[]>([
-    '2026-03-15',
-    '2026-05-20',
-    '2026-08-14',
-    '2026-11-25',
-    '2026-12-10',
-  ]);
-  const [assessmentSheets, setAssessmentSheets] = useState<number[]>([40000, 42000, 40000, 45000, 30000]);
-  const [assessmentImpressions, setAssessmentImpressions] = useState<number[]>([80000, 84000, 80000, 90000, 60000]);
   const [draftPaperItemId, setDraftPaperItemId] = useState<string>(defaultPaperId);
   const [draftTonerItemId, setDraftTonerItemId] = useState<string>(defaultTonerId);
+  const [contractSubmitError, setContractSubmitError] = useState<string | null>(null);
+  const [contractSubmitting, setContractSubmitting] = useState(false);
 
   const [depositBankAccountId, setDepositBankAccountId] = useState(
     bankAccounts[0]?.id || companyProfile.defaultBankAccountId
   );
   const [contractNotes, setContractNotes] = useState('');
 
-  // Extended new-contract form (PrimeERP-style sections)
-  type ContractLineItem = {
+  // Sync async defaults once customers, bankAccounts, or rawMaterials finish loading
+  React.useEffect(() => {
+    if ((!schoolCustomerId || !customers.some(c => c.id === schoolCustomerId)) && customers.length > 0) {
+      const firstSchool = customers.find(c => c.customerType === 'school') || customers[0];
+      if (firstSchool) setSchoolCustomerId(firstSchool.id);
+    }
+  }, [customers, schoolCustomerId]);
+
+  React.useEffect(() => {
+    if ((!depositBankAccountId || !bankAccounts.some(b => b.id === depositBankAccountId)) && bankAccounts.length > 0) {
+      setDepositBankAccountId(bankAccounts[0].id);
+    }
+  }, [bankAccounts, depositBankAccountId]);
+
+  React.useEffect(() => {
+    if ((!draftPaperItemId || !rawMaterials.some(r => r.id === draftPaperItemId)) && defaultPaperId) {
+      setDraftPaperItemId(defaultPaperId);
+    }
+    if ((!draftTonerItemId || !rawMaterials.some(r => r.id === draftTonerItemId)) && defaultTonerId) {
+      setDraftTonerItemId(defaultTonerId);
+    }
+  }, [rawMaterials, defaultPaperId, defaultTonerId, draftPaperItemId, draftTonerItemId]);
+
+  // Extended new-contract form — Commercials & Period uses Examination Batch
+  // Planner's Class Examination Packs structure where each row is an assessment
+  // and number of learners comes from Expected candidates.
+  type DraftContractAssessmentRow = {
     id: string;
-    item: string;
-    grade: string;
-    subject: string;
-    qty: number;
-    unitPrice: number;
+    className: string;
+    pricePerLearner: number;
+    sheetsPerLearner: number;
+    printedPagesPerLearner: number;
   };
-  const newLine = (over: Partial<ContractLineItem> = {}): ContractLineItem => ({
-    id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    item: '',
-    grade: '',
-    subject: '',
-    qty: 1,
-    unitPrice: 0,
+  const newAssessmentRow = (over: Partial<DraftContractAssessmentRow> = {}): DraftContractAssessmentRow => ({
+    id: `ca-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    className: '',
+    pricePerLearner: 12.0,
+    sheetsPerLearner: 10,
+    printedPagesPerLearner: 18,
     ...over,
   });
   const [schoolZone, setSchoolZone] = useState('');
@@ -246,9 +238,21 @@ export const PrintingContractsView: React.FC = () => {
   const [discount, setDiscount] = useState('');
   const [urgentFee, setUrgentFee] = useState('');
   const [pricingNotes, setPricingNotes] = useState('');
-  const [lineItems, setLineItems] = useState<ContractLineItem[]>([
-    newLine({ item: 'Term 2 Grade 7 Mathematics' }),
-    newLine({ item: 'Term 2 Grade 7 English' }),
+  const [assessmentRows, setAssessmentRows] = useState<DraftContractAssessmentRow[]>([
+    newAssessmentRow({
+      id: 'ca-default-1',
+      className: 'Assessment 1 — Term 1 Mid-Term',
+      pricePerLearner: 12.0,
+      sheetsPerLearner: 12,
+      printedPagesPerLearner: 22,
+    }),
+    newAssessmentRow({
+      id: 'ca-default-2',
+      className: 'Assessment 2 — Term 1 End-of-Term',
+      pricePerLearner: 12.0,
+      sheetsPerLearner: 14,
+      printedPagesPerLearner: 26,
+    }),
   ]);
   const [paperSize, setPaperSize] = useState('');
   const [paperType, setPaperType] = useState('');
@@ -268,13 +272,19 @@ export const PrintingContractsView: React.FC = () => {
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [generalTerms, setGeneralTerms] = useState('');
 
-  const lineAmount = (li: ContractLineItem) =>
-    Math.round((li.qty || 0) * (li.unitPrice || 0) * 100) / 100;
-  const contractTotal = lineItems.reduce((s, li) => s + lineAmount(li), 0);
+  const learnersPerAssessment = Math.max(0, Math.trunc(Number(expectedCandidates) || 0));
+  const rowBillingAmount = (row: DraftContractAssessmentRow) =>
+    Math.round(learnersPerAssessment * Math.max(0, Number(row.pricePerLearner) || 0) * 100) / 100;
+  const contractTotal = assessmentRows.reduce((s, row) => s + rowBillingAmount(row), 0);
   const candidateTotal =
-    pricingModel === 'per_candidate' ? expectedCandidates * chargePerCandidate : 0;
+    pricingModel === 'per_candidate'
+      ? Math.round(learnersPerAssessment * Math.max(0, Number(chargePerCandidate) || 0) * 100) / 100
+      : 0;
   const effectiveContractTotal = candidateTotal > 0 ? candidateTotal : contractTotal;
-  const lineItemsValid = lineItems.length >= 2 && lineItems.length <= 5;
+  const assessmentRowsValid =
+    assessmentRows.length >= 2 &&
+    assessmentRows.length <= 5 &&
+    assessmentRows.every(r => r.className.trim().length > 0);
 
   // Complete Assessment Deduction Modal State
   const [deductionTarget, setDeductionTarget] = useState<{
@@ -367,129 +377,123 @@ export const PrintingContractsView: React.FC = () => {
     currentPage * PAGE_SIZE
   );
 
-  const handleAssessmentsCountChange = (count: 2 | 3 | 4 | 5) => {
-    setTotalAssessments(count);
-    const even = Math.round((totalPrepaidAmount / count) * 100) / 100;
-    const next = [0, 0, 0, 0, 0];
-    for (let i = 0; i < count; i++) {
-      next[i] =
-        i === count - 1
-          ? Math.round((totalPrepaidAmount - even * (count - 1)) * 100) / 100
-          : even;
-    }
-    setCustomAmounts(next);
-  };
-
-  const handleTotalPrepaidChange = (val: number) => {
-    setTotalPrepaidAmount(val);
-    if (splitEvenly) {
-      const even = Math.round((val / totalAssessments) * 100) / 100;
-      const next = [0, 0, 0, 0, 0];
-      for (let i = 0; i < totalAssessments; i++) {
-        next[i] =
-          i === totalAssessments - 1
-            ? Math.round((val - even * (totalAssessments - 1)) * 100) / 100
-            : even;
-      }
-      setCustomAmounts(next);
-    }
-  };
-
   const paperUnitCost = draftPaperItemId ? getRawUsageUnitCost(draftPaperItemId) : 0;
   const tonerUnitCost = draftTonerItemId ? getRawUsageUnitCost(draftTonerItemId) : 0;
-  const draftPaperMat = rawMaterials.find(r => r.id === draftPaperItemId);
-  const draftTonerMat = rawMaterials.find(r => r.id === draftTonerItemId);
 
-  const buildDraftAssessments = (): ContractAssessmentMilestone[] => {
-    const even = Math.round((totalPrepaidAmount / totalAssessments) * 100) / 100;
-    const paperStock = draftPaperMat ? buildPaperStockFromInventoryItem(draftPaperMat) : null;
-    const tonerChannels = draftTonerMat ? { K: buildTonerSpecFromInventoryItem(draftTonerMat, 'K') } : null;
+  const contractPreview = useMemo(() => {
+    let totalSheets = 0;
+    let totalImp = 0;
+    for (const row of assessmentRows) {
+      const sheetsPerLrnr = Math.max(1, Math.trunc(Number(row.sheetsPerLearner) || 1));
+      const pagesPerLrnr = Math.max(1, Math.trunc(Number(row.printedPagesPerLearner) || 1));
+      totalSheets += learnersPerAssessment * sheetsPerLrnr;
+      totalImp += learnersPerAssessment * pagesPerLrnr;
+    }
+    const pCost = Math.round(totalSheets * paperUnitCost * 100) / 100;
+    const tCost = Math.round(totalImp * tonerUnitCost * 100) / 100;
+    const matCost = Math.round((pCost + tCost) * 100) / 100;
+    const profit = Math.round((effectiveContractTotal - matCost) * 100) / 100;
+    const avgCps = totalSheets > 0 ? matCost / totalSheets : 0;
+    const totalCandidatesVolume = learnersPerAssessment * assessmentRows.length;
+    const costPerCandidate = totalCandidatesVolume > 0 ? matCost / totalCandidatesVolume : 0;
 
-    return Array.from({ length: totalAssessments }).map((_, idx) => {
-      const agreed = splitEvenly
-        ? idx === totalAssessments - 1
-          ? Math.round((totalPrepaidAmount - even * (totalAssessments - 1)) * 100) / 100
-          : even
-        : customAmounts[idx] || 0;
-      const estSheets = assessmentSheets[idx] || 0;
-      const estImp = assessmentImpressions[idx] || 0;
-      const est = calculateContractMilestoneEstimate({
-        paperStock,
-        tonerChannels,
-        machine: CONTRACT_PRESS_CAPABILITY,
-        estimatedSheets: estSheets,
-        estimatedImpressions: estImp,
-        agreedAmount: agreed,
-      });
-      return {
-        assessmentNumber: idx + 1,
-        label: assessmentLabels[idx] || `Assessment ${idx + 1}`,
-        scheduledDate: assessmentDates[idx] || startDate,
-        agreedAmount: agreed,
-        rawPaperItemId: draftPaperItemId || undefined,
-        rawTonerItemId: draftTonerItemId || undefined,
-        estimatedSheets: estSheets,
-        estimatedImpressions: estImp,
-        paperCost: est.paperCost,
-        tonerCost: est.tonerCost,
-        totalCost: est.totalCost,
-        profit: est.profit,
-        status: 'pending',
-      };
-    });
+    return {
+      totalSheets,
+      totalImp,
+      pCost,
+      tCost,
+      matCost,
+      profit,
+      avgCps,
+      costPerCandidate,
+    };
+  }, [assessmentRows, learnersPerAssessment, paperUnitCost, tonerUnitCost, effectiveContractTotal]);
+
+  const handleAddAssessmentRow = () => {
+    if (assessmentRows.length >= 5) return;
+    const last = assessmentRows[assessmentRows.length - 1];
+    setAssessmentRows(prev => [
+      ...prev,
+      newAssessmentRow({
+        className: `Assessment ${prev.length + 1}`,
+        pricePerLearner: last?.pricePerLearner ?? 12.0,
+        sheetsPerLearner: last?.sheetsPerLearner ?? 10,
+        printedPagesPerLearner: last?.printedPagesPerLearner ?? 18,
+      }),
+    ]);
   };
 
-  const draftAssessmentsList = buildDraftAssessments();
-  const draftSum = draftAssessmentsList.reduce((s, a) => s + a.agreedAmount, 0);
-  // Tolerance tightened to half a cent so a 0.01 discrepancy is rejected (G-25).
-  const customMismatch = !splitEvenly && Math.abs(draftSum - totalPrepaidAmount) > 0.005;
+  const handleUpdateAssessmentRow = (
+    id: string,
+    field: keyof Omit<DraftContractAssessmentRow, 'id'>,
+    value: string | number
+  ) => {
+    setAssessmentRows(prev =>
+      prev.map(row => (row.id === id ? { ...row, [field]: value } : row))
+    );
+  };
 
   const handleCreateContract = async (e: React.FormEvent) => {
     e.preventDefault();
-    const candidateTotal =
-      pricingModel === 'per_candidate' ? expectedCandidates * chargePerCandidate : 0;
-    const effectiveTotal = candidateTotal > 0 ? candidateTotal : contractTotal;
-    if (!schoolCustomerId || effectiveTotal <= 0 || !lineItemsValid) {
-      triggerShortcutNotice('Add 2–5 priced line items (or per-candidate pricing) and a customer.', 'error');
+    setContractSubmitError(null);
+    if (!schoolCustomerId || learnersPerAssessment <= 0 || effectiveContractTotal <= 0 || !assessmentRowsValid) {
+      const msg =
+        learnersPerAssessment <= 0
+          ? 'Enter Expected candidates (> 0) in Candidature to calculate learners and contract totals.'
+          : 'Provide 2–5 named assessments with positive learner rates (or per-candidate pricing) and a customer.';
+      setContractSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
       return;
     }
     if (endDate < startDate) {
-      triggerShortcutNotice('End date cannot be before the start date.', 'error');
+      const msg = 'End date cannot be before the start date.';
+      setContractSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
       return;
     }
 
-    const perAssessmentSheets = pagesPerCopy > 0 && copies > 0 ? pagesPerCopy * copies : 0;
-    // When per-candidate pricing drives the total, distribute it across the
-    // line items so the assessment amounts still sum to the contract total.
-    const baseWeights = lineItems.map(li => lineAmount(li));
+    // When per-candidate pricing drives the total, distribute it proportionally
+    // across the assessment rows (or evenly if row rates are 0) so the exact-sum
+    // invariant holds to the cent.
+    const baseWeights = assessmentRows.map(row => rowBillingAmount(row));
     const weightSum = baseWeights.reduce((s, w) => s + w, 0);
     let allocated = 0;
-    const assessments: ContractAssessmentMilestone[] = lineItems.map((li, idx) => {
-      const isLast = idx === lineItems.length - 1;
+    const assessments: ContractAssessmentMilestone[] = assessmentRows.map((row, idx) => {
+      const isLast = idx === assessmentRows.length - 1;
       let amount: number;
       if (candidateTotal > 0) {
         amount = isLast
-          ? Math.round((effectiveTotal - allocated) * 100) / 100
-          : Math.round((effectiveTotal * (weightSum > 0 ? baseWeights[idx] / weightSum : 1 / lineItems.length)) * 100) / 100;
+          ? Math.round((effectiveContractTotal - allocated) * 100) / 100
+          : Math.round(
+              effectiveContractTotal *
+                (weightSum > 0 ? baseWeights[idx] / weightSum : 1 / assessmentRows.length) *
+                100
+            ) / 100;
         allocated += amount;
       } else {
-        amount = lineAmount(li);
+        amount = rowBillingAmount(row);
       }
+      const sheetsPerLrnr = Math.max(1, Math.trunc(Number(row.sheetsPerLearner) || 1));
+      const pagesPerLrnr = Math.max(1, Math.trunc(Number(row.printedPagesPerLearner) || 1));
+      const estimatedSheets = learnersPerAssessment * sheetsPerLrnr;
+      const estimatedImpressions = learnersPerAssessment * pagesPerLrnr;
+      const pCost = Math.round(estimatedSheets * paperUnitCost * 100) / 100;
+      const tCost = Math.round(estimatedImpressions * tonerUnitCost * 100) / 100;
+      const totalCost = Math.round((pCost + tCost) * 100) / 100;
+
       return {
         assessmentNumber: idx + 1,
-        label: [li.item, li.grade && `Grade ${li.grade}`, li.subject]
-          .filter(Boolean)
-          .join(' · ') || `Item ${idx + 1}`,
+        label: row.className.trim() || `Assessment ${idx + 1}`,
         scheduledDate: startDate,
         agreedAmount: amount,
         rawPaperItemId: draftPaperItemId || undefined,
         rawTonerItemId: draftTonerItemId || undefined,
-        estimatedSheets: perAssessmentSheets,
-        estimatedImpressions: 0,
-        paperCost: draftAssessmentsList[idx]?.paperCost ?? 0,
-        tonerCost: draftAssessmentsList[idx]?.tonerCost ?? 0,
-        totalCost: draftAssessmentsList[idx]?.totalCost ?? 0,
-        profit: amount,
+        estimatedSheets,
+        estimatedImpressions,
+        paperCost: pCost,
+        tonerCost: tCost,
+        totalCost,
+        profit: Math.round((amount - totalCost) * 100) / 100,
         status: 'pending',
       };
     });
@@ -499,7 +503,7 @@ export const PrintingContractsView: React.FC = () => {
     const detailLines = [
       schoolZone && `School zone: ${schoolZone}`,
       customerPhone && `Customer phone: ${customerPhone}`,
-      expectedCandidates > 0 && `Expected candidates: ${expectedCandidates}`,
+      learnersPerAssessment > 0 && `Expected candidates: ${learnersPerAssessment}`,
       `Sittings: ${sittings}`,
       pricingModel === 'per_candidate' &&
         `Pricing: ${formatCurrency(chargePerCandidate, currency)} per candidate`,
@@ -528,90 +532,99 @@ export const PrintingContractsView: React.FC = () => {
     ].filter(Boolean);
     const composedNotes = detailLines.join('\n');
 
-    const created = await addPrintingContract({
-      schoolCustomerId,
-      title,
-      academicYear,
-      startDate,
-      endDate,
-      totalPrepaidAmount: effectiveTotal,
-      totalAssessments: lineItems.length as 2 | 3 | 4 | 5,
-      depositBankAccountId,
-      assessments,
-      notes: composedNotes || contractNotes,
-      schoolZone,
-      customerPhone,
-      expectedCandidates,
-      sittings,
-      pricingModel,
-      chargePerCandidate,
-      taxHandling,
-      discount,
-      urgentFee,
-      pricingNotes,
-      printSpec: {
-        paperSize,
-        paperType,
-        paperWeight,
-        colour,
-        sides,
-        orientation,
-        pagesPerCopy,
-        copies,
-        finishing,
-        packaging,
-        notes: specNotes,
-      },
-      delivery: {
-        method: deliveryMethod,
-        timeline: deliveryTimeline,
-        address: deliveryAddress,
-        packaging: deliveryPackaging,
-        notes: deliveryNotes,
-      },
-      generalTerms: withBranchNote(generalTerms, selectedContractBranch) || generalTerms,
-    });
+    setContractSubmitting(true);
+    try {
+      const created = await addPrintingContract({
+        schoolCustomerId,
+        title,
+        academicYear,
+        startDate,
+        endDate,
+        totalPrepaidAmount: effectiveContractTotal,
+        totalAssessments: assessmentRows.length as 2 | 3 | 4 | 5,
+        depositBankAccountId,
+        assessments,
+        notes: composedNotes || contractNotes,
+        schoolZone,
+        customerPhone,
+        expectedCandidates: learnersPerAssessment,
+        sittings,
+        pricingModel,
+        chargePerCandidate,
+        taxHandling,
+        discount,
+        urgentFee,
+        pricingNotes,
+        printSpec: {
+          paperSize,
+          paperType,
+          paperWeight,
+          colour,
+          sides,
+          orientation,
+          pagesPerCopy,
+          copies,
+          finishing,
+          packaging,
+          notes: specNotes,
+        },
+        delivery: {
+          method: deliveryMethod,
+          timeline: deliveryTimeline,
+          address: deliveryAddress,
+          packaging: deliveryPackaging,
+          notes: deliveryNotes,
+        },
+        generalTerms: withBranchNote(generalTerms, selectedContractBranch) || generalTerms,
+      });
 
-    setIsNewContractOpen(false);
-    const school = customers.find(c => c.id === created.schoolCustomerId);
-    const contractAmt = formatCurrency(effectiveTotal, currency);
-    triggerShortcutNotice(
-      `Created prepaid contract ${created.contractNumber} (${lineItems.length} items · ${contractAmt})`
-    );
-    showTransactionSuccess?.({
-      title: 'Printing Contract Created Successfully',
-      subtitle: 'Prepaid school agreement and assessment schedule saved.',
-      documentType: 'Printing Contract',
-      documentNumber: created.contractNumber,
-      amountLabel: contractAmt,
-      statusLabel: created.status || 'Draft',
-      details: [
-        { label: 'School / Client', value: school?.companyName || '—', emphasis: true },
-        ...(selectedContractBranch ? [{ label: 'Branch', value: selectedContractBranch.branchName }] : []),
-        { label: 'Title', value: created.title || `${created.academicYear} Academic Year` },
-        { label: 'Period', value: `${created.startDate} to ${created.endDate}`, mono: true },
-        { label: 'Assessments', value: `${created.totalAssessments ?? lineItems.length} scheduled` },
-      ],
-      onViewDetails: () => setSelectedContractId(created.id),
-      viewDetailsLabel: 'Open Contract',
-      onPreview: () => openContractPreview(created),
-      previewLabel: 'Preview Contract',
-      sendPayload: {
+      setIsNewContractOpen(false);
+      const school = customers.find(c => c.id === created.schoolCustomerId);
+      const contractAmt = formatCurrency(effectiveContractTotal, currency);
+      triggerShortcutNotice(
+        `Created prepaid contract ${created.contractNumber} (${assessmentRows.length} assessments · ${contractAmt})`
+      );
+      showTransactionSuccess?.({
+        title: 'Printing Contract Created Successfully',
+        subtitle: 'Prepaid school agreement and assessment schedule saved.',
         documentType: 'Printing Contract',
         documentNumber: created.contractNumber,
-        title: created.title || `${created.academicYear} Academic Year`,
-        documentKind: 'contract',
-        documentId: Number.isFinite(Number(created.id)) && Number(created.id) > 0 ? Number(created.id) : undefined,
-        customerId: created.schoolCustomerId,
-        sourceModule: 'contracts_created',
-        recipientName: school?.companyName || undefined,
-        recipientEmail: school?.email || undefined,
-        recipientPhone: school?.phone || undefined,
         amountLabel: contractAmt,
         statusLabel: created.status || 'Draft',
-        dateLabel: `${created.startDate} to ${created.endDate}`,
-      },
-    });
+        details: [
+          { label: 'School / Client', value: school?.companyName || '—', emphasis: true },
+          ...(selectedContractBranch ? [{ label: 'Branch', value: selectedContractBranch.branchName }] : []),
+          { label: 'Title', value: created.title || `${created.academicYear} Academic Year` },
+          { label: 'Period', value: `${created.startDate} to ${created.endDate}`, mono: true },
+          { label: 'Assessments', value: `${created.totalAssessments ?? assessmentRows.length} scheduled` },
+        ],
+        onViewDetails: () => setSelectedContractId(created.id),
+        viewDetailsLabel: 'Open Contract',
+        onPreview: () => openContractPreview(created),
+        previewLabel: 'Preview Contract',
+        sendPayload: {
+          documentType: 'Printing Contract',
+          documentNumber: created.contractNumber,
+          title: created.title || `${created.academicYear} Academic Year`,
+          documentKind: 'contract',
+          documentId: Number.isFinite(Number(created.id)) && Number(created.id) > 0 ? Number(created.id) : undefined,
+          customerId: created.schoolCustomerId,
+          sourceModule: 'contracts_created',
+          recipientName: school?.companyName || undefined,
+          recipientEmail: school?.email || undefined,
+          recipientPhone: school?.phone || undefined,
+          amountLabel: contractAmt,
+          statusLabel: created.status || 'Draft',
+          dateLabel: `${created.startDate} to ${created.endDate}`,
+        },
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save printing contract.';
+      setContractSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
+    } finally {
+      setContractSubmitting(false);
+    }
   };
 
   const handleConfirmAssessmentDeduction = async (e: React.FormEvent) => {
@@ -1155,7 +1168,10 @@ export const PrintingContractsView: React.FC = () => {
             <Button
               variant="primary"
               size="sm"
-              onClick={() => setIsNewContractOpen(true)}
+              onClick={() => {
+                setContractSubmitError(null);
+                setIsNewContractOpen(true);
+              }}
               icon={<Plus className="h-3.5 w-3.5" />}
             >
               New Prepaid School Contract
@@ -1807,6 +1823,12 @@ export const PrintingContractsView: React.FC = () => {
         />
         <form id="new-contract-form" onSubmit={handleCreateContract} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto p-5 text-body">
+            {contractSubmitError && (
+              <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{contractSubmitError}</span>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_272px]">
               <div className="space-y-5">
               {/* Title */}
@@ -1819,7 +1841,7 @@ export const PrintingContractsView: React.FC = () => {
                   value={title}
                   onChange={e => setTitle(e.target.value)}
                   placeholder="e.g. 2026 Term 2 examination printing agreement"
-                  className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-sm outline-none"
+                  className="app-input"
                   required
                 />
               </div>
@@ -1833,7 +1855,7 @@ export const PrintingContractsView: React.FC = () => {
                     <select
                       value={schoolCustomerId}
                       onChange={e => setSchoolCustomerId(e.target.value)}
-                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none"
+                      className="app-input"
                       required
                     >
                       {customers.map(c => (
@@ -1852,15 +1874,15 @@ export const PrintingContractsView: React.FC = () => {
                   />
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">School zone</label>
-                    <input type="text" value={schoolZone} onChange={e => setSchoolZone(e.target.value)} placeholder="e.g. Mankhamba ZONE" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={schoolZone} onChange={e => setSchoolZone(e.target.value)} placeholder="e.g. Mankhamba ZONE" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Customer phone</label>
-                    <input type="text" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} placeholder="e.g. 265899233626" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} placeholder="e.g. 265899233626" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Academic year</label>
-                    <input type="text" value={academicYear} onChange={e => setAcademicYear(e.target.value)} placeholder="e.g. 2026/27 (blank = from period)" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs font-mono outline-none" />
+                    <input type="text" value={academicYear} onChange={e => setAcademicYear(e.target.value)} placeholder="e.g. 2026/27 (blank = from period)" className="app-input app-input-mono" />
                   </div>
                 </div>
               </section>
@@ -1870,12 +1892,12 @@ export const PrintingContractsView: React.FC = () => {
                 <h3 className="text-2xs font-bold uppercase tracking-wider text-slate-500">Candidature</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-700 dark:text-slate-300">Expected candidates</label>
-                    <input type="number" min="0" value={expectedCandidates} onChange={e => setExpectedCandidates(parseInt(e.target.value) || 0)} placeholder="e.g. 450" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs font-mono outline-none" />
+                    <label htmlFor="contract-expected-candidates" className="font-semibold text-slate-700 dark:text-slate-300">Expected candidates</label>
+                    <input id="contract-expected-candidates" type="number" min="0" step="1" value={expectedCandidates} onChange={e => setExpectedCandidates(Math.max(0, parseInt(e.target.value, 10) || 0))} placeholder="e.g. 450" className="app-input app-input-mono min-w-0" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Sittings</label>
-                    <input type="text" value={sittings} onChange={e => setSittings(e.target.value)} placeholder="e.g. Once Off / Morning + Afternoon" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={sittings} onChange={e => setSittings(e.target.value)} placeholder="e.g. Once Off / Morning + Afternoon" className="app-input" />
                   </div>
                 </div>
               </section>
@@ -1886,101 +1908,247 @@ export const PrintingContractsView: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Pricing model</label>
-                    <select value={pricingModel} onChange={e => setPricingModel(e.target.value as '' | 'per_candidate')} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
-                      <option value="">Select…</option>
+                    <select value={pricingModel} onChange={e => setPricingModel(e.target.value as '' | 'per_candidate')} className="app-input">
+                      <option value="">Per-assessment rate per learner</option>
                       <option value="per_candidate">Charge per candidate</option>
                     </select>
                   </div>
                   {pricingModel === 'per_candidate' && (
                     <div className="space-y-1">
                       <label className="font-semibold text-slate-700 dark:text-slate-300">Charge per candidate ({currencySymbol})</label>
-                      <input type="number" step="0.01" min="0" value={chargePerCandidate} onChange={e => setChargePerCandidate(parseFloat(e.target.value) || 0)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs font-mono outline-none" />
+                      <input type="number" step="0.01" min="0" value={chargePerCandidate} onChange={e => setChargePerCandidate(parseFloat(e.target.value) || 0)} className="app-input app-input-mono min-w-0" />
                     </div>
                   )}
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Tax handling</label>
-                    <input type="text" value={taxHandling} onChange={e => setTaxHandling(e.target.value)} placeholder="e.g. VAT inclusive" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={taxHandling} onChange={e => setTaxHandling(e.target.value)} placeholder="e.g. VAT inclusive" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Discount</label>
-                    <input type="text" value={discount} onChange={e => setDiscount(e.target.value)} placeholder="e.g. 5% for 500+ candidates" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={discount} onChange={e => setDiscount(e.target.value)} placeholder="e.g. 5% for 500+ candidates" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Urgent fee</label>
-                    <input type="text" value={urgentFee} onChange={e => setUrgentFee(e.target.value)} placeholder="e.g. 10% express surcharge" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={urgentFee} onChange={e => setUrgentFee(e.target.value)} placeholder="e.g. 10% express surcharge" className="app-input" />
                   </div>
                 </div>
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700 dark:text-slate-300">Pricing notes</label>
-                  <input type="text" value={pricingNotes} onChange={e => setPricingNotes(e.target.value)} placeholder="Reprint, over-run rules…" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                  <input type="text" value={pricingNotes} onChange={e => setPricingNotes(e.target.value)} placeholder="Reprint, over-run rules…" className="app-input" />
                 </div>
               </section>
 
-              {/* Commercials & Period */}
+              {/* Commercials & Period — matches Examination Batch Planner > Class Examination Packs */}
               <section className="space-y-3">
                 <h3 className="text-2xs font-bold uppercase tracking-wider text-slate-500">Commercials &amp; Period</h3>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                  <table className="w-full text-left text-2xs">
-                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase font-bold">
-                      <tr>
-                        <th className="px-2 py-2">Assessment item</th>
-                        <th className="px-2 py-2">Grade</th>
-                        <th className="px-2 py-2">Subject</th>
-                        <th className="px-2 py-2 text-right">Qty</th>
-                        <th className="px-2 py-2 text-right">Unit price</th>
-                        <th className="px-2 py-2 text-right">Amount</th>
-                        <th className="px-2 py-2"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="font-mono">
-                      {lineItems.map(li => (
-                        <tr key={li.id} className="border-t border-slate-100 dark:border-slate-800">
-                          <td className="px-2 py-1.5"><input type="text" value={li.item} onChange={e => setLineItems(prev => prev.map(x => x.id === li.id ? { ...x, item: e.target.value } : x))} placeholder="e.g. Term 2 Grade 7 Mathematics" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 outline-none" /></td>
-                          <td className="px-2 py-1.5 w-20"><input type="text" value={li.grade} onChange={e => setLineItems(prev => prev.map(x => x.id === li.id ? { ...x, grade: e.target.value } : x))} placeholder="—" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 outline-none" /></td>
-                          <td className="px-2 py-1.5 w-28"><input type="text" value={li.subject} onChange={e => setLineItems(prev => prev.map(x => x.id === li.id ? { ...x, subject: e.target.value } : x))} placeholder="—" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 outline-none" /></td>
-                          <td className="px-2 py-1.5 w-16"><input type="number" min="0" value={li.qty} onChange={e => setLineItems(prev => prev.map(x => x.id === li.id ? { ...x, qty: parseInt(e.target.value) || 0 } : x))} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-right outline-none" /></td>
-                          <td className="px-2 py-1.5 w-24"><input type="number" step="0.01" min="0" value={li.unitPrice} onChange={e => setLineItems(prev => prev.map(x => x.id === li.id ? { ...x, unitPrice: parseFloat(e.target.value) || 0 } : x))} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2 py-1 text-right outline-none" /></td>
-                          <td className="px-2 py-1.5 text-right font-bold text-slate-900 dark:text-white">{formatCurrency(lineAmount(li), currency)}</td>
-                          <td className="px-2 py-1.5 text-right">
-                            <button type="button" onClick={() => setLineItems(prev => prev.filter(x => x.id !== li.id))} disabled={lineItems.length <= 2} className="text-rose-600 disabled:opacity-30" aria-label="Remove item">
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="contract-raw-paper" className="app-label">
+                      Raw paper ({currencySymbol}{paperUnitCost.toFixed(4)}/sh)
+                    </label>
+                    <select
+                      id="contract-raw-paper"
+                      value={draftPaperItemId}
+                      onChange={e => setDraftPaperItemId(e.target.value)}
+                      className="app-input"
+                    >
+                      <option value="">-- None --</option>
+                      {rawMaterials.map(rm => (
+                        <option key={rm.id} value={rm.id}>
+                          {rm.sku} · {rm.name} ({rm.onHand} {rm.purchaseUnit || 'Units'})
+                        </option>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="flex items-center justify-between">
-                  <button type="button" onClick={() => setLineItems(prev => [...prev, newLine()])} disabled={lineItems.length >= 5} className="inline-flex items-center gap-1 text-blue-600 font-semibold disabled:opacity-40">
-                    <Plus className="w-3.5 h-3.5" /> Add item
-                  </button>
-                  <div className="font-mono text-sm">
-                    Entitlement {lineItems.length} · Contract total{' '}
-                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatCurrency(effectiveContractTotal, currency)}</span>
-                    {candidateTotal > 0 && (
-                      <span className="ml-1 text-2xs font-normal text-slate-500">
-                        ({expectedCandidates} × {formatCurrency(chargePerCandidate, currency)})
-                      </span>
-                    )}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="contract-raw-toner" className="app-label">
+                      Raw toner ({currencySymbol}{tonerUnitCost.toFixed(4)}/imp)
+                    </label>
+                    <select
+                      id="contract-raw-toner"
+                      value={draftTonerItemId}
+                      onChange={e => setDraftTonerItemId(e.target.value)}
+                      className="app-input"
+                    >
+                      <option value="">-- None --</option>
+                      {rawMaterials.map(rm => (
+                        <option key={rm.id} value={rm.id}>
+                          {rm.sku} · {rm.name} ({rm.onHand} {rm.purchaseUnit || 'Units'})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-                {!lineItemsValid && (
-                  <p className="text-2xs font-semibold text-rose-600">A contract needs between 2 and 5 line items.</p>
+
+                {learnersPerAssessment <= 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-2xs font-medium text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                    <span>Enter Expected candidates in Candidature above to calculate learners, sheets, and paper costs.</span>
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById('contract-expected-candidates')?.focus()}
+                      className="font-semibold underline underline-offset-2"
+                    >
+                      Set Expected candidates
+                    </button>
+                  </div>
                 )}
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="modal-section-title !mb-0">Class Examination Packs (Assessments)</span>
+                    <span className="font-mono text-2xs text-slate-500">
+                      {assessmentRows.length} assessment{assessmentRows.length === 1 ? '' : 's'} · {learnersPerAssessment.toLocaleString()} learners/assessment
+                    </span>
+                  </div>
+                  <div className="surface overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[740px] table-fixed border-collapse text-left">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-400">
+                            <th className="px-3 py-2.5 w-[26%]">Assessment</th>
+                            <th className="px-2 py-2.5 text-right w-[10%]" title="Derived from Expected candidates in Candidature">Learners</th>
+                            <th className="px-2 py-2.5 text-right w-[13%]">Rate / Lrnr ({currencySymbol})</th>
+                            <th className="px-2 py-2.5 text-right w-[12%]">Sheets / Lrnr</th>
+                            <th className="px-2 py-2.5 text-right w-[13%]">Printed Pgs / Lrnr</th>
+                            <th className="px-2 py-2.5 text-right w-[11%]" title="Auto-calculated Cost Per Sheet (Total material cost ÷ Total sheets)">CPS</th>
+                            <th className="px-2 py-2.5 text-right w-[11%]">Cost</th>
+                            <th className="w-[4%] pr-2" />
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                          {assessmentRows.map((row, idx) => {
+                            const sheetsPerLrnr = Math.max(1, Math.trunc(Number(row.sheetsPerLearner) || 1));
+                            const pagesPerLrnr = Math.max(1, Math.trunc(Number(row.printedPagesPerLearner) || 1));
+                            const totalRowSheets = learnersPerAssessment * sheetsPerLrnr;
+                            const totalRowImps = learnersPerAssessment * pagesPerLrnr;
+                            const rowMatCost = totalRowSheets * paperUnitCost + totalRowImps * tonerUnitCost;
+                            const rowCps = totalRowSheets > 0 ? rowMatCost / totalRowSheets : 0;
+                            return (
+                              <tr key={row.id}>
+                                <td className="px-3 py-2">
+                                  <input
+                                    type="text"
+                                    value={row.className}
+                                    onChange={e => handleUpdateAssessmentRow(row.id, 'className', e.target.value)}
+                                    placeholder={`e.g. Assessment ${idx + 1} — Term Exams`}
+                                    aria-label={`Assessment row ${idx + 1}`}
+                                    className="app-input min-w-0 !px-2.5 !py-1.5 text-xs"
+                                    required
+                                  />
+                                </td>
+                                <td
+                                  className="px-2 py-2 text-right font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200"
+                                  title="Uses Expected candidates from Candidature"
+                                >
+                                  {learnersPerAssessment.toLocaleString()}
+                                </td>
+                                <td className="px-2 py-2">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={row.pricePerLearner}
+                                    onChange={e => handleUpdateAssessmentRow(row.id, 'pricePerLearner', Math.max(0, parseFloat(e.target.value) || 0))}
+                                    aria-label={`Rate per learner row ${idx + 1}`}
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    required
+                                  />
+                                </td>
+                                <td className="px-2 py-2">
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={row.sheetsPerLearner}
+                                    onChange={e => handleUpdateAssessmentRow(row.id, 'sheetsPerLearner', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                                    aria-label={`Sheets per learner row ${idx + 1}`}
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    required
+                                  />
+                                </td>
+                                <td className="px-2 py-2">
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={row.printedPagesPerLearner}
+                                    onChange={e => handleUpdateAssessmentRow(row.id, 'printedPagesPerLearner', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                                    aria-label={`Printed pages per learner row ${idx + 1}`}
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    required
+                                  />
+                                </td>
+                                <td className="px-2 py-2 text-right font-mono text-xs tabular-nums">
+                                  <div className="font-semibold text-slate-900 dark:text-slate-100" title="Cost per sheet">
+                                    {currencySymbol}{rowCps.toFixed(4)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {totalRowSheets.toLocaleString()} sh
+                                  </div>
+                                </td>
+                                <td className="px-2 py-2 text-right font-mono text-xs font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                                  {formatCurrency(rowMatCost, currency)}
+                                </td>
+                                <td className="py-2 pr-2 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => setAssessmentRows(prev => prev.filter(x => x.id !== row.id))}
+                                    disabled={assessmentRows.length <= 2}
+                                    aria-label={`Remove assessment row ${idx + 1}`}
+                                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-500 disabled:opacity-30 dark:hover:bg-rose-500/10"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-white/10 dark:bg-white/[0.02]">
+                      <button
+                        type="button"
+                        onClick={handleAddAssessmentRow}
+                        disabled={assessmentRows.length >= 5}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-brand-600 transition hover:bg-brand-50 disabled:opacity-40 dark:text-brand-400 dark:hover:bg-brand-500/10"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add assessment
+                      </button>
+                      <div className="font-mono text-2xs text-slate-500">
+                        Entitlement {assessmentRows.length}/5 · {paperSize || 'A4'} · {sides || 'Duplex'} · Total{' '}
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                          {formatCurrency(effectiveContractTotal, currency)}
+                        </span>
+                        {candidateTotal > 0 && (
+                          <span className="ml-1 font-normal text-slate-400">
+                            ({learnersPerAssessment} × {formatCurrency(chargePerCandidate, currency)})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  {!assessmentRowsValid && (
+                    <p className="text-2xs font-semibold text-rose-600">
+                      A contract requires 2 to 5 named assessments.
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Start date</label>
-                    <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" required />
+                    <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="app-input app-input-mono" required />
                   </div>
                   <div className="sm:col-span-2 space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">End date (may cross FY)</label>
-                    <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" required />
+                    <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="app-input app-input-mono" required />
                   </div>
                 </div>
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700 dark:text-slate-300">Deposit bank account</label>
-                  <select value={depositBankAccountId} onChange={e => setDepositBankAccountId(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" required>
+                  <select value={depositBankAccountId} onChange={e => setDepositBankAccountId(e.target.value)} className="app-input" required>
                     {bankAccounts.map(a => (
                       <option key={a.id} value={a.id}>{a.code} - {a.name}</option>
                     ))}
@@ -1994,60 +2162,60 @@ export const PrintingContractsView: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Paper size</label>
-                    <select value={paperSize} onChange={e => setPaperSize(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
+                    <select value={paperSize} onChange={e => setPaperSize(e.target.value)} className="app-input">
                       <option value="">Select…</option>
                       {['A4', 'A3', 'A5', 'Legal', 'Letter'].map(s => <option key={s}>{s}</option>)}
                     </select>
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Paper type</label>
-                    <input type="text" value={paperType} onChange={e => setPaperType(e.target.value)} placeholder="e.g. Bond, Art, Manilla" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={paperType} onChange={e => setPaperType(e.target.value)} placeholder="e.g. Bond, Art, Manilla" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Paper weight (gsm)</label>
-                    <input type="text" value={paperWeight} onChange={e => setPaperWeight(e.target.value)} placeholder="e.g. 80" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={paperWeight} onChange={e => setPaperWeight(e.target.value)} placeholder="e.g. 80" className="app-input app-input-mono min-w-0" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Colour</label>
-                    <select value={colour} onChange={e => setColour(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
+                    <select value={colour} onChange={e => setColour(e.target.value)} className="app-input">
                       <option value="">Select…</option>
                       {['Black & White', 'Full Colour', 'Two Colour'].map(s => <option key={s}>{s}</option>)}
                     </select>
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Sides</label>
-                    <select value={sides} onChange={e => setSides(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
+                    <select value={sides} onChange={e => setSides(e.target.value)} className="app-input">
                       <option value="">Select…</option>
                       {['Single-Sided', 'Duplex'].map(s => <option key={s}>{s}</option>)}
                     </select>
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Orientation</label>
-                    <select value={orientation} onChange={e => setOrientation(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
+                    <select value={orientation} onChange={e => setOrientation(e.target.value)} className="app-input">
                       <option value="">Select…</option>
                       {['Portrait', 'Landscape'].map(s => <option key={s}>{s}</option>)}
                     </select>
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Pages per copy</label>
-                    <input type="number" min="0" value={pagesPerCopy} onChange={e => setPagesPerCopy(parseInt(e.target.value) || 0)} placeholder="e.g. 8" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs font-mono outline-none" />
+                    <input type="number" min="0" value={pagesPerCopy} onChange={e => setPagesPerCopy(parseInt(e.target.value) || 0)} placeholder="e.g. 8" className="app-input app-input-mono min-w-0" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Copies</label>
-                    <input type="number" min="0" value={copies} onChange={e => setCopies(parseInt(e.target.value) || 0)} placeholder="e.g. 500" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs font-mono outline-none" />
+                    <input type="number" min="0" value={copies} onChange={e => setCopies(parseInt(e.target.value) || 0)} placeholder="e.g. 500" className="app-input app-input-mono min-w-0" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Finishing</label>
-                    <input type="text" value={finishing} onChange={e => setFinishing(e.target.value)} placeholder="e.g. Stapling, Binding, Lamination" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={finishing} onChange={e => setFinishing(e.target.value)} placeholder="e.g. Stapling, Binding, Lamination" className="app-input" />
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Packaging (print)</label>
-                    <input type="text" value={packaging} onChange={e => setPackaging(e.target.value)} placeholder="e.g. Boxed per class" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={packaging} onChange={e => setPackaging(e.target.value)} placeholder="e.g. Boxed per class" className="app-input" />
                   </div>
                 </div>
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-700 dark:text-slate-300">Specification notes</label>
-                  <input type="text" value={specNotes} onChange={e => setSpecNotes(e.target.value)} placeholder="Artwork, proofing, quality…" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                  <input type="text" value={specNotes} onChange={e => setSpecNotes(e.target.value)} placeholder="Artwork, proofing, quality…" className="app-input" />
                 </div>
               </section>
 
@@ -2057,26 +2225,26 @@ export const PrintingContractsView: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Delivery method</label>
-                    <select value={deliveryMethod} onChange={e => setDeliveryMethod(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none">
+                    <select value={deliveryMethod} onChange={e => setDeliveryMethod(e.target.value)} className="app-input">
                       <option value="">Select…</option>
                       {['School pickup', 'Delivered to school', 'Courier'].map(s => <option key={s}>{s}</option>)}
                     </select>
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Delivery timeline</label>
-                    <input type="text" value={deliveryTimeline} onChange={e => setDeliveryTimeline(e.target.value)} placeholder="e.g. 3 days before exam date" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={deliveryTimeline} onChange={e => setDeliveryTimeline(e.target.value)} placeholder="e.g. 3 days before exam date" className="app-input" />
                   </div>
                   <div className="space-y-1 sm:col-span-2">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Delivery address</label>
-                    <input type="text" value={deliveryAddress} onChange={e => setDeliveryAddress(e.target.value)} placeholder="School / collection point address" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={deliveryAddress} onChange={e => setDeliveryAddress(e.target.value)} placeholder="School / collection point address" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Delivery packaging</label>
-                    <input type="text" value={deliveryPackaging} onChange={e => setDeliveryPackaging(e.target.value)} placeholder="e.g. Sealed per subject" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={deliveryPackaging} onChange={e => setDeliveryPackaging(e.target.value)} placeholder="e.g. Sealed per subject" className="app-input" />
                   </div>
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-700 dark:text-slate-300">Delivery notes</label>
-                    <input type="text" value={deliveryNotes} onChange={e => setDeliveryNotes(e.target.value)} placeholder="Contact person, proof of delivery…" className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md px-3 py-2 text-xs outline-none" />
+                    <input type="text" value={deliveryNotes} onChange={e => setDeliveryNotes(e.target.value)} placeholder="Contact person, proof of delivery…" className="app-input" />
                   </div>
                 </div>
               </section>
@@ -2096,7 +2264,7 @@ export const PrintingContractsView: React.FC = () => {
 
               </div>
 
-              {/* Right column: Live Contract Preview */}
+              {/* Right column: Live Contract & Paper Costing Preview */}
               <aside className="modal-paper h-fit space-y-3 p-4 lg:sticky lg:top-0">
                 <div className="modal-section-title">Contract Preview</div>
                 <div className="space-y-1.5 text-caption">
@@ -2121,35 +2289,75 @@ export const PrintingContractsView: React.FC = () => {
                       {startDate} → {endDate}
                     </span>
                   </div>
-                  {expectedCandidates > 0 && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">Candidates</span>
-                      <span className="font-mono text-2xs font-semibold text-slate-800 dark:text-slate-100">
-                        {expectedCandidates}
-                      </span>
-                    </div>
-                  )}
-                  {(paperSize || sides) && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">Spec</span>
-                      <span className="font-mono text-2xs text-slate-700 dark:text-slate-200">
-                        {[paperSize, sides].filter(Boolean).join(' · ')}
-                      </span>
-                    </div>
-                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Format</span>
+                    <span className="font-mono text-2xs text-slate-700 dark:text-slate-200">
+                      {paperSize || 'A4'} · {sides || 'Duplex'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Assessments</span>
+                    <span className="font-mono text-2xs font-semibold text-slate-800 dark:text-slate-100">
+                      {assessmentRows.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Expected candidates</span>
+                    <span className="font-mono text-2xs font-semibold tabular-nums text-slate-800 dark:text-slate-100">
+                      {learnersPerAssessment.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Total sheets</span>
+                    <span className="font-mono text-2xs tabular-nums text-slate-800 dark:text-slate-100">
+                      {contractPreview.totalSheets.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Printed pages</span>
+                    <span className="font-mono text-2xs tabular-nums text-slate-800 dark:text-slate-100">
+                      {contractPreview.totalImp.toLocaleString()}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5 border-t border-slate-200 pt-3 text-caption dark:border-white/10">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">Entitlement items</span>
-                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">{lineItems.length}</span>
+                    <span className="text-slate-500 dark:text-slate-400">Auto CPS (per sheet)</span>
+                    <span className="font-mono text-2xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                      {currencySymbol}{contractPreview.avgCps.toFixed(4)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Cost / candidate</span>
+                    <span className="font-mono text-2xs tabular-nums text-slate-700 dark:text-slate-200">
+                      {formatCurrency(contractPreview.costPerCandidate, currency)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Paper · Toner</span>
+                    <span className="font-mono text-2xs tabular-nums text-slate-600 dark:text-slate-300">
+                      {formatCurrency(contractPreview.pCost, currency)} · {formatCurrency(contractPreview.tCost, currency)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Material cost</span>
+                    <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                      {formatCurrency(contractPreview.matCost, currency)}
+                    </span>
                   </div>
                   {candidateTotal > 0 && (
                     <div className="flex items-center justify-between text-2xs text-slate-500">
                       <span>Per-candidate calc</span>
-                      <span className="font-mono">{expectedCandidates} × {formatCurrency(chargePerCandidate, currency)}</span>
+                      <span className="font-mono">{learnersPerAssessment} × {formatCurrency(chargePerCandidate, currency)}</span>
                     </div>
                   )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">Est. profit</span>
+                    <span className="font-mono font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(contractPreview.profit, currency)}
+                    </span>
+                  </div>
                   <div className="flex items-baseline justify-between border-t border-dashed border-slate-200 pt-2 dark:border-white/10">
                     <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Contract Total
@@ -2159,22 +2367,34 @@ export const PrintingContractsView: React.FC = () => {
                     </span>
                   </div>
                 </div>
+
+                <div className="flex items-start gap-2 rounded-lg bg-slate-50 p-2.5 text-2xs text-slate-600 dark:bg-white/[0.04] dark:text-slate-300">
+                  <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>Each assessment uses Expected candidates for learners. Paper cost uses sheets per learner, toner cost uses printed pages per learner, and CPS is calculated automatically.</span>
+                </div>
               </aside>
             </div>
           </div>
 
           <footer className="modal-foot flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-[22px] py-3.5 dark:border-white/10">
             <span className="modal-status">
-              {lineItemsValid
-                ? `Ready to save · ${lineItems.length} items · ${formatCurrency(effectiveContractTotal, currency)}`
-                : 'A contract needs between 2 and 5 valid line items'}
+              {assessmentRowsValid && learnersPerAssessment > 0 && effectiveContractTotal > 0
+                ? `Ready to save · ${assessmentRows.length} assessments · ${contractPreview.totalSheets.toLocaleString()} sheets · ${formatCurrency(effectiveContractTotal, currency)}`
+                : learnersPerAssessment <= 0
+                ? 'Set Expected candidates above to calculate learners & papers'
+                : 'A contract requires 2–5 named assessments with positive billing'}
             </span>
             <div className="flex items-center gap-2.5">
               <button type="button" onClick={() => setIsNewContractOpen(false)} className="btn btn-secondary modal-btn-secondary">
                 Cancel
               </button>
-              <button type="submit" form="new-contract-form" disabled={!lineItemsValid || effectiveContractTotal <= 0} className="btn modal-btn-primary">
-                Save Contract
+              <button
+                type="submit"
+                form="new-contract-form"
+                disabled={!assessmentRowsValid || learnersPerAssessment <= 0 || effectiveContractTotal <= 0 || contractSubmitting}
+                className="btn modal-btn-primary disabled:opacity-50"
+              >
+                {contractSubmitting ? 'Saving…' : 'Save Contract'}
               </button>
             </div>
           </footer>

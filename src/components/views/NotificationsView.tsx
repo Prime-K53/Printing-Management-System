@@ -29,13 +29,17 @@ import {
   UnreadCounts,
 } from '../../services/notificationApi';
 import {
+  OPEN_VIEW_TAB_EVENT,
+  consumePendingViewTabTarget,
   openBillRecord,
   openContractRecord,
   openCustomerRecord,
   openExamRecord,
   openInventoryRecord,
   openInvoiceRecord,
+  type ViewTabTarget,
 } from '../../services/recordNavigation';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
 
 type CentreTab = 'inbox' | 'all' | 'failed' | 'whatsapp' | 'rules';
 
@@ -125,11 +129,49 @@ export const NotificationsView: React.FC = () => {
   const canWrite = hasPermission('notifications:write');
   const canManageRules = hasPermission('notifications:manage_rules');
 
-  const [tab, setTab] = useState<CentreTab>('inbox');
+  const [tab, setTab] = useState<CentreTab>(() => {
+    const pending = consumePendingViewTabTarget('notifications');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqTab = pending?.tab ?? urlQuery?.tab;
+    if (
+      reqTab === 'inbox' ||
+      reqTab === 'all' ||
+      reqTab === 'failed' ||
+      reqTab === 'whatsapp' ||
+      reqTab === 'rules'
+    ) {
+      return reqTab;
+    }
+    return 'inbox';
+  });
   const [category, setCategory] = useState('');
   const [priority, setPriority] = useState('');
   const [search, setSearch] = useState('');
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(() => {
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    return urlQuery?.filter === 'unread';
+  });
+
+  useEffect(() => {
+    const onTab = (e: Event) => {
+      const detail = (e as CustomEvent<ViewTabTarget>).detail;
+      if (!detail || detail.view !== 'notifications') return;
+      if (
+        detail.tab === 'inbox' ||
+        detail.tab === 'all' ||
+        detail.tab === 'failed' ||
+        detail.tab === 'whatsapp' ||
+        detail.tab === 'rules'
+      ) {
+        setTab(detail.tab);
+      }
+      if (detail.filter === 'unread') {
+        setUnreadOnly(true);
+      }
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+  }, []);
 
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [total, setTotal] = useState(0);

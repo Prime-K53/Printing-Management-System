@@ -162,6 +162,12 @@ export function buildPaperStockFromInventoryItem(
   const pUnit = (item.purchaseUnit || 'Ream').trim();
   const pUnitLower = pUnit.toLowerCase();
   const factor = item.conversionFactor && item.conversionFactor > 0 ? item.conversionFactor : null;
+  const resolvedPurchaseUnitCost =
+    item.purchaseUnitCost != null && item.purchaseUnitCost > 0
+      ? item.purchaseUnitCost
+      : item.usageUnitCost != null && item.usageUnitCost > 0 && factor
+      ? item.usageUnitCost * factor
+      : item.cost;
   return {
     itemId: item.id,
     sku: item.sku,
@@ -173,7 +179,7 @@ export function buildPaperStockFromInventoryItem(
     conversionFactor: factor,
     sheetsPerReam: pUnitLower === 'ream' || pUnitLower === 'reams' ? factor : null,
     sheetsPerPack: pUnitLower === 'pack' || pUnitLower === 'packs' ? factor : null,
-    purchaseUnitCost: item.cost,
+    purchaseUnitCost: resolvedPurchaseUnitCost,
     onHandPurchaseUnits: item.onHand,
     ...overrides,
   };
@@ -184,15 +190,21 @@ export function buildTonerSpecFromInventoryItem(
   channel: TonerChannel = 'K',
   overrides?: Partial<TonerChannelSpec>
 ): TonerChannelSpec {
+  const factor = item.conversionFactor && item.conversionFactor > 0 ? item.conversionFactor : null;
+  const resolvedCartridgeCost =
+    item.purchaseUnitCost != null && item.purchaseUnitCost > 0
+      ? item.purchaseUnitCost
+      : item.usageUnitCost != null && item.usageUnitCost > 0 && factor
+      ? item.usageUnitCost * factor
+      : item.cost;
   return {
     itemId: item.id,
     sku: item.sku,
     name: item.name,
     channel,
     isActive: true,
-    cartridgeCost: item.cost,
-    ratedYieldImpressions:
-      item.conversionFactor && item.conversionFactor > 0 ? item.conversionFactor : null,
+    cartridgeCost: resolvedCartridgeCost,
+    ratedYieldImpressions: factor,
     ...overrides,
   };
 }

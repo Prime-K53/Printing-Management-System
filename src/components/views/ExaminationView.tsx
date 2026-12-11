@@ -129,13 +129,16 @@ export const ExaminationView: React.FC = () => {
     rawMaterials[0]?.id ||
     '';
   const defaultTonerId =
-    rawMaterials.find(r => (r.usageUnit || '').toLowerCase().includes('impression'))?.id ||
-    rawMaterials[1]?.id ||
-    rawMaterials[0]?.id ||
+    rawMaterials.find(
+      r => r.id !== defaultPaperId && (r.usageUnit || '').toLowerCase().includes('impression')
+    )?.id ||
+    rawMaterials.find(r => r.id !== defaultPaperId)?.id ||
     '';
 
+  // Server createExamBatch requires printingItemId (when provided) to reference
+  // an active `printing_service` item; `printed_product` items are rejected with 400.
   const printServiceItems = useMemo(
-    () => inventoryItems.filter(i => i.type === 'printing_service' || i.type === 'printed_product'),
+    () => inventoryItems.filter(i => i.type === 'printing_service'),
     [inventoryItems]
   );
 
@@ -209,11 +212,32 @@ export const ExaminationView: React.FC = () => {
   const [assessmentName, setAssessmentName] = useState('Term 2 End-of-Term Examinations');
   const [paperSize, setPaperSize] = useState<ExamPaper['paperSize']>('A4');
   const [printSide, setPrintSide] = useState<ExamPaper['printSide']>('Duplex');
-  const [printingItemId, setPrintingItemId] = useState(printServiceItems[0]?.id || 'item-srv-3');
+  const [printingItemId, setPrintingItemId] = useState(printServiceItems[0]?.id || '');
   const [rawPaperItemId, setRawPaperItemId] = useState(defaultPaperId);
   const [rawTonerItemId, setRawTonerItemId] = useState(defaultTonerId);
   const [productionDate, setProductionDate] = useState(new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState('');
+  const [batchSubmitError, setBatchSubmitError] = useState<string | null>(null);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (printServiceItems.length === 0) {
+      if (printingItemId) setPrintingItemId('');
+      return;
+    }
+    if (!printServiceItems.some(i => i.id === printingItemId)) {
+      setPrintingItemId(printServiceItems[0].id);
+    }
+  }, [printServiceItems, printingItemId]);
+
+  useEffect(() => {
+    if ((!rawPaperItemId || !rawMaterials.some(r => r.id === rawPaperItemId)) && defaultPaperId) {
+      setRawPaperItemId(defaultPaperId);
+    }
+    if ((!rawTonerItemId || !rawMaterials.some(r => r.id === rawTonerItemId)) && defaultTonerId) {
+      setRawTonerItemId(defaultTonerId);
+    }
+  }, [rawMaterials, defaultPaperId, defaultTonerId, rawPaperItemId, rawTonerItemId]);
   const [batchRows, setBatchRows] = useState<DraftBatchRow[]>([
     {
       className: 'Form 1',
@@ -624,17 +648,30 @@ export const ExaminationView: React.FC = () => {
 
   const handleSubmitExamBatch = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBatchSubmitError(null);
     const validRows = batchRows.filter(r => r.className.trim());
     if (!schoolCustomerId || validRows.length === 0) return;
 
     if (duplicateClassNames.size > 0) {
-      triggerShortcutNotice(
-        'Each class row must have a unique class name inside the same examination batch.',
-        'error'
-      );
+      const msg = 'Each class row must have a unique class name inside the same examination batch.';
+      setBatchSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
+      return;
+    }
+    if (!rawPaperItemId || !rawTonerItemId) {
+      const msg = 'Select both raw paper and raw toner inventory items before queuing.';
+      setBatchSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
+      return;
+    }
+    if (rawPaperItemId === rawTonerItemId) {
+      const msg = 'Raw paper and raw toner must reference different inventory items.';
+      setBatchSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
       return;
     }
 
+    setBatchSubmitting(true);
     try {
       const created = await addExamPapersBatch(
         validRows.map(row => {
@@ -657,7 +694,7 @@ export const ExaminationView: React.FC = () => {
             paperSize,
             printSide,
             bindingType: row.bindingType,
-            printingItemId,
+            printingItemId: printingItemId || undefined,
             rawPaperItemId: rawPaperItemId || undefined,
             rawTonerItemId: rawTonerItemId || undefined,
             ratePerPage: 0,
@@ -702,10 +739,11 @@ export const ExaminationView: React.FC = () => {
       });
       setIsAddModalOpen(false);
     } catch (err: any) {
-      triggerShortcutNotice(
-        err?.message || 'The server rejected the examination batch. Nothing was created.',
-        'error'
-      );
+      const msg = err?.message || 'The server rejected the examination batch. Nothing was created.';
+      setBatchSubmitError(msg);
+      triggerShortcutNotice(msg, 'error');
+    } finally {
+      setBatchSubmitting(false);
     }
   };
 
@@ -1301,6 +1339,7 @@ export const ExaminationView: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setBatchSubmitError(null);
                 setBatchSubmissionId(`exam-sub-${Date.now()}-${Math.random().toString(36).slice(2)}`);
                 setIsAddModalOpen(true);
               }}
@@ -1319,96 +1358,123 @@ export const ExaminationView: React.FC = () => {
         <MetricTile label="Real Profit" value={formatCurrency(totalExamProfit.profit, currency)} hint={`${totalExamProfit.revSum > 0 ? ((totalExamProfit.profit / totalExamProfit.revSum) * 100).toFixed(1) : '0.0'}% gross margin`} icon={<TrendingUp className="h-4 w-4" />} tone="emerald" compact />
       </div>
 
-      <div className="surface p-3 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <label className="block">
-            <span className="text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Batch workflow</span>
-            <select
-              value={selectedBatchId ?? ''}
-              onChange={e => setSelectedBatchId(e.target.value ? Number(e.target.value) : null)}
-              className="mt-1 app-input h-9 text-sm min-w-[240px]"
-              aria-label="Select examination batch"
-            >
-              <option value="">Select examination batch…</option>
-              {examBatches.map(b => (
-                <option key={b.backendId} value={b.backendId}>{b.className} · {b.assessmentName}</option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            onClick={() => { if (resolvedGroup) setWorkflowGroupId(resolvedGroup.examBatchGroupId); }}
-            disabled={!resolvedGroup}
-            title={
-              groupError
-                ? groupError
-                : groupStatus === 'empty'
-                ? selectedBatchId == null ? 'Select an examination batch first.' : 'The selected examination batch has not been prepared into a production group.'
-                : undefined
-            }
-            className="btn btn-secondary btn-sm disabled:opacity-50"
-          >
-            <Printer className="h-3.5 w-3.5" /> Generate Production &amp; Invoice
-          </button>
-        </div>
-        <div className="text-caption text-slate-500 dark:text-slate-400">
-          {groupError ? <span className="text-rose-600 dark:text-rose-400">{groupError}</span>
-            : groupStatus === 'empty' && selectedBatchId != null ? 'Selected batch is not prepared into a production group yet.'
-            : null}
-        </div>
-      </div>
-
-        {hasMultipleSchoolsSelected && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>Multiple schools selected. Consolidated invoicing works for one school at a time.</span>
-            </div>
-            <button type="button" onClick={() => setSelectedPaperIds([])} className="text-xs font-semibold underline underline-offset-2">Clear selection</button>
+      {hasMultipleSchoolsSelected && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Multiple schools selected. Consolidated invoicing works for one school at a time.</span>
           </div>
-        )}
+          <button type="button" onClick={() => setSelectedPaperIds([])} className="text-xs font-semibold underline underline-offset-2">Clear selection</button>
+        </div>
+      )}
 
-        <section className="surface p-4">
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                  <input type="text" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Search school, class, subject, job..." className="app-input h-9 pl-8 text-sm sm:w-[280px]" />
-                </div>
-                <select value={selectedSchoolFilter} onChange={e => setSelectedSchoolFilter(e.target.value)} className="app-input h-9 w-auto text-sm">
-                  <option value="all">All schools ({customers.length})</option>
-                  {customers.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
-                </select>
-                {selectedSchoolFilter !== 'all' && (
-                  <button type="button" onClick={() => handleSelectReadyForSchool(selectedSchoolFilter)} className="btn btn-secondary btn-sm">Select ready papers</button>
-                )}
-              </div>
-              <div className="text-2xs text-slate-500 dark:text-slate-400">{filteredPapers.length} paper{filteredPapers.length === 1 ? '' : 's'} · {classSummaries.length} class group{classSummaries.length === 1 ? '' : 's'}</div>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {statusTabs.map(tab => (
-                <button type="button" key={tab.id} onClick={() => setStatusFilter(tab.id)} className={`rounded-md px-2.5 py-1 text-2xs font-medium transition ${statusFilter === tab.id ? 'bg-slate-900 text-white dark:bg-brand-500 dark:text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.05] dark:text-slate-300'}`}>
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-          <section className="surface overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] px-4 py-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Examination Batches</h2>
-                <p className="text-2xs text-slate-500 dark:text-slate-400">
-                  Each row is a school examination batch. Select a school batch to view its classes and subject page counts.
-                </p>
-              </div>
+      <section className="surface overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3.5 dark:border-white/[0.08] lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Examination Batches</h2>
               <span className="text-2xs font-medium text-slate-500 dark:text-slate-400">
                 {schoolBatchSummaries.length} batch{schoolBatchSummaries.length === 1 ? '' : 'es'} · {classSummaries.length} class{classSummaries.length === 1 ? '' : 'es'}
               </span>
             </div>
-            <div className="overflow-x-auto">
+            <p className="mt-0.5 text-2xs text-slate-500 dark:text-slate-400">
+              Each row is a school examination batch. Select a school batch to view its classes and subject page counts.
+            </p>
+          </div>
+
+          <div className="flex flex-col items-stretch gap-1.5 sm:items-end">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Batch workflow</span>
+              <select
+                value={selectedBatchId ?? ''}
+                onChange={e => setSelectedBatchId(e.target.value ? Number(e.target.value) : null)}
+                className="app-input h-8 !w-auto min-w-[230px] max-w-[320px] text-xs"
+                aria-label="Select examination batch"
+              >
+                <option value="">Select examination batch…</option>
+                {examBatches.map(b => (
+                  <option key={b.backendId} value={b.backendId}>{b.className} · {b.assessmentName}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => { if (resolvedGroup) setWorkflowGroupId(resolvedGroup.examBatchGroupId); }}
+                disabled={!resolvedGroup}
+                title={
+                  groupError
+                    ? groupError
+                    : groupStatus === 'empty'
+                    ? selectedBatchId == null ? 'Select an examination batch first.' : 'The selected examination batch has not been prepared into a production group.'
+                    : undefined
+                }
+                className="btn btn-secondary btn-sm disabled:opacity-50"
+              >
+                <Printer className="h-3.5 w-3.5" /> Generate Production &amp; Invoice
+              </button>
+            </div>
+            {(groupError || (groupStatus === 'empty' && selectedBatchId != null)) && (
+              <div className="text-2xs text-slate-500 dark:text-slate-400">
+                {groupError ? (
+                  <span className="text-rose-600 dark:text-rose-400">{groupError}</span>
+                ) : (
+                  'Selected batch is not prepared into a production group yet.'
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-2.5 border-b border-slate-200 bg-slate-50/60 px-4 py-2.5 dark:border-white/[0.08] dark:bg-white/[0.02]">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Search school, class, subject, job..."
+                  className="app-input h-8 pl-8 text-xs sm:w-[270px]"
+                />
+              </div>
+              <select
+                value={selectedSchoolFilter}
+                onChange={e => setSelectedSchoolFilter(e.target.value)}
+                className="app-input h-8 !w-auto text-xs"
+              >
+                <option value="all">All schools ({customers.length})</option>
+                {customers.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
+              </select>
+              {selectedSchoolFilter !== 'all' && (
+                <button type="button" onClick={() => handleSelectReadyForSchool(selectedSchoolFilter)} className="btn btn-secondary btn-sm">
+                  Select ready papers
+                </button>
+              )}
+            </div>
+            <div className="text-2xs font-medium text-slate-500 dark:text-slate-400">
+              {filteredPapers.length} paper{filteredPapers.length === 1 ? '' : 's'} · {classSummaries.length} class group{classSummaries.length === 1 ? '' : 's'}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 border-t border-slate-200/70 pt-2 dark:border-white/[0.06]">
+            {statusTabs.map(tab => (
+              <button
+                type="button"
+                key={tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                aria-pressed={statusFilter === tab.id}
+                className={`rounded-md px-2.5 py-1 text-2xs font-medium transition ${
+                  statusFilter === tab.id
+                    ? 'bg-slate-900 text-white shadow-xs dark:bg-brand-500 dark:text-white'
+                    : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
               <table className="min-w-full text-body">
                 <thead className="bg-slate-50 text-2xs uppercase tracking-wider text-slate-500 dark:bg-white/[0.02] dark:text-slate-400">
                   <tr>
@@ -1881,6 +1947,12 @@ export const ExaminationView: React.FC = () => {
         />
         <form id="exam-batch-form" onSubmit={handleSubmitExamBatch} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            {batchSubmitError && (
+              <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{batchSubmitError}</span>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_272px]">
               {/* Left column: setup, stock & class/subject paper rows */}
               <div className="space-y-4">
@@ -1897,7 +1969,7 @@ export const ExaminationView: React.FC = () => {
                   </div>
                   <div>
                     <label htmlFor="exam-prod-date" className="app-label">Production date *</label>
-                    <input id="exam-prod-date" type="date" value={productionDate} onChange={e => setProductionDate(e.target.value)} className="app-input-mono" required />
+                    <input id="exam-prod-date" type="date" value={productionDate} onChange={e => setProductionDate(e.target.value)} className="app-input app-input-mono" required />
                   </div>
                 </div>
 
@@ -1952,6 +2024,7 @@ export const ExaminationView: React.FC = () => {
                   <div>
                     <label htmlFor="exam-service-item" className="app-label">Billing service item</label>
                     <select id="exam-service-item" value={printingItemId} onChange={e => setPrintingItemId(e.target.value)} className="app-input">
+                      <option value="">-- Optional --</option>
                       {printServiceItems.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                     </select>
                   </div>
@@ -1987,17 +2060,17 @@ export const ExaminationView: React.FC = () => {
                   </div>
                   <div className="surface overflow-hidden">
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[700px] border-collapse text-left">
+                      <table className="w-full min-w-[740px] table-fixed border-collapse text-left">
                         <thead>
                           <tr className="border-b border-slate-200 bg-slate-50 text-2xs font-semibold uppercase tracking-wider text-slate-500 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-400">
-                            <th className="px-3 py-2.5 w-[20%]">Class</th>
-                            <th className="px-2 py-2.5 text-right w-[12%]">Learners</th>
-                            <th className="px-2 py-2.5 text-right w-[14%]">Rate / Lrnr ({currencySymbol})</th>
-                            <th className="px-2 py-2.5 text-right w-[14%]">Sheets / Lrnr</th>
-                            <th className="px-2 py-2.5 text-right w-[15%]">Printed Pgs / Lrnr</th>
+                            <th className="px-3 py-2.5 w-[26%]">Class</th>
+                            <th className="px-2 py-2.5 text-right w-[10%]">Learners</th>
+                            <th className="px-2 py-2.5 text-right w-[13%]">Rate / Lrnr ({currencySymbol})</th>
+                            <th className="px-2 py-2.5 text-right w-[12%]">Sheets / Lrnr</th>
+                            <th className="px-2 py-2.5 text-right w-[13%]">Printed Pgs / Lrnr</th>
                             <th className="px-2 py-2.5 text-right w-[11%]" title="Auto-calculated Cost Per Sheet (Total material cost ÷ Total sheets)">CPS</th>
                             <th className="px-2 py-2.5 text-right w-[11%]">Cost</th>
-                            <th className="w-[3%] pr-2" />
+                            <th className="w-[4%] pr-2" />
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
@@ -2019,7 +2092,7 @@ export const ExaminationView: React.FC = () => {
                                     onChange={e => handleUpdateBatchRow(idx, 'className', e.target.value)}
                                     placeholder="e.g. Form 3"
                                     aria-label={`Class row ${idx + 1}`}
-                                    className={`app-input !px-2 !py-1.5 text-xs ${isDuplicate ? '!border-amber-400' : ''}`}
+                                    className={`app-input min-w-0 !px-2.5 !py-1.5 text-xs ${isDuplicate ? '!border-amber-400' : ''}`}
                                     required
                                   />
                                 </td>
@@ -2031,7 +2104,7 @@ export const ExaminationView: React.FC = () => {
                                     value={row.learnersCount}
                                     onChange={e => handleUpdateBatchRow(idx, 'learnersCount', Math.max(1, parseInt(e.target.value, 10) || 1))}
                                     aria-label={`Number of learners row ${idx + 1}`}
-                                    className="app-input-mono !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
                                     required
                                   />
                                 </td>
@@ -2043,7 +2116,7 @@ export const ExaminationView: React.FC = () => {
                                     value={row.pricePerLearner}
                                     onChange={e => handleUpdateBatchRow(idx, 'pricePerLearner', Math.max(0, parseFloat(e.target.value) || 0))}
                                     aria-label={`Rate per learner row ${idx + 1}`}
-                                    className="app-input-mono !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
                                     required
                                   />
                                 </td>
@@ -2055,7 +2128,7 @@ export const ExaminationView: React.FC = () => {
                                     value={row.sheetsPerLearner}
                                     onChange={e => handleUpdateBatchRow(idx, 'sheetsPerLearner', Math.max(1, parseInt(e.target.value, 10) || 1))}
                                     aria-label={`Sheets per learner row ${idx + 1}`}
-                                    className="app-input-mono !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
                                     required
                                   />
                                 </td>
@@ -2067,7 +2140,7 @@ export const ExaminationView: React.FC = () => {
                                     value={row.printedPagesPerLearner}
                                     onChange={e => handleUpdateBatchRow(idx, 'printedPagesPerLearner', Math.max(1, parseInt(e.target.value, 10) || 1))}
                                     aria-label={`Printed pages per learner row ${idx + 1}`}
-                                    className="app-input-mono !px-2 !py-1.5 text-right text-xs tabular-nums"
+                                    className="app-input app-input-mono min-w-0 !px-2 !py-1.5 text-right text-xs tabular-nums"
                                     required
                                   />
                                 </td>
@@ -2213,10 +2286,12 @@ export const ExaminationView: React.FC = () => {
               <button
                 type="submit"
                 form="exam-batch-form"
-                disabled={duplicateClassNames.size > 0}
+                disabled={duplicateClassNames.size > 0 || batchSubmitting}
                 className="btn modal-btn-primary disabled:opacity-50"
               >
-                Queue {batchRows.length} Class Exam Job{batchRows.length === 1 ? '' : 's'}
+                {batchSubmitting
+                  ? 'Queuing…'
+                  : `Queue ${batchRows.length} Class Exam Job${batchRows.length === 1 ? '' : 's'}`}
               </button>
             </div>
           </footer>
@@ -2431,7 +2506,7 @@ export const ExaminationView: React.FC = () => {
               </label>
               <label className="block">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-200">Reprint copies</span>
-                <input id="reprint-copies" type="number" min="1" value={reprintCopies} onChange={e => setReprintCopies(parseInt(e.target.value) || 0)} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-mono dark:border-white/10 dark:bg-slate-950/40 dark:text-slate-100" />
+                <input id="reprint-copies" type="number" min="1" value={reprintCopies} onChange={e => setReprintCopies(parseInt(e.target.value) || 0)} className="mt-1 block w-40 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-right text-sm font-mono tabular-nums dark:border-white/10 dark:bg-slate-950/40 dark:text-slate-100" />
               </label>
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-white/10">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Original job stays untouched</span>

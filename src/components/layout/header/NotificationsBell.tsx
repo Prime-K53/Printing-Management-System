@@ -208,11 +208,6 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({ open, onOp
                   : error
                     ? '—'
                     : 'All clear'}
-              {canReadNotifications && counts.failed > 0 && (
-                <span className="font-semibold text-rose-600 dark:text-rose-400">
-                  {' '}· {counts.failed} failed
-                </span>
-              )}
             </span>
           </div>
         </div>
@@ -239,11 +234,6 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({ open, onOp
           </div>
         )}
 
-        {canReadNotifications && recent.length > 0 && (
-          <div className="hdr-menu-heading" aria-hidden="true">
-            Notifications
-          </div>
-        )}
         {canReadNotifications &&
           recent.map(item => {
             const Icon = SEVERITY_ICON[item.priority] ?? Info;
@@ -271,11 +261,6 @@ export const NotificationsBell: React.FC<NotificationsBellProps> = ({ open, onOp
             );
           })}
 
-        {alerts && alertList.length > 0 && (
-          <div className="hdr-menu-heading" aria-hidden="true">
-            Operational alerts
-          </div>
-        )}
         {alerts &&
           alertList.slice(0, 5).map(alert => {
             const SeverityIcon = SEVERITY_ICON[alert.severity] ?? Info;

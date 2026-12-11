@@ -15,6 +15,30 @@ export const OPEN_CONTRACT_EVENT = 'pms:open-contract';
 export const OPEN_INVENTORY_EVENT = 'pms:open-inventory';
 export const OPEN_EXAM_EVENT = 'pms:open-exam';
 export const OPEN_JOURNAL_EVENT = 'pms:open-journal';
+export const OPEN_VIEW_TAB_EVENT = 'pms:open-view-tab';
+
+export interface ViewTabTarget {
+  view: string;
+  tab?: string;
+  filter?: string;
+}
+
+let pendingViewTabTarget: ViewTabTarget | null = null;
+
+export function openViewTabTarget(target: ViewTabTarget): void {
+  if (!target.view || (!target.tab && !target.filter)) return;
+  pendingViewTabTarget = target;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(OPEN_VIEW_TAB_EVENT, { detail: target }));
+  }
+}
+
+export function consumePendingViewTabTarget(view: string): ViewTabTarget | null {
+  if (!pendingViewTabTarget || pendingViewTabTarget.view !== view) return null;
+  const next = pendingViewTabTarget;
+  pendingViewTabTarget = null;
+  return next;
+}
 
 export type RecordNavigationMode = 'highlight' | 'workspace';
 
@@ -298,12 +322,12 @@ export function navigateByRecordReference(params: {
   }
   if (type === 'payment' || type === 'receipt' || type === 'customer_payment') {
     openInvoiceRecord({ paymentId: id, paymentNumber: num || undefined, tab: 'payments', mode: 'highlight' });
-    params.setCurrentView('invoices');
+    params.setCurrentView('payments');
     return;
   }
   if (type === 'credit memo' || type === 'credit_memo' || type === 'credit note') {
     openInvoiceRecord({ creditMemoId: id, creditNumber: num || undefined, tab: 'creditMemos', mode: 'highlight' });
-    params.setCurrentView('invoices');
+    params.setCurrentView('credit-memos');
     return;
   }
   if (type === 'bill') {
@@ -392,10 +416,10 @@ export function navigateByRecordReference(params: {
     params.setCurrentView('finance-controls');
   } else if (/^(RCP|PMT)/.test(upper)) {
     openInvoiceRecord({ paymentId: id, paymentNumber: num, tab: 'payments', mode: 'highlight' });
-    params.setCurrentView('invoices');
+    params.setCurrentView('payments');
   } else if (/^CM/.test(upper)) {
     openInvoiceRecord({ creditMemoId: id, creditNumber: num, tab: 'creditMemos', mode: 'highlight' });
-    params.setCurrentView('invoices');
+    params.setCurrentView('credit-memos');
   } else if (/^BILL/.test(upper)) {
     openBillRecord({ billId: id, billNumber: num, tab: 'bills' });
     params.setCurrentView('bills');

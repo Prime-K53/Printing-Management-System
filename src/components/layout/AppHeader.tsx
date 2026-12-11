@@ -6,7 +6,6 @@ import type { HeaderActionId } from '../../config/navigation';
 import { useCompanyIdentity } from '../../hooks/useCompanyIdentity';
 import { useResponsiveHeader } from '../../hooks/useResponsiveHeader';
 import { CompanyContext } from './header/CompanyContext';
-import { FinancialYearSwitcher } from './header/FinancialYearSwitcher';
 import { GlobalSearch } from './header/GlobalSearch';
 import { NotificationsBell } from './header/NotificationsBell';
 import { PrimaryNavigation } from './header/PrimaryNavigation';
@@ -238,39 +237,22 @@ export const AppHeader: React.FC = () => {
           <button
             type="button"
             className="hdr-brand"
-            onClick={() => setCurrentView('dashboard')}
+            onClick={() => setCurrentView('workflow')}
             title="Printing Management System Home"
             aria-label="Printing Management System home"
           >
             <span className="hdr-brand-mark" aria-hidden="true">
-              {companyIdentity.company?.logoBase64 ? (
-                <img src={companyIdentity.company.logoBase64} alt="" />
-              ) : (
-                (companyIdentity.company?.name || activeCompany?.name || 'PM')
-                  .split(/\s+/)
-                  .map(w => w[0])
-                  .join('')
-                  .slice(0, 2)
-                  .toUpperCase()
-              )}
+              {(companyIdentity.company?.name || activeCompany?.name || 'PM')
+                .split(/\s+/)
+                .map(w => w[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase()}
             </span>
-            <CompanyContext
-              company={companyIdentity.company}
-              loading={companyIdentity.loading}
-              error={companyIdentity.error}
-              fallbackName={activeCompany?.name}
-              hideIcon
-            />
+            <span className="hdr-brand-text">
+              {companyIdentity.company?.name || activeCompany?.name || 'Printing Management System'}
+            </span>
           </button>
-
-          {(tier === 'wide' || tier === 'medium') && (
-            <FinancialYearSwitcher
-              open={openMenuId === 'fy'}
-              onOpenChange={open => setOpenMenuId(open ? 'fy' : null)}
-              variant="header"
-              placement="bottom"
-            />
-          )}
 
           <PrimaryNavigation
             tier={tier}
@@ -278,18 +260,10 @@ export const AppHeader: React.FC = () => {
             openMenuId={openMenuId}
             onOpenChange={setOpenMenuId}
             onAction={runAction}
-            onNavigate={view => setCurrentView(view)}
           />
         </div>
 
         <div className="app-topbar-right">
-          <QuickActionsBar
-            tier={tier}
-            openMenuId={openMenuId}
-            onOpenChange={setOpenMenuId}
-            onAction={runAction}
-            onNavigate={view => setCurrentView(view)}
-          />
           <GlobalSearch
             tier={tier}
             onOpen={() => {

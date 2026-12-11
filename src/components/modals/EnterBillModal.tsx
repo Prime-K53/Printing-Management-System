@@ -268,7 +268,7 @@ export const EnterBillModal: React.FC = () => {
                     value={billNumber}
                     onChange={e => setBillNumber(e.target.value)}
                     placeholder="Supplier's invoice #"
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                   />
                 </div>
                 <div className="sm:col-span-4">
@@ -278,7 +278,7 @@ export const EnterBillModal: React.FC = () => {
                     type="date"
                     value={date}
                     onChange={e => setDate(e.target.value)}
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                     required
                   />
                 </div>
@@ -307,7 +307,7 @@ export const EnterBillModal: React.FC = () => {
                     type="date"
                     value={dueDate}
                     onChange={e => setDueDate(e.target.value)}
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                   />
                 </div>
                 <div>
@@ -320,7 +320,7 @@ export const EnterBillModal: React.FC = () => {
                     value={useTaxPercent}
                     onChange={e => setUseTaxPercent(e.target.value)}
                     placeholder="e.g. 7.5"
-                    className="app-input-mono tabular-nums"
+                    className="app-input app-input-mono text-right tabular-nums"
                   />
                 </div>
               </div>
@@ -382,7 +382,7 @@ export const EnterBillModal: React.FC = () => {
                                   aria-label={`Quantity, line ${idx + 1}`}
                                   value={line.quantity}
                                   onChange={e => handleQuantityChange(line.id, parseFloat(e.target.value) || 1)}
-                                  className="app-input-mono !w-16 !px-1.5 !py-1.5 text-center !text-body"
+                                  className="app-input app-input-mono min-w-0 !w-16 !px-1.5 !py-1.5 text-center !text-body"
                                 />
                               </td>
                               <td className="px-2 py-2">
@@ -393,7 +393,7 @@ export const EnterBillModal: React.FC = () => {
                                   aria-label={`Unit cost, line ${idx + 1}`}
                                   value={line.unitCost}
                                   onChange={e => handleUnitCostChange(line.id, parseFloat(e.target.value) || 0)}
-                                  className="app-input-mono !w-24 !px-1.5 !py-1.5 text-right !text-body"
+                                  className="app-input app-input-mono min-w-0 !w-24 !px-1.5 !py-1.5 text-right !text-body"
                                 />
                               </td>
                               <td className="px-2 py-2 text-center">

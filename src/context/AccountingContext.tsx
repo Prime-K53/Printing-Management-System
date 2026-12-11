@@ -33,6 +33,7 @@ import {
   buildWorkspaceHash,
   parseWorkspaceLocation,
 } from '../routing/workspaceRoutes';
+import { openViewTabTarget } from '../services/recordNavigation';
 import { generateTamperEvidentHash } from '../services/taxCalculation';
 import {
   accountingApi,
@@ -731,7 +732,7 @@ interface AccountingContextType {
 
   // Navigation
   currentView: string;
-  setCurrentView: (view: string) => void;
+  setCurrentView: (view: string, options?: { tab?: string; filter?: string }) => void;
   requestedSettingsDestination: SettingsDestinationId | null;
   openSettingsDestination: (dest: SettingsDestinationId) => void;
   clearRequestedSettingsDestination: () => void;
@@ -1719,16 +1720,25 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
   const [currentView, setCurrentViewState] = useState<string>(readViewFromHash);
   const [requestedSettingsDestination, setRequestedSettingsDestination] =
     useState<SettingsDestinationId | null>(null);
-  const setCurrentView = React.useCallback((view: string) => {
-    setCurrentViewState(view);
-    if (typeof window === 'undefined') return;
-    const parsed = parseWorkspaceLocation(window.location);
-    const keepRecord = parsed && parsed.view === view ? parsed.recordRef : null;
-    const target = buildWorkspaceHash(view, keepRecord);
-    if (window.location.hash !== target) {
-      window.location.hash = target;
-    }
-  }, []);
+  const setCurrentView = React.useCallback(
+    (view: string, options?: { tab?: string; filter?: string }) => {
+      if (options && (options.tab || options.filter)) {
+        openViewTabTarget({ view, tab: options.tab, filter: options.filter });
+      }
+      setCurrentViewState(view);
+      if (typeof window === 'undefined') return;
+      const parsed = parseWorkspaceLocation(window.location);
+      const keepRecord =
+        !options && parsed && parsed.view === view ? parsed.recordRef : null;
+      const nextQuery =
+        options && (options.tab || options.filter) ? options : undefined;
+      const target = buildWorkspaceHash(view, keepRecord, nextQuery);
+      if (window.location.hash !== target) {
+        window.location.hash = target;
+      }
+    },
+    []
+  );
   const openSettingsDestination = React.useCallback(
     (dest: SettingsDestinationId) => {
       setRequestedSettingsDestination(dest);
@@ -3231,12 +3241,25 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           estimatedImpressions: a.estimatedImpressions || 0,
           agreedAmount: a.agreedAmount,
         });
+        const resolvedPaperCost =
+          pItem && est.paperCost > 0
+            ? est.paperCost
+            : pItem
+            ? round2((a.estimatedSheets || 0) * calcRawUsageUnitCost(pItem.id, inventoryItems))
+            : a.paperCost;
+        const resolvedTonerCost =
+          tItem && est.tonerCost > 0
+            ? est.tonerCost
+            : tItem
+            ? round2((a.estimatedImpressions || 0) * calcRawUsageUnitCost(tItem.id, inventoryItems))
+            : a.tonerCost;
+        const totalCost = round2(resolvedPaperCost + resolvedTonerCost);
         return {
           ...a,
-          paperCost: pItem ? est.paperCost : a.paperCost,
-          tonerCost: tItem ? est.tonerCost : a.tonerCost,
-          totalCost: round2((pItem ? est.paperCost : a.paperCost) + (tItem ? est.tonerCost : a.tonerCost)),
-          profit: round2(a.agreedAmount - ((pItem ? est.paperCost : a.paperCost) + (tItem ? est.tonerCost : a.tonerCost))),
+          paperCost: resolvedPaperCost,
+          tonerCost: resolvedTonerCost,
+          totalCost,
+          profit: round2(a.agreedAmount - totalCost),
         };
       }
       const totalCost = round2((a.paperCost || 0) + (a.tonerCost || 0));

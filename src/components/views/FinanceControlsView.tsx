@@ -32,6 +32,12 @@ import {
 } from '../../services/financeControlsApi';
 import { commercialApi } from '../../services/commercialApi';
 import { ExpenseDetailsWorkspace } from '../documents/ExpenseDetailsWorkspace';
+import {
+  OPEN_VIEW_TAB_EVENT,
+  consumePendingViewTabTarget,
+  type ViewTabTarget,
+} from '../../services/recordNavigation';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
 
 type TabKey = 'approvals' | 'periods' | 'reports' | 'schedules' | 'alerts' | 'expenses' | 'accountingControls';
 
@@ -86,7 +92,43 @@ export const FinanceControlsView: React.FC = () => {
   const canClosePeriods = hasPermission('periods:close');
   const canScheduleReports = hasPermission('reports:schedule');
   const canReadReports = hasPermission('reports:read');
-  const [activeTab, setActiveTab] = useState<TabKey>('approvals');
+  const [activeTab, setActiveTab] = useState<TabKey>(() => {
+    const pending = consumePendingViewTabTarget('finance-controls');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqTab = pending?.tab ?? urlQuery?.tab;
+    if (
+      reqTab === 'approvals' ||
+      reqTab === 'periods' ||
+      reqTab === 'reports' ||
+      reqTab === 'schedules' ||
+      reqTab === 'alerts' ||
+      reqTab === 'expenses' ||
+      reqTab === 'accountingControls'
+    ) {
+      return reqTab;
+    }
+    return 'approvals';
+  });
+
+  useEffect(() => {
+    const onTab = (e: Event) => {
+      const detail = (e as CustomEvent<ViewTabTarget>).detail;
+      if (!detail || detail.view !== 'finance-controls') return;
+      if (
+        detail.tab === 'approvals' ||
+        detail.tab === 'periods' ||
+        detail.tab === 'reports' ||
+        detail.tab === 'schedules' ||
+        detail.tab === 'alerts' ||
+        detail.tab === 'expenses' ||
+        detail.tab === 'accountingControls'
+      ) {
+        setActiveTab(detail.tab);
+      }
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 

@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { useAuth } from '../../context/AuthContext';
+import { searchNavigation } from '../../config/navigationConfig';
 import { formatCurrency } from '../../utils/currency';
 import {
   Search,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 
 export const CommandPalette: React.FC = () => {
+  const { permissions = [] } = useAuth();
   const {
     isCommandPaletteOpen,
     setIsCommandPaletteOpen,
@@ -238,6 +241,8 @@ export const CommandPalette: React.FC = () => {
       a.code.includes(lower)
   ).slice(0, 4);
 
+  const matchingNavItems = lower ? searchNavigation(lower, permissions).slice(0, 8) : [];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-16 backdrop-blur-md sm:pt-24"
@@ -287,6 +292,7 @@ export const CommandPalette: React.FC = () => {
         {/* Results List */}
         <div className="overflow-y-auto p-2 space-y-4 text-body">
           {actions.length === 0 &&
+            matchingNavItems.length === 0 &&
             matchingInvoices.length === 0 &&
             matchingCustomers.length === 0 &&
             matchingVendors.length === 0 &&
@@ -297,10 +303,55 @@ export const CommandPalette: React.FC = () => {
                   No matches for “{query}”
                 </div>
                 <p className="mt-1 text-caption text-slate-500 dark:text-slate-400">
-                  Try an invoice number, customer, vendor, account code or action name.
+                  Try a hub, module, invoice number, customer, vendor, account code or action name.
                 </p>
               </div>
             )}
+
+          {/* Hubs & Modules */}
+          {matchingNavItems.length > 0 && (
+            <div>
+              <div className="section-eyebrow px-3 py-1">
+                Hubs &amp; Modules
+              </div>
+              <div className="space-y-1">
+                {matchingNavItems.map(item => {
+                  const NavIcon = item.icon;
+                  return (
+                    <button
+                      key={`${item.kind}-${item.id}`}
+                      type="button"
+                      onClick={() => {
+                        setCurrentView(item.routeViewId, item.queryParams);
+                        setIsCommandPaletteOpen(false);
+                      }}
+                      className="group flex w-full items-center justify-between rounded-lg px-3 py-2 text-left transition-colors hover:bg-brand-50/70 dark:hover:bg-white/[0.06]"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500 transition-colors group-hover:bg-brand-600 group-hover:text-white dark:bg-white/[0.06] dark:text-slate-300">
+                          <NavIcon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                            {item.label}
+                          </div>
+                          <div className="truncate text-2xs text-slate-500">
+                            {item.kind === 'module'
+                              ? `${item.parentHubTitle} · ${item.description}`
+                              : item.kind === 'hub'
+                                ? `Business Hub · ${item.description}`
+                                : `Global Workspace · ${item.description}`}
+                          </div>
+                        </div>
+                      </div>
+                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-brand-600 dark:text-slate-600 dark:group-hover:text-brand-400" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Quick Actions */}
           {actions.length > 0 && (
             <div>

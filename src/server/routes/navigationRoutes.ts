@@ -43,42 +43,78 @@ export function createNavigationRoutes(db: ServerDatabase): Router {
         const companyId = req.auth!.companyId;
         const userId = req.auth!.userId;
         const badges = await db.withCompanyDb(companyId, async tx => {
-          const [openInvoices, openBills, lowStock, readyExams, activeContracts, activeQuickJobs] =
-            await Promise.all([
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM invoices
-                  WHERE company_id = $1 AND status NOT IN ('paid', 'voided', 'cancelled', 'written_off')`,
-                [companyId]
-              ),
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM bills WHERE company_id = $1 AND status = 'open'`,
-                [companyId]
-              ),
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM inventory_items
-                  WHERE company_id = $1 AND item_type = ANY($2::VARCHAR[]) AND on_hand <= reorder_point`,
-                [companyId, ['raw_material', 'stationery']]
-              ),
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM exam_papers WHERE company_id = $1 AND status = 'completed'`,
-                [companyId]
-              ),
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM printing_contracts WHERE company_id = $1 AND status = 'active'`,
-                [companyId]
-              ),
-              safeCount(
-                tx,
-                `SELECT COUNT(*)::int AS cnt FROM printing_jobs
-                  WHERE company_id = $1 AND status IN ('queued', 'in_production', 'finishing', 'qc_pending')`,
-                [companyId]
-              ),
-            ]);
+          const [
+            openInvoices,
+            overdueInvoices,
+            openBills,
+            lowStock,
+            readyExams,
+            activeContracts,
+            activeQuickJobs,
+            pendingApprovals,
+            pendingDeliveries,
+            pendingCommunications,
+          ] = await Promise.all([
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM invoices
+                WHERE company_id = $1 AND status NOT IN ('paid', 'voided', 'cancelled', 'written_off')`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM invoices
+                WHERE company_id = $1
+                  AND status NOT IN ('paid', 'voided', 'cancelled', 'written_off')
+                  AND (status = 'overdue' OR (due_date < CURRENT_DATE AND balance_due > 0))`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM bills WHERE company_id = $1 AND status = 'open'`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM inventory_items
+                WHERE company_id = $1 AND item_type = ANY($2::VARCHAR[]) AND on_hand <= reorder_point`,
+              [companyId, ['raw_material', 'stationery']]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM exam_papers WHERE company_id = $1 AND status = 'completed'`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM printing_contracts WHERE company_id = $1 AND status = 'active'`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM printing_jobs
+                WHERE company_id = $1 AND status IN ('queued', 'in_production', 'finishing', 'qc_pending')`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM approval_requests
+                WHERE company_id = $1 AND status = 'pending'`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM delivery_notes
+                WHERE company_id = $1 AND status IN ('prepared', 'in_transit', 'partial')`,
+              [companyId]
+            ),
+            safeCount(
+              tx,
+              `SELECT COUNT(*)::int AS cnt FROM communications_messages
+                WHERE company_id = $1 AND status IN ('queued', 'failed', 'undelivered')`,
+              [companyId]
+            ),
+          ]);
 
           let unreadNotifications: number | null = null;
           try {
@@ -90,11 +126,15 @@ export function createNavigationRoutes(db: ServerDatabase): Router {
 
           return {
             openInvoices,
+            overdueInvoices,
             openBills,
             lowStock,
             readyExams,
             activeContracts,
             activeQuickJobs,
+            pendingApprovals,
+            pendingDeliveries,
+            pendingCommunications,
             unreadNotifications,
           };
         });

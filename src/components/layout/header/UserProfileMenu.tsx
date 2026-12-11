@@ -237,7 +237,8 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
             onClick={() => closeAndRun(onPrint)}
           >
             <Printer aria-hidden="true" className="hdr-menu-item-icon" />
-            <span className="hdr-menu-item-label">Print View (Verified QR)</span>
+            <span className="hdr-menu-item-label">Print Current View</span>
+            <kbd className="hdr-menu-shortcut">Ctrl+P</kbd>
           </button>
         </div>
 

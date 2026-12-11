@@ -910,7 +910,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                             ))}
                           </select>
                         </div>
-                        <div className="col-span-3 flex items-center gap-1">
+                        <div className="col-span-3 flex min-w-0 items-center gap-1">
                           <input
                             type="number"
                             step="0.01"
@@ -921,10 +921,10 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                             }
                             placeholder="Qty"
                             aria-label="Quantity per unit"
-                            className="app-input text-right font-mono tabular-nums"
+                            className="app-input min-w-0 flex-1 text-right font-mono tabular-nums"
                             required
                           />
-                          <span className="whitespace-nowrap text-2xs text-slate-600 dark:text-slate-500">
+                          <span className="shrink-0 whitespace-nowrap text-2xs text-slate-600 dark:text-slate-500">
                             {rm?.usageUnit || 'unit'}s
                           </span>
                         </div>
@@ -993,7 +993,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                         className="rounded-lg border border-slate-200 bg-white/80 p-2.5 dark:border-white/10 dark:bg-slate-900/40"
                       >
                         <div className="grid grid-cols-12 gap-2 items-center">
-                          <div className="col-span-3">
+                          <div className="col-span-3 min-w-0">
                             <input
                               type="text"
                               value={v.name}
@@ -1004,7 +1004,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                               required
                             />
                           </div>
-                          <div className="col-span-3">
+                          <div className="col-span-2 min-w-0">
                             <input
                               type="text"
                               value={v.sku}
@@ -1015,7 +1015,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                               required
                             />
                           </div>
-                          <div className="col-span-2">
+                          <div className="col-span-2 min-w-0">
                             <input
                               type="number"
                               step="0.01"
@@ -1032,7 +1032,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                               }`}
                             />
                           </div>
-                          <div className="col-span-2">
+                          <div className="col-span-2 min-w-0">
                             <input
                               type="number"
                               step="0.01"
@@ -1049,7 +1049,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                             />
                           </div>
                           {type === 'stationery' ? (
-                            <div className="col-span-1">
+                            <div className="col-span-2 min-w-0">
                               <input
                                 type="number"
                                 min="0"
@@ -1063,7 +1063,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                               />
                             </div>
                           ) : (
-                            <div className="col-span-1 text-right">
+                            <div className="col-span-2 text-right">
                               <button
                                 type="button"
                                 onClick={() => setExpandedVariantIdx(isBomExpanded ? null : idx)}
@@ -1144,7 +1144,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                                           ))}
                                         </select>
                                       </div>
-                                      <div className="col-span-3 flex items-center gap-1">
+                                      <div className="col-span-3 flex min-w-0 items-center gap-1">
                                         <input
                                           type="number"
                                           step="0.01"
@@ -1158,10 +1158,10 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                                               parseFloat(e.target.value) || 0
                                             )
                                           }
-                                          className="app-input text-right font-mono tabular-nums"
+                                          className="app-input min-w-0 flex-1 text-right font-mono tabular-nums"
                                           aria-label="Variant material quantity per unit"
                                         />
-                                        <span className="whitespace-nowrap text-2xs text-slate-500">
+                                        <span className="shrink-0 whitespace-nowrap text-2xs text-slate-500">
                                           {rm?.usageUnit || 'unit'}s
                                         </span>
                                       </div>

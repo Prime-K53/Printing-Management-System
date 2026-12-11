@@ -266,7 +266,7 @@ export const WriteCheckModal: React.FC = () => {
                     value={checkNumber}
                     onChange={e => setCheckNumber(e.target.value)}
                     placeholder="e.g. CHK-1042"
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                     required
                   />
                 </FormField>
@@ -275,7 +275,7 @@ export const WriteCheckModal: React.FC = () => {
                     type="date"
                     value={date}
                     onChange={e => setDate(e.target.value)}
-                    className="app-input-mono"
+                    className="app-input app-input-mono"
                     required
                   />
                 </FormField>
@@ -330,7 +330,7 @@ export const WriteCheckModal: React.FC = () => {
                           min="0"
                           value={line.amount || ''}
                           onChange={e => updateLine(line.id, { amount: parseFloat(e.target.value) || 0 })}
-                          className="app-input-mono text-right tabular-nums"
+                          className="app-input app-input-mono min-w-0 text-right tabular-nums"
                           placeholder="0.00"
                           aria-label="Line amount"
                         />

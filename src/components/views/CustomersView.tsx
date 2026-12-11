@@ -2172,7 +2172,7 @@ export const CustomersView: React.FC = () => {
                                         tab: 'payments',
                                         mode: 'highlight',
                                       });
-                                      setCurrentView('invoices');
+                                      setCurrentView('payments');
                                     }}
                                   />
                                 </td>

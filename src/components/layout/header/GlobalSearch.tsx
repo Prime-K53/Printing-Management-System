@@ -12,9 +12,7 @@ interface GlobalSearchProps {
  * header breakpoints so the control never competes with navigation for room.
  */
 export const GlobalSearch: React.FC<GlobalSearchProps> = ({ tier, onOpen }) => {
-  // Full-width search only at wide tier; the topbar now also carries the
-  // brand/company lockup, FY switcher and New button.
-  if (tier === 'wide') {
+  if (tier === 'wide' || tier === 'medium') {
     return (
       <button
         type="button"

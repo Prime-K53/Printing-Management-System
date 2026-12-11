@@ -19,6 +19,12 @@ import {
 import { SmartOpsOverview, smartOpsApi } from '../../services/smartOpsApi';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
+import {
+  OPEN_VIEW_TAB_EVENT,
+  consumePendingViewTabTarget,
+  type ViewTabTarget,
+} from '../../services/recordNavigation';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
 import { InlineAlert, PageHeader, PageShell, Panel, Tabs } from '../common/ui';
 import { MarketingMessagesTab } from './smart-ops/MarketingMessagesTab';
 import { PriceCardsTab } from './smart-ops/PriceCardsTab';
@@ -50,7 +56,23 @@ export const SmartOperationsView: React.FC = () => {
   } = useAccounting();
   const currency = companyProfile.currency || 'K';
 
-  const [activeTab, setActiveTab] = useState<SmartOpsTab>('hub');
+  const [activeTab, setActiveTab] = useState<SmartOpsTab>(() => {
+    const pending = consumePendingViewTabTarget('smart-operations');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqTab = pending?.tab ?? urlQuery?.tab;
+    if (
+      reqTab === 'hub' ||
+      reqTab === 'marketing' ||
+      reqTab === 'price-cards' ||
+      reqTab === 'referrals' ||
+      reqTab === 'promotions' ||
+      reqTab === 'shift' ||
+      reqTab === 'transcription'
+    ) {
+      return reqTab;
+    }
+    return 'hub';
+  });
   const [overview, setOverview] = useState<SmartOpsOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [initializing, setInitializing] = useState(false);
@@ -71,6 +93,27 @@ export const SmartOperationsView: React.FC = () => {
 
   useEffect(() => {
     loadOverview();
+  }, []);
+
+  // Operations Hub / sidebar module clicks retarget the tab without remounting.
+  useEffect(() => {
+    const onTab = (e: Event) => {
+      const detail = (e as CustomEvent<ViewTabTarget>).detail;
+      if (!detail || detail.view !== 'smart-operations') return;
+      if (
+        detail.tab === 'hub' ||
+        detail.tab === 'marketing' ||
+        detail.tab === 'price-cards' ||
+        detail.tab === 'referrals' ||
+        detail.tab === 'promotions' ||
+        detail.tab === 'shift' ||
+        detail.tab === 'transcription'
+      ) {
+        setActiveTab(detail.tab);
+      }
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onTab);
   }, []);
 
   const handleInitializeStarter = async () => {
