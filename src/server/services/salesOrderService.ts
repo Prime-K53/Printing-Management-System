@@ -24,6 +24,7 @@ import { getConfiguredDefaultLocation } from './settingsService.ts';
 import { releaseActiveReservationsForLine, reserveStockForSalesOrderLine } from './stockReservationService.ts';
 import { createWorkOrderForSalesOrderLine } from './workOrderService.ts';
 import { allocateFifoForIssue } from './fifoLotService.ts';
+import { selectEffectiveBomRows } from './costingService.ts';
 
 export async function confirmSalesOrder(
   tx: Transaction,
@@ -561,8 +562,9 @@ export async function completeAndInvoiceSalesOrder(
     const solId = Number(b.sol.id);
     const parentId = b.sol.item_id != null ? Number(b.sol.item_id) : 0;
     const variantId = b.sol.variant_id != null ? Number(b.sol.variant_id) : null;
-    const liveComps = (parentId > 0 ? liveBomByParent.get(parentId) || [] : []).filter(
-      c => variantId == null || c.parent_variant_id == null || Number(c.parent_variant_id) === variantId
+    const liveComps = selectEffectiveBomRows(
+      parentId > 0 ? liveBomByParent.get(parentId) || [] : [],
+      variantId
     );
     const snapComps = Array.isArray(b.sol.bom_snapshot_json)
       ? b.sol.bom_snapshot_json
@@ -974,6 +976,27 @@ export async function completeAndInvoiceSalesOrder(
     };
   });
 
+  // sales_orders.estimate_id is overloaded (migration 0104 dropped its FK):
+  // quote-sourced orders store the QUOTE id there. That id must never reach
+  // invoices.source_estimate_id, which is FK'd to the legacy estimates table
+  // — forwarding it violates fk_invoices_estimate (23503 → HTTP 500). Only
+  // pass a source estimate when this order is not linked from a quote and a
+  // matching estimates row actually exists.
+  let sourceEstimateId: number | undefined;
+  if (so.estimate_id != null) {
+    const quoteLinkRes = await tx.query<any>(
+      `SELECT id FROM quotes WHERE company_id = $1 AND sales_order_id = $2 LIMIT 1`,
+      [companyId, salesOrderId]
+    );
+    if (quoteLinkRes.rows.length === 0) {
+      const estRes = await tx.query<any>(
+        `SELECT id FROM estimates WHERE company_id = $1 AND id = $2 LIMIT 1`,
+        [companyId, Number(so.estimate_id)]
+      );
+      if (estRes.rows.length > 0) sourceEstimateId = Number(so.estimate_id);
+    }
+  }
+
   const createdInv = await createInvoiceOrSalesReceipt(tx, companyId, actor, {
     customerId: Number(so.customer_id),
     invoiceDate,
@@ -981,7 +1004,7 @@ export async function completeAndInvoiceSalesOrder(
     currencyCode: so.currency_code || undefined,
     exchangeRate: so.exchange_rate || undefined,
     taxRate: Number(so.tax_rate ?? 0),
-    sourceEstimateId: so.estimate_id ? Number(so.estimate_id) : undefined,
+    sourceEstimateId,
     notes: input.notes?.trim() || `Completed & invoiced from ${so.sales_order_number}`,
     lines: invoiceLines,
     idempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:invoice` : undefined,

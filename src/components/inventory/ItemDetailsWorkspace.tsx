@@ -176,6 +176,7 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
   const [purchasingSubTab, setPurchasingSubTab] = useState<'vendors' | 'pos' | 'receipts' | 'bills'>('vendors');
   const [salesSubTab, setSalesSubTab] = useState<'invoices' | 'quotes'>('invoices');
   const [sendModalOpen, setSendModalOpen] = useState(false);
+  const [selectedBomTarget, setSelectedBomTarget] = useState<'base' | number>('base');
 
   const availableTabs = useMemo<TabOption<WorkspaceTabId>[]>(() => {
     if (!capabilities) return [];
@@ -193,7 +194,11 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
         tabs.push({ id: 'purchasing', label: 'Purchasing', badge: pCount });
       }
     } else if (capabilities.itemType === 'printed_product') {
-      tabs.push({ id: 'bom', label: 'BOM & Specs', badge: bom?.components?.length ?? 0 });
+      const variantBomCount = variants.reduce(
+        (sum: number, v: any) => sum + Number(v.bomComponentCount ?? v.bomLines?.length ?? 0),
+        0
+      );
+      tabs.push({ id: 'bom', label: 'BOM & Specs', badge: (bom?.components?.length ?? 0) || variantBomCount });
       if (permissions.canReadProduction) {
         tabs.push({ id: 'production', label: 'Production History', badge: productionHistory.length });
       }
@@ -254,6 +259,7 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
     productionHistory.length,
     salesHistory.length,
     quoteHistory.length,
+    variants,
   ]);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>('ledger');
@@ -264,9 +270,10 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
     }
   }, [availableTabs, activeTab, item?.id]);
 
-  // Reset search when switching items
+  // Reset search & BOM target when switching items
   useEffect(() => {
     setLedgerSearch('');
+    setSelectedBomTarget('base');
     if (availableTabs.length > 0) {
       setActiveTab(availableTabs[0].id);
     }
@@ -382,14 +389,17 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
   const canReadCosts = Boolean(permissions.canReadCosts);
   const conversionNum = Number(item.conversionFactor ?? 1);
   const showConversion =
-    capabilities.itemType === 'raw_material' &&
+    (capabilities.itemType === 'raw_material' || capabilities.itemType === 'stationery') &&
     (item.purchaseUnit !== item.usageUnit || conversionNum !== 1);
+  const hasAnyVariantBom = variants.some(
+    (v: any) => Number(v.bomComponentCount ?? v.bomLines?.length ?? 0) > 0
+  );
 
   const sendSummaryLines = [
     `Item: ${item.name} (${item.sku})`,
     `Classification: ${capabilities.label}`,
     `Status: ${item.isActive ? 'Active' : 'Inactive'} · ${availability.label}`,
-    `Unit: ${capabilities.itemType === 'raw_material' ? `${item.purchaseUnit} (Usage: ${item.usageUnit})` : item.usageUnit}`,
+    `Unit: ${showConversion ? `${item.purchaseUnit} (${capabilities.itemType === 'stationery' ? 'Retail' : 'Usage'}: ${item.usageUnit})` : item.usageUnit}`,
     capabilities.directSaleEligible ? `Selling Price: ${fmtMoney(item.salesPrice)}` : null,
     capabilities.tracksInventory ? `Available Stock: ${fmtQty(item.availableQty)} ${item.usageUnit}` : null,
     item.paperSpec ? `Paper Spec: ${item.paperSpec}` : null,
@@ -452,8 +462,8 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {item.createdBy ? `Created by ${item.createdBy}` : 'Master item record'}
               {item.updatedAt ? ` · Updated ${fmtDateTime(item.updatedAt)}` : ''}
-              {capabilities.itemType === 'raw_material'
-                ? ` · Purchase UOM: ${item.purchaseUnit} · Usage UOM: ${item.usageUnit}`
+              {showConversion
+                ? ` · Purchase UOM: ${item.purchaseUnit} · ${capabilities.itemType === 'stationery' ? 'Retail' : 'Usage'} UOM: ${item.usageUnit}`
                 : ` · Unit: ${item.usageUnit}`}
               {capabilities.tracksInventory && item.location ? ` · Location: ${item.location}` : ''}
             </p>
@@ -468,12 +478,14 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
               </Button>
             )}
 
-            {capabilities.itemType === 'raw_material' && permissions.canWrite && onEditRawConversion && (
-              <Button size="sm" variant="secondary" onClick={onEditRawConversion}>
-                <Scale className="h-3.5 w-3.5" />
-                UOM & Cost
-              </Button>
-            )}
+            {(capabilities.itemType === 'raw_material' || capabilities.itemType === 'stationery') &&
+              permissions.canWrite &&
+              onEditRawConversion && (
+                <Button size="sm" variant="secondary" onClick={onEditRawConversion}>
+                  <Scale className="h-3.5 w-3.5" />
+                  UOM &amp; Cost
+                </Button>
+              )}
 
             {capabilities.tracksInventory && permissions.canAdjust && onAdjustStock && (
               <Button size="sm" variant="secondary" onClick={onAdjustStock}>
@@ -590,7 +602,13 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
               <KpiTile
                 label="BOM Roll-Up Cost"
                 value={canReadCosts ? fmtMoney(item.bomUnitCost) : 'Restricted'}
-                sub={`${bom?.components?.length ?? 0} raw material component${(bom?.components?.length ?? 0) === 1 ? '' : 's'}`}
+                sub={
+                  (bom?.components?.length ?? 0) > 0
+                    ? `${bom?.components?.length ?? 0} raw material component${(bom?.components?.length ?? 0) === 1 ? '' : 's'}`
+                    : hasAnyVariantBom
+                    ? `Variant-specific BOMs (${variants.filter((v: any) => Number(v.bomComponentCount ?? v.bomLines?.length ?? 0) > 0).length} editions)`
+                    : '0 raw material components'
+                }
                 restricted={!canReadCosts}
               />
               <KpiTile
@@ -612,7 +630,11 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
               <KpiTile
                 label="On Hand"
                 value={`${fmtQty(item.onHand)} ${item.usageUnit}`}
-                sub={`Reserved: ${fmtQty(item.reservedQty)}`}
+                sub={
+                  showConversion
+                    ? `≈ ${fmtQty(item.onHandPurchaseEquivalent ?? (Number(item.onHand ?? 0) / Math.max(1, conversionNum)))} ${item.purchaseUnit} · Reserved: ${fmtQty(item.reservedQty)}`
+                    : `Reserved: ${fmtQty(item.reservedQty)}`
+                }
               />
               <KpiTile
                 label="Available to Sell"
@@ -628,7 +650,11 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
               <KpiTile
                 label="Inventory Valuation"
                 value={canReadCosts ? fmtMoney(item.valuation) : 'Restricted'}
-                sub={canReadCosts ? `Avg cost: ${fmtMoney(item.avgCost)}` : 'Cost permission required'}
+                sub={
+                  canReadCosts
+                    ? `Avg: ${fmtMoney(item.avgCost)} / ${item.usageUnit}${showConversion && item.purchaseUnitCost != null ? ` · ${fmtMoney(item.avgPurchaseUnitCost ?? item.purchaseUnitCost)} / ${item.purchaseUnit}` : ''}`
+                    : 'Cost permission required'
+                }
                 restricted={!canReadCosts}
               />
             </>
@@ -676,7 +702,7 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
       )}
 
       {/* Alerts for missing required BOM or low stock */}
-      {capabilities.itemType === 'printed_product' && (bom?.components?.length ?? 0) === 0 && (
+      {capabilities.itemType === 'printed_product' && (bom?.components?.length ?? 0) === 0 && !hasAnyVariantBom && (
         <InlineAlert tone="warning">
           <strong>Bill of Materials not configured:</strong> This printed product is BOM-based and requires at least one raw material component for accurate roll-up costing and press material allocation.
         </InlineAlert>
@@ -711,10 +737,13 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
               <SpecRow label="Classification" value={capabilities.label} />
               <SpecRow label="SKU / Code" value={item.sku} mono />
               <SpecRow label="Costing Method" value={capabilities.costingMethodLabel} />
-              {capabilities.itemType === 'raw_material' ? (
+              {showConversion ? (
                 <>
                   <SpecRow label="Purchase Unit" value={item.purchaseUnit} />
-                  <SpecRow label="Usage Unit" value={item.usageUnit} />
+                  <SpecRow
+                    label={capabilities.itemType === 'stationery' ? 'Retail / Shelf Unit' : 'Usage Unit'}
+                    value={item.usageUnit}
+                  />
                   <SpecRow
                     label="Conversion Factor"
                     value={`1 ${item.purchaseUnit} = ${fmtQty(item.conversionFactor, 4)} ${item.usageUnit}`}
@@ -963,6 +992,11 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
                           <span className={`font-mono font-medium ${Number(v.salesPrice) - Number(v.unitCost) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                             {fmtMoney(Number(v.salesPrice) - Number(v.unitCost))}
                           </span>
+                        </span>
+                      )}
+                      {(Number(v.bomComponentCount ?? v.bomLines?.length ?? 0)) > 0 && (
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                          BOM ({Number(v.bomComponentCount ?? v.bomLines?.length ?? 0)})
                         </span>
                       )}
                     </div>
@@ -1231,20 +1265,25 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                      {bomWhereUsed.map(wu => (
+                      {bomWhereUsed.map((wu, idx) => (
                         <tr
-                          key={wu.parentItemId}
+                          key={`${wu.parentItemId}-${wu.parentVariantId ?? 'base'}-${idx}`}
                           onClick={() => onSelectItem(wu.parentItemId)}
                           className="cursor-pointer transition-colors hover:bg-blue-50/50 dark:hover:bg-blue-500/10"
                         >
                           <td className="px-3 py-2.5 font-semibold text-blue-700 dark:text-blue-400">
-                            <span className="inline-flex items-center gap-1">
-                              {wu.parentName}
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>{wu.parentName}</span>
+                              {wu.variantName && (
+                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                                  {wu.variantName}
+                                </span>
+                              )}
                               <ArrowUpRight className="h-3 w-3" />
-                            </span>
+                            </div>
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300">
-                            {wu.parentSku}
+                            {wu.variantSku || wu.parentSku}
                           </td>
                           <td className="whitespace-nowrap px-3 py-2.5">
                             <StatusBadge tone={wu.parentType === 'printed_product' ? 'purple' : 'success'}>
@@ -1272,97 +1311,154 @@ export const ItemDetailsWorkspace: React.FC<ItemDetailsWorkspaceProps> = ({
           )}
 
           {/* TAB: FORWARD BOM (printed_product & printing_service) */}
-          {activeTab === 'bom' && capabilities.bomEligible && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs text-slate-600 dark:text-slate-300">
-                  {capabilities.bomMode === 'required'
-                    ? 'Required Bill of Materials. Finished-goods stock is not tracked; materials deduct through production.'
-                    : 'Optional Bill of Materials for services that consume press materials.'}
+          {activeTab === 'bom' && capabilities.bomEligible && (() => {
+            const activeVariant =
+              selectedBomTarget !== 'base'
+                ? variants.find((v: any) => Number(v.id) === Number(selectedBomTarget)) ?? null
+                : null;
+            const displayedComponents: any[] = activeVariant
+              ? (activeVariant.bomLines || [])
+              : (bom?.components || []);
+            const displayedRollupCost = activeVariant
+              ? (activeVariant.bomUnitCost ??
+                  displayedComponents.reduce(
+                    (sum: number, c: any) => sum + Number(c.extended_unit_cost ?? 0),
+                    0
+                  ))
+              : bom?.computedUnitCost;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    {capabilities.bomMode === 'required'
+                      ? 'Required Bill of Materials. Each printed product edition can define its own material quantities or fall back to Base Default.'
+                      : 'Optional Bill of Materials for services that consume press materials.'}
+                  </div>
+                  {permissions.canWrite && onManageBom && (
+                    <Button size="sm" variant="secondary" onClick={onManageBom}>
+                      <Layers className="h-3.5 w-3.5" />
+                      Edit BOM
+                    </Button>
+                  )}
                 </div>
-                {permissions.canWrite && onManageBom && (
-                  <Button size="sm" variant="secondary" onClick={onManageBom}>
-                    <Layers className="h-3.5 w-3.5" />
-                    Edit BOM
-                  </Button>
+
+                {capabilities.itemType === 'printed_product' && variants.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBomTarget('base')}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        selectedBomTarget === 'base'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.06] dark:text-slate-300'
+                      }`}
+                    >
+                      Base Default ({bom?.components?.length ?? 0})
+                    </button>
+                    {variants.map((v: any) => {
+                      const vid = Number(v.id);
+                      const vCount = Number(v.bomComponentCount ?? v.bomLines?.length ?? 0);
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => setSelectedBomTarget(vid)}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            selectedBomTarget === vid
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.06] dark:text-slate-300'
+                          }`}
+                        >
+                          {v.variantName} ({vCount})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {displayedComponents.length === 0 ? (
+                  <EmptyState
+                    icon={<Layers className="h-7 w-7" />}
+                    title={
+                      activeVariant
+                        ? `No variant-specific BOM for ${activeVariant.variantName}`
+                        : 'No BOM components defined'
+                    }
+                    description={
+                      activeVariant
+                        ? 'This edition currently uses the Base Default BOM when produced or quoted. Click Edit BOM to give it its own quantities.'
+                        : capabilities.bomMode === 'required'
+                          ? 'Add raw materials (paper, toner, cover, binding) to compute authoritative roll-up costs.'
+                          : 'This service currently has no attached material components.'
+                    }
+                  />
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:bg-white/[0.03] dark:text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2.5">Raw Material</th>
+                          <th className="px-3 py-2.5">SKU</th>
+                          <th className="px-3 py-2.5 text-right">Qty / Unit</th>
+                          <th className="px-3 py-2.5">UOM</th>
+                          {canReadCosts && <th className="px-3 py-2.5 text-right">Unit Cost</th>}
+                          {canReadCosts && <th className="px-3 py-2.5 text-right">Extended Cost</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                        {displayedComponents.map((c: any) => (
+                          <tr
+                            key={c.id ?? `${selectedBomTarget}-${c.raw_material_item_id}`}
+                            onClick={() => c.raw_material_item_id && onSelectItem(Number(c.raw_material_item_id))}
+                            className="cursor-pointer transition-colors hover:bg-blue-50/50 dark:hover:bg-blue-500/10"
+                          >
+                            <td className="px-3 py-2.5 font-semibold text-blue-700 dark:text-blue-400">
+                              <span className="inline-flex items-center gap-1">
+                                {c.raw_material_name || c.name}
+                                <ArrowUpRight className="h-3 w-3" />
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300">
+                              {c.raw_material_sku || c.sku}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-slate-900 dark:text-white">
+                              {fmtQty(c.quantity_per_unit, 4)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-slate-500 dark:text-slate-400">
+                              {c.usage_unit || c.raw_material_usage_unit || c.purchase_unit || 'Unit'}
+                            </td>
+                            {canReadCosts && (
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-slate-600 dark:text-slate-300">
+                                {fmtMoney(c.raw_material_usage_unit_cost ?? c.raw_material_unit_cost ?? c.raw_material_avg_cost)}
+                              </td>
+                            )}
+                            {canReadCosts && (
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-slate-900 dark:text-white">
+                                {fmtMoney(c.extended_unit_cost)}
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                      {canReadCosts && (
+                        <tfoot className="border-t border-slate-200 bg-slate-50/80 font-semibold dark:border-white/[0.1] dark:bg-white/[0.04]">
+                          <tr>
+                            <td colSpan={5} className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
+                              Total BOM Roll-Up Cost ({activeVariant ? activeVariant.variantName : item.usageUnit})
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-slate-900 dark:text-white">
+                              {fmtMoney(displayedRollupCost)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
                 )}
               </div>
-
-              {!bom || bom.components.length === 0 ? (
-                <EmptyState
-                  icon={<Layers className="h-7 w-7" />}
-                  title="No BOM components defined"
-                  description={
-                    capabilities.bomMode === 'required'
-                      ? 'Add raw materials (paper, ink, plates, binding) to compute authoritative roll-up costs.'
-                      : 'This service currently has no attached material components.'
-                  }
-                />
-              ) : (
-                <div className="overflow-x-auto rounded-xl border border-slate-200/80 dark:border-white/[0.08]">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:bg-white/[0.03] dark:text-slate-400">
-                      <tr>
-                        <th className="px-3 py-2.5">Raw Material</th>
-                        <th className="px-3 py-2.5">SKU</th>
-                        <th className="px-3 py-2.5 text-right">Qty / Unit</th>
-                        <th className="px-3 py-2.5">UOM</th>
-                        {canReadCosts && <th className="px-3 py-2.5 text-right">Unit Cost</th>}
-                        {canReadCosts && <th className="px-3 py-2.5 text-right">Extended Cost</th>}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                      {bom.components.map((c: any) => (
-                        <tr
-                          key={c.id ?? c.raw_material_item_id}
-                          onClick={() => c.raw_material_item_id && onSelectItem(Number(c.raw_material_item_id))}
-                          className="cursor-pointer transition-colors hover:bg-blue-50/50 dark:hover:bg-blue-500/10"
-                        >
-                          <td className="px-3 py-2.5 font-semibold text-blue-700 dark:text-blue-400">
-                            <span className="inline-flex items-center gap-1">
-                              {c.raw_material_name || c.name}
-                              <ArrowUpRight className="h-3 w-3" />
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300">
-                            {c.raw_material_sku || c.sku}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-slate-900 dark:text-white">
-                            {fmtQty(c.quantity_per_unit, 4)}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-slate-500 dark:text-slate-400">
-                            {c.usage_unit || c.raw_material_usage_unit || c.purchase_unit || 'Unit'}
-                          </td>
-                          {canReadCosts && (
-                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-slate-600 dark:text-slate-300">
-                              {fmtMoney(c.raw_material_usage_unit_cost ?? c.raw_material_unit_cost ?? c.raw_material_avg_cost)}
-                            </td>
-                          )}
-                          {canReadCosts && (
-                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-slate-900 dark:text-white">
-                              {fmtMoney(c.extended_unit_cost)}
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                    {canReadCosts && (
-                      <tfoot className="border-t border-slate-200 bg-slate-50/80 font-semibold dark:border-white/[0.1] dark:bg-white/[0.04]">
-                        <tr>
-                          <td colSpan={5} className="px-3 py-2.5 text-right text-slate-700 dark:text-slate-200">
-                            Total BOM Roll-Up Cost per {item.usageUnit}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono text-slate-900 dark:text-white">
-                            {fmtMoney(bom.computedUnitCost)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB: PURCHASING (raw_material & stationery) */}
           {activeTab === 'purchasing' && capabilities.procurementEligible && purchasing && (

@@ -157,4 +157,133 @@ describe('SendDocumentModal universal WhatsApp workflow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves deliveryState and Confirm Sent when parent re-renders with a new inline document object', async () => {
+    const onCustomSend = vi.fn().mockResolvedValue(undefined);
+    const onSent = vi.fn();
+    const onClose = vi.fn();
+
+    mocks.prepareDelivery.mockResolvedValue({
+      idempotentReplay: false,
+      delivery: {
+        id: 91,
+        deliveryMode: 'secure_link_fallback',
+        state: 'prepared',
+        recipientPhone: '+265999123456',
+        shareUrl: 'https://prime.test/api/whatsapp/shared/tok91',
+        communicationMessageId: null,
+      },
+    });
+    mocks.updateDeliveryState.mockImplementation(async (_id: number, body: any) => ({
+      delivery: {
+        id: 91,
+        deliveryMode: 'secure_link_fallback',
+        state: body.state,
+        recipientPhone: '+265999123456',
+        shareUrl: 'https://prime.test/api/whatsapp/shared/tok91',
+        communicationMessageId: null,
+      },
+    }));
+
+    const { rerender } = render(
+      <SendDocumentModal
+        open
+        onClose={onClose}
+        onSent={onSent}
+        document={{
+          sourceModule: 'quote_list',
+          documentType: 'Quotation',
+          documentNumber: 'QT-0009',
+          documentKind: 'quote',
+          documentId: 9,
+          customerId: 5,
+          recipientName: 'Acme Print Co',
+          onCustomSend,
+        }}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Confirm Sent' }).length).toBeGreaterThanOrEqual(1));
+
+    // Parent re-renders with a fresh inline object reference (e.g. after triggerShortcutNotice updates context)
+    rerender(
+      <SendDocumentModal
+        open
+        onClose={onClose}
+        onSent={onSent}
+        document={{
+          sourceModule: 'quote_list',
+          documentType: 'Quotation',
+          documentNumber: 'QT-0009',
+          documentKind: 'quote',
+          documentId: 9,
+          customerId: 5,
+          recipientName: 'Acme Print Co',
+          onCustomSend,
+        }}
+      />
+    );
+
+    const confirmButtons = screen.getAllByRole('button', { name: 'Confirm Sent' });
+    fireEvent.click(confirmButtons[0]);
+    await waitFor(() => expect(onCustomSend).toHaveBeenCalledTimes(1));
+    expect(onSent).toHaveBeenCalledWith('whatsapp', '+265999123456');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Confirm Sent in fallback alert when popup window is blocked', async () => {
+    window.open = vi.fn(() => null);
+    const onCustomSend = vi.fn().mockResolvedValue(undefined);
+    const onSent = vi.fn();
+    const onClose = vi.fn();
+
+    mocks.prepareDelivery.mockResolvedValue({
+      idempotentReplay: false,
+      delivery: {
+        id: 92,
+        deliveryMode: 'secure_link_fallback',
+        state: 'prepared',
+        recipientPhone: '+265999123456',
+        shareUrl: 'https://prime.test/api/whatsapp/shared/tok92',
+        communicationMessageId: null,
+      },
+    });
+    mocks.updateDeliveryState.mockImplementation(async (_id: number, body: any) => ({
+      delivery: {
+        id: 92,
+        deliveryMode: 'secure_link_fallback',
+        state: body.state,
+        recipientPhone: '+265999123456',
+        shareUrl: 'https://prime.test/api/whatsapp/shared/tok92',
+        communicationMessageId: null,
+      },
+    }));
+
+    render(
+      <SendDocumentModal
+        open
+        onClose={onClose}
+        onSent={onSent}
+        document={{
+          sourceModule: 'quote_list',
+          documentType: 'Quotation',
+          documentNumber: 'QT-0010',
+          documentKind: 'quote',
+          documentId: 10,
+          customerId: 5,
+          recipientName: 'Acme Print Co',
+          onCustomSend,
+        }}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const confirmBtn = await screen.findByRole('button', { name: 'Confirm Sent' });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => expect(onCustomSend).toHaveBeenCalledTimes(1));
+    expect(onSent).toHaveBeenCalledWith('whatsapp', '+265999123456');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

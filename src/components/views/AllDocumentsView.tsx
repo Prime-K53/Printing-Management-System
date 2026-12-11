@@ -38,6 +38,7 @@ import {
   ExternalLink,
   X,
   ShieldCheck,
+  ShoppingCart,
 } from 'lucide-react';
 import {
   Button,
@@ -118,6 +119,7 @@ export const AllDocumentsView: React.FC = () => {
   const canReadBills = hasPermission('bills:read');
   const canReadCosts = hasPermission('estimates:read_costs');
   const canWriteInvoices = hasPermission('invoices:write');
+  const canWriteQuotes = hasPermission('estimates:write');
   const canWriteAttachments = hasPermission('attachments:write');
 
   const [pgDocuments, setPgDocuments] = useState<UnifiedDocumentRecord[]>([]);
@@ -462,11 +464,13 @@ export const AllDocumentsView: React.FC = () => {
     setBusyId(doc.uid);
     setErrorMsg(null);
     try {
-      // If Estimate in Postgres -> convert via commercialApi
+      // If Quote / Estimate in Postgres -> accept sent quotes first, then convert
       if (doc.source === 'postgres' && (doc.kind === 'estimate' || doc.kind === 'quote') && typeof doc.id === 'number') {
-        const res = await import('../../services/quoteApi').then(m =>
-          m.quoteApi.convert(Number(doc.id))
-        );
+        const { quoteApi } = await import('../../services/quoteApi');
+        if (doc.status === 'sent') {
+          await quoteApi.setStatus(Number(doc.id), 'accepted');
+        }
+        const res = await quoteApi.convert(Number(doc.id));
         triggerShortcutNotice(`Converted ${doc.documentNumber} → Invoice ${res.invoice?.invoiceNumber}`);
         if (res.invoice?.id) {
           const preview = await documentsApi.getDocumentPreview('invoice', res.invoice.id);
@@ -604,6 +608,30 @@ export const AllDocumentsView: React.FC = () => {
     }
   };
 
+  const handleConvertQuoteToSalesOrder = async (doc: UnifiedDocumentRecord) => {
+    if (doc.source !== 'postgres' || (doc.kind !== 'quote' && doc.kind !== 'estimate') || typeof doc.id !== 'number') {
+      return;
+    }
+    setBusyId(doc.uid);
+    setErrorMsg(null);
+    try {
+      const { quoteApi } = await import('../../services/quoteApi');
+      if (doc.status === 'sent') {
+        await quoteApi.setStatus(Number(doc.id), 'accepted');
+      }
+      const res = await quoteApi.convertToSalesOrder(Number(doc.id));
+      const so = (res as any)?.salesOrder;
+      triggerShortcutNotice(`Converted ${doc.documentNumber} → Sales Order ${so?.salesOrderNumber || ''}`.trim());
+      await loadDocuments();
+      if (so?.id) setCurrentView('sales-orders');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Sales order conversion failed');
+      await loadDocuments().catch(() => undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleOpenLinkedInvoice = async (doc: UnifiedDocumentRecord) => {
     setBusyId(doc.uid);
     try {
@@ -681,6 +709,22 @@ export const AllDocumentsView: React.FC = () => {
         groupLabel: 'Actions',
         requiredPermission: 'invoices:write',
         execute: async () => { await handleGenerateInvoiceFromRow(doc); },
+      });
+    }
+    if (
+      doc.source === 'postgres' &&
+      (doc.kind === 'quote' || doc.kind === 'estimate') &&
+      ['sent', 'accepted'].includes(doc.status) &&
+      canWriteQuotes
+    ) {
+      defs.push({
+        id: 'doc.convert-quote-so',
+        label: 'Convert Quote to Sales Order',
+        icon: <ShoppingCart className="w-3.5 h-3.5 text-teal-600" />,
+        group: 'process',
+        groupLabel: 'Actions',
+        requiredPermission: 'estimates:write',
+        execute: async () => { await handleConvertQuoteToSalesOrder(doc); },
       });
     }
     if (doc.linkedInvoiceId && doc.kind !== 'invoice') {

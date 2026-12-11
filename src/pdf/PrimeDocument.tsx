@@ -443,6 +443,7 @@ const buildReceiptCompanyAddress = (config?: CompanyConfig | null) => {
 const CURRENCY_SHORT_NAMES: Record<string, string> = {
   K: "Kwacha",
   MK: "Kwacha",
+  MWK: "Kwacha",
 };
 
 /**
@@ -460,7 +461,7 @@ const CURRENCY_SHORT_NAMES: Record<string, string> = {
 const resolveReceiptCurrencyLabel = (symbol: string): string => {
   const raw = String(symbol || "").trim();
   if (!raw) return "";
-  const short = CURRENCY_SHORT_NAMES[raw];
+  const short = CURRENCY_SHORT_NAMES[raw] || CURRENCY_SHORT_NAMES[raw.toUpperCase()];
   if (short) return short;
   return DEFAULT_CURRENCIES.find((c) => c.symbol === raw)?.name || raw;
 };
@@ -1324,7 +1325,7 @@ const CleanInvoiceTemplate = ({
                 {resolvedRecipientName}
               </Text>
             )}
-            {!!recipientIdentity.departmentLabel && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.departmentLabel && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -1336,7 +1337,7 @@ const CleanInvoiceTemplate = ({
                 Department: {recipientIdentity.departmentLabel}
               </Text>
             )}
-            {!!recipientIdentity.parentSchoolLabel && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.parentSchoolLabel && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -1347,7 +1348,7 @@ const CleanInvoiceTemplate = ({
                 Institution: {recipientIdentity.parentSchoolLabel}
               </Text>
             )}
-            {!!recipientIdentity.accountCode && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.accountCode && (
               <Text
                 style={{
                   fontSize: 9 * fontScale,
@@ -1380,7 +1381,7 @@ const CleanInvoiceTemplate = ({
                 {resolvedRecipientPhone}
               </Text>
             )}
-            {!!resolvedRecipientEmail && (
+            {(type === "PO" || type === "BILL") && !!resolvedRecipientEmail && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -1391,7 +1392,7 @@ const CleanInvoiceTemplate = ({
                 {resolvedRecipientEmail}
               </Text>
             )}
-            {!!recipientIdentity.taxId && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.taxId && (
               <Text
                 style={{
                   fontSize: 9 * fontScale,
@@ -2599,7 +2600,7 @@ const ModernInvoiceTemplate = ({
                   {resolvedRecipientName}
                 </Text>
               )}
-              {!!recipientIdentity.departmentLabel && (
+              {(type === "PO" || type === "BILL") && !!recipientIdentity.departmentLabel && (
                 <Text
                   style={{
                     fontSize: 9.5 * fontScale,
@@ -2612,7 +2613,7 @@ const ModernInvoiceTemplate = ({
                   Department: {recipientIdentity.departmentLabel}
                 </Text>
               )}
-              {!!recipientIdentity.parentSchoolLabel && (
+              {(type === "PO" || type === "BILL") && !!recipientIdentity.parentSchoolLabel && (
                 <Text
                   style={{
                     fontSize: 9.5 * fontScale,
@@ -2648,7 +2649,7 @@ const ModernInvoiceTemplate = ({
                   {resolvedRecipientPhone}
                 </Text>
               )}
-              {!!resolvedRecipientEmail && (
+              {(type === "PO" || type === "BILL") && !!resolvedRecipientEmail && (
                 <Text
                   style={{
                     fontSize: 9.5 * fontScale,
@@ -2660,7 +2661,7 @@ const ModernInvoiceTemplate = ({
                   {resolvedRecipientEmail}
                 </Text>
               )}
-              {!!recipientIdentity.taxId && (
+              {(type === "PO" || type === "BILL") && !!recipientIdentity.taxId && (
                 <Text
                   style={{
                     fontSize: 9 * fontScale,
@@ -3572,7 +3573,7 @@ const ProfessionalInvoiceTemplate = ({
                 {resolvedRecipientName}
               </Text>
             )}
-            {!!recipientIdentity.departmentLabel && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.departmentLabel && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -3584,7 +3585,7 @@ const ProfessionalInvoiceTemplate = ({
                 Department: {recipientIdentity.departmentLabel}
               </Text>
             )}
-            {!!recipientIdentity.parentSchoolLabel && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.parentSchoolLabel && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -3617,7 +3618,7 @@ const ProfessionalInvoiceTemplate = ({
                 {resolvedRecipientPhone}
               </Text>
             )}
-            {!!resolvedRecipientEmail && (
+            {(type === "PO" || type === "BILL") && !!resolvedRecipientEmail && (
               <Text
                 style={{
                   fontSize: 9.5 * fontScale,
@@ -3628,7 +3629,7 @@ const ProfessionalInvoiceTemplate = ({
                 {resolvedRecipientEmail}
               </Text>
             )}
-            {!!recipientIdentity.taxId && (
+            {(type === "PO" || type === "BILL") && !!recipientIdentity.taxId && (
               <Text
                 style={{
                   fontSize: 9 * fontScale,
@@ -4977,7 +4978,15 @@ export const PrimeDocument = ({
               always print on ONE row (see the sizing note above). It sits
               directly under the title because it is who the receipt is for;
               the two-column grid below carries the payment facts. */}
-          <View style={{ marginBottom: 8 }}>{receiptCustomerNameRow()}</View>
+          <View style={{ marginBottom: 8 }}>
+            {receiptCustomerNameRow()}
+            {resolvedRecipientAddress
+              ? receiptMetaRow("Address", resolvedRecipientAddress)
+              : null}
+            {resolvedRecipientPhone
+              ? receiptMetaRow("Contact No", resolvedRecipientPhone)
+              : null}
+          </View>
 
           {/* Formal two-column metadata block: Receipt No / Reference /
               Currency at left; Date / Payment Method / Account / Status at
@@ -6016,26 +6025,8 @@ export const PrimeDocument = ({
               >
                 {resolveCustomerNameForDocument(pc.customerName, pc.schoolName) || clientSchool || "Customer"}
               </Text>
-              {clientSchool ? (
-                <Text style={{ fontSize: 8.8, color: softInk, marginTop: 1 }}>
-                  {clientSchool}
-                </Text>
-              ) : null}
-              {partyLine("Contact", pc.customerContact)}
-              {partyLine("Phone", pc.customerPhone)}
               {partyLine("Address", clientLocation)}
-              {pc.customerReference ? (
-                <Text
-                  style={{
-                    fontSize: 7.2,
-                    color: muted,
-                    marginTop: 4,
-                    letterSpacing: 0.3,
-                  }}
-                >
-                  Customer ref: {pc.customerReference}
-                </Text>
-              ) : null}
+              {partyLine("Phone", pc.customerPhone || String((pc as any).phone || "").trim())}
             </View>
           </View>
 
@@ -6485,10 +6476,10 @@ export const PrimeDocument = ({
       String(cs.status || ""),
       cs as unknown as Record<string, unknown>,
     );
-    const scheduleCurrency =
-      config?.currencySymbol ||
-      currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-      "K";
+    const scheduleCurrency = resolveDocumentCurrency(
+      cs as unknown as Record<string, any>,
+      config,
+    );
 
     // ── Preamble geometry (modelled on the payment receipt) ──────────────
     // The receipt's formal header is centred with the logo pinned out of flow
@@ -6518,23 +6509,18 @@ export const PrimeDocument = ({
       ),
       { maxSize: preambleFontSize, minSize: 7 },
     );
-    // Party descriptors printed beneath the name. A value that merely repeats
-    // the customer name is dropped (the common case: the school IS the
-    // customer) so the identity block never states the same thing twice, and
-    // repeated values collapse to one.
-    const partySeen = new Set([customerNameText.trim().toLowerCase()]);
-    const customerSubline = [
-      resolveSchoolNameForDocument(cs.schoolName) || "",
-      cs.schoolZone,
-      cs.customerPhone,
-    ]
-      .map((value) => String(value || "").trim())
-      .filter((value) => {
-        const key = value.toLowerCase();
-        if (!key || partySeen.has(key)) return false;
-        partySeen.add(key);
-        return true;
-      })
+    // Customer section displays only name, address, and contact number.
+    const customerAddressText = String(
+      (cs as any).customerAddress || (cs as any).address || cs.schoolZone || "",
+    ).trim();
+    const customerPhoneRaw = String(
+      cs.customerPhone || (cs as any).phone || "",
+    ).trim();
+    const customerPhoneText = customerPhoneRaw
+      ? formatPhone(customerPhoneRaw)
+      : "";
+    const customerSubline = [customerAddressText, customerPhoneText]
+      .filter(Boolean)
       .join(" · ");
 
     // Palette indirection: every colour is routed through the print-mode
@@ -6766,12 +6752,7 @@ export const PrimeDocument = ({
       );
     }).length;
     // The currency unit, stated once so the amounts cannot be misread.
-    const baseCurrency = currencyService.getCurrency(
-      currencyService.getBaseCurrency(),
-    );
-    const currencyUnitNote = baseCurrency?.code
-      ? `All amounts in ${baseCurrency.code}, stated to two decimal places.`
-      : `All amounts in ${scheduleCurrency}, stated to two decimal places.`;
+    const currencyUnitNote = `All amounts in ${scheduleCurrency}, stated to two decimal places.`;
 
     return (
       <Document
@@ -7588,12 +7569,10 @@ export const PrimeDocument = ({
       String(cr.status || ""),
       cr as unknown as Record<string, unknown>,
     );
-    // The receipt carries no currency field: the money is stated in the
-    // company's configured currency, exactly as on the payment receipt.
-    const crCurrency =
-      config?.currencySymbol ||
-      currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-      "K";
+    const crCurrency = resolveDocumentCurrency(
+      cr as unknown as Record<string, any>,
+      config,
+    );
 
     // ── Preamble geometry (the payment receipt's, verbatim) ────────────────
     // Centred company identity with the logo pinned out of flow at the left
@@ -7627,14 +7606,17 @@ export const PrimeDocument = ({
       ),
       { maxSize: crBodyFontSize, minSize: 7 },
     );
-    // Party descriptor beneath the name. A value that merely repeats the
-    // customer name is dropped (the common case: the school IS the customer)
-    // so the identity block never states the same thing twice.
-    const crCustomerKey = crCustomerName.trim().toLowerCase();
-    const crCustomerSubline =
-      resolveSchoolNameForDocument(cr.schoolName) || "";
-    const crShowSubline =
-      !!crCustomerSubline && crCustomerSubline.toLowerCase() !== crCustomerKey;
+    const crAddressText = String(
+      (cr as any).customerAddress || (cr as any).address || "",
+    ).trim();
+    const crPhoneRaw = String(
+      (cr as any).customerPhone || (cr as any).phone || "",
+    ).trim();
+    const crPhoneText = crPhoneRaw ? formatPhone(crPhoneRaw) : "";
+    const crCustomerSubline = [crAddressText, crPhoneText]
+      .filter(Boolean)
+      .join(" · ");
+    const crShowSubline = !!crCustomerSubline;
 
     // Palette indirection: every colour goes through the print-mode helpers so
     // the mono copy degrades to black/greyscale without a second template.
@@ -8816,6 +8798,36 @@ export const PrimeDocument = ({
                   </Text>
                 </View>
               )}
+              {!!((r as any).customerAddress || (r as any).address) && (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <Text style={{ fontSize: baseFontSize, color: "#000" }}>
+                    Address:
+                  </Text>
+                  <Text style={{ fontSize: baseFontSize, color: "#000" }}>
+                    {String((r as any).customerAddress || (r as any).address)}
+                  </Text>
+                </View>
+              )}
+              {!!((r as any).customerPhone || (r as any).phone) && (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <Text style={{ fontSize: baseFontSize, color: "#000" }}>
+                    Contact:
+                  </Text>
+                  <Text style={{ fontSize: baseFontSize, color: "#000" }}>
+                    {formatPhone(String((r as any).customerPhone || (r as any).phone))}
+                  </Text>
+                </View>
+              )}
               <View
                 style={{
                   flexDirection: "row",
@@ -9462,17 +9474,17 @@ export const PrimeDocument = ({
                     {resolvedRecipientName}
                   </Text>
                 )}
-                {!!classicRecipientIdentity.departmentLabel && (
+                {(type === "PO" || type === "BILL") && !!classicRecipientIdentity.departmentLabel && (
                   <Text style={s.recipientDetail}>
                     Department: {classicRecipientIdentity.departmentLabel}
                   </Text>
                 )}
-                {!!classicRecipientIdentity.parentSchoolLabel && (
+                {(type === "PO" || type === "BILL") && !!classicRecipientIdentity.parentSchoolLabel && (
                   <Text style={s.recipientDetail}>
                     Institution: {classicRecipientIdentity.parentSchoolLabel}
                   </Text>
                 )}
-                {!!classicRecipientIdentity.accountCode && (
+                {(type === "PO" || type === "BILL") && !!classicRecipientIdentity.accountCode && (
                   <Text style={s.recipientDetail}>
                     Account #: {classicRecipientIdentity.accountCode}
                   </Text>
@@ -9487,12 +9499,12 @@ export const PrimeDocument = ({
                     {resolvedRecipientPhone}
                   </Text>
                 )}
-                {!!classicRecipientIdentity.email && (
+                {(type === "PO" || type === "BILL") && !!classicRecipientIdentity.email && (
                   <Text style={s.recipientDetail}>
                     {classicRecipientIdentity.email}
                   </Text>
                 )}
-                {!!classicRecipientIdentity.taxId && (
+                {(type === "PO" || type === "BILL") && !!classicRecipientIdentity.taxId && (
                   <Text style={s.recipientDetail}>
                     Tax ID: {classicRecipientIdentity.taxId}
                   </Text>
@@ -10415,17 +10427,6 @@ export const PrimeDocument = ({
                 >
                   {data.customerName}
                 </Text>
-                {data.customerCode && (
-                  <Text
-                    style={{
-                      fontSize: 9,
-                      color: monoText(mode, "#64748b"),
-                      marginTop: 1,
-                    }}
-                  >
-                    Code: {data.customerCode}
-                  </Text>
-                )}
                 {data.address && (
                   <Text
                     style={{
@@ -10446,17 +10447,6 @@ export const PrimeDocument = ({
                     }}
                   >
                     Tel: {data.phone}
-                  </Text>
-                )}
-                {data.email && (
-                  <Text
-                    style={{
-                      fontSize: 9,
-                      color: monoText(mode, "#475569"),
-                      marginTop: 1,
-                    }}
-                  >
-                    Email: {data.email}
                   </Text>
                 )}
               </View>
@@ -11066,7 +11056,7 @@ export const PrimeDocument = ({
                   <Text
                     style={{ fontSize: 7, color: monoText(mode, "#64748b") }}
                   >
-                    Currency: {data.currency}
+                    Currency: {currency}
                   </Text>
                 </View>
               </View>
@@ -11150,7 +11140,7 @@ export const PrimeDocument = ({
                       textAlign: "right",
                     }}
                   >
-                    Amount ({data.currency})
+                    Amount ({currency})
                   </Text>
                 </View>
 
@@ -11370,7 +11360,7 @@ export const PrimeDocument = ({
                       fontStyle: "italic",
                     }}
                   >
-                    All amounts in {data.currency}
+                    All amounts in {currency}
                   </Text>
                 </View>
               </View>

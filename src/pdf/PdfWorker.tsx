@@ -160,9 +160,9 @@ const invoiceTestDoc = () => (
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Invoice #: INV-TEST-001</Text>
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Client: Test Client Ltd</Text>
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Date: 2025-01-15</Text>
-      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: A4 Paper × 10 — MWK 15,000.00</Text>
-      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: Toner Cartridge × 2 — MWK 12,000.00</Text>
-      <Text style={{ fontSize: 10, marginTop: 12, fontWeight: 'bold' }}>Total: MWK 27,000.00</Text>
+      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: A4 Paper × 10 — K 15,000.00</Text>
+      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: Toner Cartridge × 2 — K 12,000.00</Text>
+      <Text style={{ fontSize: 10, marginTop: 12, fontWeight: 'bold' }}>Total: K 27,000.00</Text>
     </Page>
   </RDocument>
 );
@@ -174,8 +174,8 @@ const receiptTestDoc = () => (
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Receipt #: RCP-TEST-001</Text>
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Customer: Walk-in Client</Text>
       <Text style={{ fontSize: 10, marginBottom: 4 }}>Date: 2025-01-15</Text>
-      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: Binding Service × 3 — MWK 4,500.00</Text>
-      <Text style={{ fontSize: 10, marginTop: 12, fontWeight: 'bold' }}>Total: MWK 4,500.00</Text>
+      <Text style={{ fontSize: 10, marginBottom: 4 }}>Item: Binding Service × 3 — K 4,500.00</Text>
+      <Text style={{ fontSize: 10, marginTop: 12, fontWeight: 'bold' }}>Total: K 4,500.00</Text>
     </Page>
   </RDocument>
 );

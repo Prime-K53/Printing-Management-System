@@ -15,6 +15,8 @@ export type LineDraft = {
   rate: string;
   unitCost?: string;
   itemId?: number | null;
+  variantId?: number | null;
+  variantName?: string | null;
   fulfillmentType?: 'stock' | 'custom_print';
   bomComponentCount?: number;
   depositPercent?: string;
@@ -36,6 +38,8 @@ export const emptyLine = (): LineDraft => ({
   rate: '0',
   unitCost: '',
   itemId: null,
+  variantId: null,
+  variantName: null,
   depositPercent: '0',
   preDeliveryInvoiceAllowed: false,
   printSpec: {},
@@ -66,20 +70,33 @@ export function LineEditor({ lines, onChange, onAdd, onRemove, catalogItems = []
     onChange(idx, { printSpec: { ...cur, ...patch } });
   };
   const onPickItem = (idx: number, itemIdRaw: string) => {
-    if (!itemIdRaw) { onChange(idx, { itemId: null, unitCost: '' }); return; }
+    if (!itemIdRaw) { onChange(idx, { itemId: null, variantId: null, variantName: null, unitCost: '' }); return; }
     const item = catalogItems.find((c: any) => String(c.id) === String(itemIdRaw));
     if (!item) return;
     const itemType = String(item.item_type || item.itemType || '').toLowerCase();
     const fulfillmentType = itemType === 'stationery' ? 'stock' : 'custom_print';
-    const bomCount = Number(item.bom_component_count ?? item.bomComponentCount ?? 0);
-    const resolvedUnitCost =
-      bomCount > 0 && item.bom_unit_cost != null
+    const variants: any[] = Array.isArray(item.variants) ? item.variants : [];
+    const firstVar = variants[0] ?? null;
+    const bomCount = Number(
+      firstVar
+        ? (firstVar.bomComponentCount ?? firstVar.bomLines?.length ?? item.bom_component_count ?? item.bomComponentCount ?? 0)
+        : (item.bom_component_count ?? item.bomComponentCount ?? 0)
+    );
+    const resolvedUnitCost = firstVar
+      ? Number(firstVar.bomUnitCost ?? firstVar.unit_cost ?? firstVar.cost ?? 0)
+      : bomCount > 0 && item.bom_unit_cost != null
         ? Number(item.bom_unit_cost)
         : Number(item.effective_unit_cost ?? item.effectiveUnitCost ?? item.unit_cost ?? item.unitCost ?? 0);
+    const firstVarName = firstVar ? String(firstVar.variant_name || firstVar.name || '') : null;
+    const firstVarPrice = firstVar ? Number(firstVar.sales_price ?? firstVar.salesPrice ?? 0) : 0;
     onChange(idx, {
       itemId: Number(item.id),
-      description: item.name || item.description || lines[idx].description,
-      rate: String(item.sales_price ?? item.salesPrice ?? item.unit_cost ?? item.unitCost ?? 0),
+      variantId: firstVar ? Number(firstVar.id) : null,
+      variantName: firstVarName,
+      description: firstVarName
+        ? `${item.name || item.description} — ${firstVarName}`
+        : (item.name || item.description || lines[idx].description),
+      rate: String(firstVarPrice > 0 ? firstVarPrice : (item.sales_price ?? item.salesPrice ?? item.unit_cost ?? item.unitCost ?? 0)),
       unitCost: Number.isFinite(resolvedUnitCost) ? String(resolvedUnitCost) : '',
       fulfillmentType,
       bomComponentCount: bomCount,
@@ -91,15 +108,23 @@ export function LineEditor({ lines, onChange, onAdd, onRemove, catalogItems = []
         const selected = catalogItems.find((c: any) => String(c.id) === String(l.itemId ?? ''));
         const itemType = String(selected?.item_type || selected?.itemType || '').toLowerCase();
         const fulfillmentType = l.fulfillmentType || (itemType === 'stationery' ? 'stock' : 'custom_print');
-        const bomCount = Number(selected?.bom_component_count ?? selected?.bomComponentCount ?? l.bomComponentCount ?? 0);
+        const variants: any[] = Array.isArray(selected?.variants) ? selected.variants : [];
+        const selectedVar = l.variantId ? variants.find((v: any) => Number(v.id) === Number(l.variantId)) : null;
+        const bomCount = Number(
+          selectedVar
+            ? (selectedVar.bomComponentCount ?? selectedVar.bomLines?.length ?? selected?.bom_component_count ?? selected?.bomComponentCount ?? l.bomComponentCount ?? 0)
+            : (selected?.bom_component_count ?? selected?.bomComponentCount ?? l.bomComponentCount ?? 0)
+        );
         const unitCostVal =
           l.unitCost !== undefined && l.unitCost !== ''
             ? Number(l.unitCost)
-            : selected
-              ? bomCount > 0 && selected.bom_unit_cost != null
-                ? Number(selected.bom_unit_cost)
-                : Number(selected.effective_unit_cost ?? selected.effectiveUnitCost ?? selected.unit_cost ?? selected.unitCost ?? 0)
-              : null;
+            : selectedVar
+              ? Number(selectedVar.bomUnitCost ?? selectedVar.unit_cost ?? selectedVar.cost ?? 0)
+              : selected
+                ? bomCount > 0 && selected.bom_unit_cost != null
+                  ? Number(selected.bom_unit_cost)
+                  : Number(selected.effective_unit_cost ?? selected.effectiveUnitCost ?? selected.unit_cost ?? selected.unitCost ?? 0)
+                : null;
         const rateVal = Number(l.rate || 0);
         const unitProfit = unitCostVal != null && Number.isFinite(unitCostVal) ? rateVal - unitCostVal : null;
         const marginPct = unitProfit != null && rateVal > 0 ? (unitProfit / rateVal) * 100 : null;
@@ -120,6 +145,37 @@ export function LineEditor({ lines, onChange, onAdd, onRemove, catalogItems = []
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+            {variants.length > 0 && selected && (
+              <div>
+                <select
+                  aria-label={`Variant for revision line ${i + 1}`}
+                  value={l.variantId ? String(l.variantId) : ''}
+                  onChange={e => {
+                    const picked = variants.find((v: any) => String(v.id) === e.target.value);
+                    if (!picked) return;
+                    const vName = String(picked.variant_name || picked.name || '');
+                    const vPrice = Number(picked.sales_price ?? picked.salesPrice ?? 0);
+                    const vCost = Number(picked.bomUnitCost ?? picked.unit_cost ?? picked.cost ?? 0);
+                    const vBom = Number(picked.bomComponentCount ?? picked.bomLines?.length ?? bomCount);
+                    onChange(i, {
+                      variantId: Number(picked.id),
+                      variantName: vName,
+                      description: `${selected.name || selected.description} — ${vName}`,
+                      rate: String(vPrice > 0 ? vPrice : (selected.sales_price ?? selected.salesPrice ?? 0)),
+                      unitCost: Number.isFinite(vCost) ? String(vCost) : '',
+                      bomComponentCount: vBom,
+                    });
+                  }}
+                  className="app-input max-w-xs text-2xs"
+                >
+                  {variants.map((v: any) => (
+                    <option key={v.id} value={String(v.id)}>
+                      {v.variant_name || v.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1 text-2xs">
               <span className={`rounded px-1.5 py-0.5 font-semibold ${fulfillmentType === 'stock' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' : 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300'}`}>{fulfillmentType === 'stock' ? 'Stock' : 'Custom Print'}</span>
               {fulfillmentType === 'stock' ? (

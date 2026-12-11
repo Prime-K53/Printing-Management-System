@@ -132,7 +132,10 @@ export const PreviewModal = ({
       date: (r.date || r.invoiceDate || r.issueDate || '') as string,
       dueDate: (r.dueDate || r.due_date || '') as string,
       total: (r.total || r.totalAmount || r.grandTotal || '') as string | number,
-      currency: (r.currency || 'MWK') as string,
+      currency: (() => {
+        const rawCur = String(r.currency || r.currencyCode || 'K').trim();
+        return rawCur.toUpperCase() === 'MWK' ? 'K' : rawCur;
+      })(),
     };
   }, [data, type]);
 

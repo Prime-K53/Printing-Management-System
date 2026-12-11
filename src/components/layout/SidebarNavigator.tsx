@@ -1,60 +1,51 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
 import { STOCKED_ITEM_TYPES } from '../../types/accounting';
 import { canAccessView } from '../../config/viewPermissions';
 import {
-  GitMerge,
-  LayoutDashboard,
-  LayoutGrid,
-  FileText,
-  Users,
-  Building2,
-  Receipt,
-  Landmark,
-  Archive,
-  Scale,
-  Package,
-  BadgeDollarSign,
-  FileCheck2,
-  Percent,
-  BookOpen,
-  BarChart3,
-  Sparkles,
-  Settings,
-  ShieldCheck,
-  Printer,
-  FileSpreadsheet,
-  Calculator,
-  FolderOpen,
-  ClipboardCheck,
-  Zap,
-  TrendingUp,
-  Truck,
-  Wrench,
-  Calendar,
-  Activity,
-  Bell,
-  Megaphone,
+  SIDEBAR_DEFAULT_COLLAPSED_GROUPS,
+  SIDEBAR_ITEM_BY_ID,
+  SIDEBAR_NAV_GROUPS,
+  type SidebarNavGroup,
+  type SidebarNavItem,
+} from '../../config/sidebarNavigation';
+import {
   ChevronDown,
-  Search,
-  Plus,
   Coins,
-  Scale as ScaleIcon,
+  FileSpreadsheet,
+  FileText,
+  Landmark,
+  Plus,
+  Receipt,
+  Scale,
+  Search,
   X,
 } from 'lucide-react';
 
-interface NavItem {
-  id: string;
-  label: string;
-  icon: React.ElementType;
-  count?: string | number;
-  countTone?: string;
+type BadgeCounts = Record<string, number | null | undefined>;
+
+const COLLAPSED_GROUPS_STORAGE_KEY = 'nexus.sidebar.collapsedGroups.v1';
+const RECENT_STORAGE_KEY = 'nexus.sidebar.recent.v1';
+const RECENT_LIMIT = 5;
+
+function readStoredStringArray(key: string): string[] | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter(v => typeof v === 'string') : null;
+  } catch {
+    return null;
+  }
 }
 
-interface NavGroup {
-  groupTitle: string;
-  items: NavItem[];
+function storeStringArray(key: string, values: string[]) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(values));
+  } catch {
+    // Storage unavailable (private mode / quota) — navigation still works.
+  }
 }
 
 export const SidebarNavigator: React.FC = () => {
@@ -67,7 +58,6 @@ export const SidebarNavigator: React.FC = () => {
     quickPrintJobs,
     examPapers,
     printingContracts,
-    companyProfile,
     setIsNewInvoiceOpen,
     setIsReceivePaymentOpen,
     setIsEnterBillOpen,
@@ -76,13 +66,28 @@ export const SidebarNavigator: React.FC = () => {
     isSidebarCollapsed,
     isMobileDrawerOpen,
     setIsMobileDrawerOpen,
-    activeFinancialYear,
-    activeFinancialYearId,
   } = useAccounting();
-  const { activeCompany, permissions } = useAuth();
-  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState(false);
-  const quickMenuRef = useRef<HTMLDivElement>(null);
+  const { permissions } = useAuth();
 
+  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState(false);
+  const [quickActiveIndex, setQuickActiveIndex] = useState(0);
+  const quickMenuRef = useRef<HTMLDivElement>(null);
+  const quickButtonRef = useRef<HTMLButtonElement>(null);
+  const quickItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const [filter, setFilter] = useState('');
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const navScrollRef = useRef<HTMLElement>(null);
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
+    const stored = readStoredStringArray(COLLAPSED_GROUPS_STORAGE_KEY);
+    return new Set(stored ?? SIDEBAR_DEFAULT_COLLAPSED_GROUPS);
+  });
+  const [recentIds, setRecentIds] = useState<string[]>(() => readStoredStringArray(RECENT_STORAGE_KEY) ?? []);
+  const [serverBadges, setServerBadges] = useState<BadgeCounts>({});
+  const [flyout, setFlyout] = useState<{ title: string; items: SidebarNavItem[]; top: number } | null>(null);
+
+  // ── Quick Action menu: outside-click / Escape close (focus returns to the pill) ──
   useEffect(() => {
     if (!isQuickMenuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -91,41 +96,94 @@ export const SidebarNavigator: React.FC = () => {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsQuickMenuOpen(false);
+      if (e.key === 'Escape') {
+        setIsQuickMenuOpen(false);
+        quickButtonRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
+    // Land focus on the first action so keyboard users can arrow through the menu.
+    const focusTimer = window.setTimeout(() => quickItemRefs.current[0]?.focus(), 0);
     return () => {
+      window.clearTimeout(focusTimer);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
   }, [isQuickMenuOpen]);
 
-  // Financial period shown in the sidebar footer, derived from the same
-  // company profile the settings screen maintains (no second source of truth).
-  const fiscalStartMonth = companyProfile.fiscalYearStartMonth || 1;
-  const fiscalNow = new Date();
-  const fiscalStartYear =
-    fiscalNow.getMonth() + 1 < fiscalStartMonth ? fiscalNow.getFullYear() - 1 : fiscalNow.getFullYear();
-  const fiscalMonthName = new Intl.DateTimeFormat('en', { month: 'long' }).format(
-    new Date(2020, fiscalStartMonth - 1, 1)
-  );
-  const companyName = activeCompany?.name?.trim() || 'Company';
+  // ── Persist group collapse choices ──────────────────────────────────────────
+  useEffect(() => {
+    storeStringArray(COLLAPSED_GROUPS_STORAGE_KEY, [...collapsedGroups]);
+  }, [collapsedGroups]);
+
+  // ── Recent views (most-recent first, deduped, permission-checked at render) ──
+  useEffect(() => {
+    if (!SIDEBAR_ITEM_BY_ID.has(currentView)) return;
+    setRecentIds(prev => {
+      if (prev[0] === currentView) return prev;
+      const next = [currentView, ...prev.filter(id => id !== currentView)].slice(0, RECENT_LIMIT);
+      storeStringArray(RECENT_STORAGE_KEY, next);
+      return next;
+    });
+  }, [currentView]);
+
+  // ── Server badge counts (local counts remain the fallback) ──────────────────
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/navigation/badges', { credentials: 'include' });
+        if (!res.ok) return;
+        const payload = (await res.json()) as { badges?: BadgeCounts };
+        if (!cancelled && payload.badges) setServerBadges(payload.badges);
+      } catch {
+        // Offline / older server — local counts still render.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentView]);
+
+  // ── "/" focuses the filter when not already typing somewhere ────────────────
+  useEffect(() => {
+    if (isSidebarCollapsed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      e.preventDefault();
+      filterInputRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isSidebarCollapsed]);
+
+  // ── Keep the active item visible when navigation happens elsewhere ─────────
+  useEffect(() => {
+    if (filter.trim()) return;
+    const root = navScrollRef.current;
+    if (!root) return;
+    try {
+      const el = root.querySelector<HTMLElement>(`[data-nav-id="${CSS.escape(currentView)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    } catch {
+      // jsdom / older engines: scrolling the active item is a nicety only.
+    }
+  }, [currentView, isSidebarCollapsed, filter]);
 
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-
-  const [filter, setFilter] = useState('');
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
 
   // Accessible drawer behaviour: focus moves into the dialog, Tab is trapped,
   // background scrolling is locked, and focus returns to the header trigger.
   useEffect(() => {
     if (!isMobileDrawerOpen) return;
 
-    // Prefer the header toggle: programmatic opens leave focus elsewhere, and
-    // focus must land back on the control that owns the drawer.
     const opener = document.querySelector<HTMLElement>('[data-header-nav-toggle]');
     restoreFocusRef.current =
       opener ??
@@ -171,161 +229,82 @@ export const SidebarNavigator: React.FC = () => {
     };
   }, [isMobileDrawerOpen]);
 
-  const openInvoicesCount = invoices.filter(i => i.status !== 'paid').length;
-  const openBillsCount = bills.filter(b => b.status === 'open').length;
-  const lowStockCount = inventoryItems.filter(
-    i => STOCKED_ITEM_TYPES.includes(i.type) && i.onHand <= i.reorderPoint
-  ).length;
-  const readyExamsCount = examPapers.filter(p => p.status === 'completed').length;
-  const activeContractsCount = printingContracts.filter(c => c.status === 'active').length;
+  // Local badge fallbacks derived from already-loaded collections.
+  const localBadges = useMemo<BadgeCounts>(
+    () => ({
+      openInvoices: invoices.filter(
+        i => !['paid', 'voided', 'cancelled', 'written_off'].includes(i.status as string)
+      ).length,
+      openBills: bills.filter(b => b.status === 'open').length,
+      lowStock: inventoryItems.filter(
+        i => STOCKED_ITEM_TYPES.includes(i.type) && i.onHand <= i.reorderPoint
+      ).length,
+      readyExams: examPapers.filter(p => p.status === 'completed').length,
+      activeContracts: printingContracts.filter(c => c.status === 'active').length,
+      activeQuickJobs: quickPrintJobs.length,
+      unreadNotifications: undefined,
+    }),
+    [invoices, bills, inventoryItems, examPapers, printingContracts, quickPrintJobs]
+  );
 
-  const navGroups: NavGroup[] = [
-    {
-      groupTitle: 'Workflow & Insights',
-      items: [
-        { id: 'workflow', label: 'Flow Navigator', icon: GitMerge },
-        { id: 'dashboard', label: 'Executive Dashboard', icon: LayoutDashboard },
-        { id: 'documents', label: 'All Documents', icon: FolderOpen },
-      ],
+  const badgeValueFor = useCallback(
+    (item: SidebarNavItem): number | undefined => {
+      if (!item.badgeKey) return undefined;
+      const fromServer = serverBadges[item.badgeKey];
+      if (typeof fromServer === 'number') return fromServer;
+      const local = localBadges[item.badgeKey];
+      return typeof local === 'number' ? local : undefined;
     },
-    {
-      groupTitle: 'Customers & Sales',
-      items: [
-        {
-          id: 'invoices',
-          label: 'Invoices & A/R',
-          icon: FileText,
-          count: openInvoicesCount > 0 ? openInvoicesCount : undefined,
-          countTone: 'text-blue-600 dark:text-blue-400',
-        },
-        { id: 'customers', label: 'Customer Center', icon: Users },
-        { id: 'quotes', label: 'Quotations', icon: FileText },
-        { id: 'sales-orders', label: 'Sales Orders', icon: FileText },
-        { id: 'delivery-notes', label: 'Delivery Notes (POD)', icon: Truck },
-        { id: 'delivery-fleet', label: 'Delivery & Fleet', icon: Truck },
-        { id: 'customer-statement', label: 'Customer Statements', icon: FileText },
-        { id: 'smart-operations', label: 'Smart Operations', icon: Zap },
-      ],
-    },
-    {
-      groupTitle: 'Vendors & Expenses',
-      items: [
-        {
-          id: 'bills',
-          label: 'Bills & A/P',
-          icon: Receipt,
-          count: openBillsCount > 0 ? openBillsCount : undefined,
-          countTone: 'text-amber-600 dark:text-amber-400',
-        },
-        { id: 'vendors', label: 'Vendor Center', icon: Building2 },
-      ],
-    },
-    {
-      groupTitle: 'Banking & Ledger',
-      items: [
-        { id: 'banking', label: 'Check Register', icon: Landmark },
-        { id: 'reconciliation', label: 'Bank Reconciliation', icon: Scale },
-        { id: 'fixed-assets', label: 'Fixed Assets', icon: Archive },
-        { id: 'accounts', label: 'Chart of Accounts', icon: BookOpen },
-      ],
-    },
-    {
-      groupTitle: 'Printing Operations & Contracts',
-      items: [
-        {
-          id: 'quick-print',
-          label: 'Quick Photocopy & Print',
-          icon: Calculator,
-          count: quickPrintJobs.length > 0 ? quickPrintJobs.length : undefined,
-          countTone: 'text-blue-600 dark:text-blue-400',
-        },
-        {
-          id: 'production-schedule',
-          label: 'Production Schedule',
-          icon: LayoutGrid,
-        },
-        { id: 'work-orders', label: 'Work Orders', icon: Wrench },
-        {
-          id: 'examinations',
-          label: 'Examination Module',
-          icon: Printer,
-          count: readyExamsCount > 0 ? `${readyExamsCount} ready` : undefined,
-          countTone: 'text-emerald-600 dark:text-emerald-400',
-        },
-        {
-          id: 'contracts',
-          label: 'Printing Contracts',
-          icon: FileSpreadsheet,
-          count: activeContractsCount > 0 ? activeContractsCount : undefined,
-          countTone: 'text-indigo-600 dark:text-indigo-400',
-        },
-        {
-          id: 'inventory',
-          label: 'Inventory & BOM Catalog',
-          icon: Package,
-          count: lowStockCount > 0 ? `${lowStockCount} low` : undefined,
-          countTone: 'text-rose-600 dark:text-rose-400',
-        },
-        {
-          id: 'inventory-operations',
-          label: 'Inventory Operations',
-          icon: Package,
-        },
-      ],
-    },
-    {
-      groupTitle: 'Payroll & Compliance',
-      items: [
-        { id: 'payroll', label: 'Payroll Center', icon: BadgeDollarSign },
-        { id: 'leave-management', label: 'Leave & Absences', icon: Calendar },
-        { id: 'salary-advances', label: 'Salary Advances', icon: BadgeDollarSign },
-        { id: 'deduction-rules', label: 'Deduction Rules', icon: FileCheck2 },
-        { id: 'tax-forms', label: 'Tax Forms (PAYE / P45)', icon: FileCheck2 },
-        { id: 'tax-codes', label: 'Tax Codes & Rates', icon: Percent },
-        { id: 'consent-management', label: 'Consent Management', icon: ShieldCheck },
-        { id: 'communications-inbox', label: 'Communications Inbox', icon: Megaphone },
-        { id: 'notifications', label: 'Notification Centre', icon: Bell },
-      ],
-    },
-    {
-      groupTitle: 'Analytics & Administration',
-      items: [
-        { id: 'reports', label: 'Financial Reports', icon: BarChart3 },
-        { id: 'bi-dashboard', label: 'BI Dashboard', icon: BarChart3 },
-        { id: 'sales-trends', label: 'Sales Trends', icon: TrendingUp },
-        { id: 'kpi-scorecard', label: 'KPI Scorecard', icon: BarChart3 },
-        { id: 'finance-controls', label: 'Finance Controls', icon: ClipboardCheck },
-        { id: 'system-admin', label: 'System Administration', icon: Settings },
-        { id: 'ai-agent', label: 'AI Assistant', icon: Sparkles },
-        { id: 'access-control', label: 'Users & Multi-Company', icon: ShieldCheck },
-        { id: 'settings', label: 'Master Settings Centre', icon: Settings },
-      ],
-    },
-  ];
+    [localBadges, serverBadges]
+  );
 
-  // Only surface modules the signed-in role can actually open. The route guard in
-  // App.tsx is the backstop; this keeps the navigation coherent with it.
-  const visibleNavGroups: NavGroup[] = navGroups
-    .map(group => ({
-      ...group,
-      items: group.items.filter(item => canAccessView(item.id, permissions)),
-    }))
-    .filter(group => group.items.length > 0);
+  const visibleNavGroups: SidebarNavGroup[] = useMemo(
+    () =>
+      SIDEBAR_NAV_GROUPS
+        .map(group => ({
+          ...group,
+          items: group.items.filter(item => canAccessView(item.id, permissions)),
+        }))
+        .filter(group => group.items.length > 0),
+    [permissions]
+  );
 
   const query = filter.trim().toLowerCase();
+  const isFiltering = query.length > 0;
 
   const filteredGroups = useMemo(() => {
-    if (!query) return visibleNavGroups;
+    if (!isFiltering) return visibleNavGroups;
     return visibleNavGroups
-      .map(group => ({
-        ...group,
-        items: group.items.filter(item => item.label.toLowerCase().includes(query)),
-      }))
+      .map(group => {
+        const groupMatches = group.groupTitle.toLowerCase().includes(query);
+        return {
+          ...group,
+          items: groupMatches
+            ? group.items
+            : group.items.filter(
+                item =>
+                  item.label.toLowerCase().includes(query) ||
+                  item.aliases?.some(alias => alias.toLowerCase().includes(query))
+              ),
+        };
+      })
       .filter(group => group.items.length > 0);
-  }, [visibleNavGroups, query]);
+  }, [visibleNavGroups, isFiltering, query]);
+
+  const recentItems = useMemo(() => {
+    if (isFiltering) return [];
+    const visible = new Set(visibleNavGroups.flatMap(g => g.items.map(i => i.id)));
+    return recentIds
+      .filter(id => visible.has(id) && id !== currentView)
+      .map(id => SIDEBAR_ITEM_BY_ID.get(id))
+      .filter((item): item is SidebarNavItem => Boolean(item))
+      .slice(0, RECENT_LIMIT);
+  }, [isFiltering, recentIds, visibleNavGroups, currentView]);
 
   const allCollapsed =
-    filteredGroups.length > 0 && filteredGroups.every(group => collapsedGroups.has(group.groupTitle));
+    filteredGroups.length > 0 &&
+    !isFiltering &&
+    filteredGroups.every(group => collapsedGroups.has(group.groupTitle));
 
   const toggleGroup = (title: string) => {
     setCollapsedGroups(prev => {
@@ -337,14 +316,14 @@ export const SidebarNavigator: React.FC = () => {
   };
 
   const toggleAll = () => {
+    if (isFiltering) return;
     setCollapsedGroups(prev => {
-      if (filteredGroups.every(group => prev.has(group.groupTitle))) {
-        const next = new Set(prev);
-        filteredGroups.forEach(group => next.delete(group.groupTitle));
-        return next;
-      }
       const next = new Set(prev);
-      filteredGroups.forEach(group => next.add(group.groupTitle));
+      if (filteredGroups.every(group => prev.has(group.groupTitle))) {
+        filteredGroups.forEach(group => next.delete(group.groupTitle));
+      } else {
+        filteredGroups.forEach(group => next.add(group.groupTitle));
+      }
       return next;
     });
   };
@@ -352,6 +331,7 @@ export const SidebarNavigator: React.FC = () => {
   const handleNavClick = (id: string) => {
     setCurrentView(id);
     setIsMobileDrawerOpen(false);
+    setFlyout(null);
   };
 
   const sidebarQuickItems = [
@@ -360,16 +340,103 @@ export const SidebarNavigator: React.FC = () => {
     { label: 'Receive Payment', icon: Receipt, tone: 'text-emerald-600 dark:text-emerald-400', action: () => setIsReceivePaymentOpen(true) },
     { label: 'Enter Bill', icon: FileText, tone: 'text-rose-600 dark:text-rose-400', action: () => setIsEnterBillOpen(true) },
     { label: 'Write Check', icon: Landmark, tone: 'text-sky-600 dark:text-sky-400', action: () => setIsWriteCheckOpen(true) },
-    { label: 'Bank Reconcile', icon: ScaleIcon, tone: 'text-brand-600 dark:text-brand-400', action: () => setCurrentView('reconciliation') },
+    { label: 'Bank Reconcile', icon: Scale, tone: 'text-brand-600 dark:text-brand-400', action: () => setCurrentView('reconciliation') },
   ];
 
+  const onQuickMenuKeyDown = (e: React.KeyboardEvent) => {
+    const count = sidebarQuickItems.length;
+    const focusAt = (idx: number) => {
+      const wrapped = ((idx % count) + count) % count;
+      setQuickActiveIndex(wrapped);
+      quickItemRefs.current[wrapped]?.focus();
+    };
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      focusAt(quickActiveIndex + 1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusAt(quickActiveIndex - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      focusAt(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      focusAt(count - 1);
+    } else if (e.key === 'Tab') {
+      setIsQuickMenuOpen(false);
+    }
+  };
+
+  const openFlyout = (group: SidebarNavGroup, anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect();
+    const top = Math.max(8, Math.min(rect.top, window.innerHeight - 340));
+    setFlyout({ title: group.groupTitle, items: group.items, top });
+  };
+
+  const renderNavItem = (item: SidebarNavItem, collapsed: boolean, group?: SidebarNavGroup) => {
+    const Icon = item.icon;
+    const isActive = currentView === item.id;
+    const badge = badgeValueFor(item);
+    const hasBadge = badge !== undefined && badge > 0;
+    const badgeText = hasBadge
+      ? item.badgeSuffix
+        ? `${badge} ${item.badgeSuffix}`
+        : badge > 99
+          ? '99+'
+          : String(badge)
+      : undefined;
+    const ariaLabel = hasBadge
+      ? `${item.label}: ${badge} ${item.badgeAriaSuffix ?? item.badgeSuffix ?? 'items'}`
+      : item.label;
+
+    return (
+      <button
+        key={item.id}
+        type="button"
+        data-nav-id={item.id}
+        onClick={() => handleNavClick(item.id)}
+        onMouseEnter={e => {
+          if (collapsed && group) openFlyout(group, e.currentTarget);
+        }}
+        onFocus={e => {
+          if (collapsed && group) openFlyout(group, e.currentTarget);
+        }}
+        title={collapsed ? item.label : undefined}
+        aria-current={isActive ? 'page' : undefined}
+        aria-label={ariaLabel}
+        className={`nav-item ${collapsed ? 'nav-item-collapsed' : ''} ${isActive ? 'nav-item-active' : ''}`}
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="relative shrink-0">
+            <Icon className="nav-icon" />
+            {collapsed && hasBadge && <span className="nav-count-dot" aria-hidden="true" />}
+          </span>
+          {!collapsed && <span className="truncate">{item.label}</span>}
+        </div>
+
+        {!collapsed && badgeText && (
+          <span
+            className={`nav-count ${isActive ? 'nav-count-active' : item.badgeTone ? `nav-count-${item.badgeTone}` : ''}`.trim()}
+            aria-hidden="true"
+          >
+            {badgeText}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   const sidebarContent = (collapsed: boolean) => (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" onMouseLeave={() => collapsed && setFlyout(null)}>
       {/* PrimeERP Gold Quick Action pill */}
       <div ref={quickMenuRef} className={`sidebar-quick-wrap ${collapsed ? 'is-collapsed' : ''}`}>
         <button
+          ref={quickButtonRef}
           type="button"
-          onClick={() => setIsQuickMenuOpen(v => !v)}
+          onClick={() => {
+            setQuickActiveIndex(0);
+            setIsQuickMenuOpen(v => !v);
+          }}
           aria-expanded={isQuickMenuOpen}
           aria-haspopup="menu"
           title={collapsed ? 'Quick Action' : undefined}
@@ -383,18 +450,29 @@ export const SidebarNavigator: React.FC = () => {
         </button>
 
         {isQuickMenuOpen && (
-          <div role="menu" aria-label="Quick Actions" className="sidebar-quick-menu">
+          <div
+            role="menu"
+            aria-label="Quick Actions"
+            className="sidebar-quick-menu"
+            onKeyDown={onQuickMenuKeyDown}
+          >
             <div className="sidebar-quick-accent" aria-hidden="true" />
             <div className="sidebar-quick-heading">Quick Actions</div>
             <div className="sidebar-quick-list">
-              {sidebarQuickItems.map(item => {
+              {sidebarQuickItems.map((item, idx) => {
                 const QIcon = item.icon;
                 return (
                   <button
                     key={item.label}
+                    ref={el => {
+                      quickItemRefs.current[idx] = el;
+                    }}
                     type="button"
                     role="menuitem"
+                    tabIndex={idx === quickActiveIndex ? 0 : -1}
                     className="sidebar-quick-item"
+                    onMouseEnter={() => setQuickActiveIndex(idx)}
+                    onFocus={() => setQuickActiveIndex(idx)}
                     onClick={() => {
                       item.action();
                       setIsQuickMenuOpen(false);
@@ -411,17 +489,66 @@ export const SidebarNavigator: React.FC = () => {
         )}
       </div>
 
-      <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-3" aria-label="Workspace navigation">
+      {/* Module filter (expanded sidebar only; styles in shell.css .sidebar-filter) */}
+      {!collapsed && (
+        <div className="sidebar-filter">
+          <Search className="sidebar-filter-icon" aria-hidden="true" />
+          <input
+            ref={filterInputRef}
+            type="text"
+            className="sidebar-filter-input"
+            placeholder="Filter modules…  ( / )"
+            aria-label="Filter navigation modules"
+            value={filter}
+            onChange={e => setFilter(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                setFilter('');
+                e.currentTarget.blur();
+              }
+            }}
+          />
+          {filter && (
+            <button
+              type="button"
+              className="sidebar-filter-clear"
+              aria-label="Clear module filter"
+              onClick={() => {
+                setFilter('');
+                filterInputRef.current?.focus();
+              }}
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
+      <nav
+        ref={navScrollRef}
+        className="flex-1 space-y-1 overflow-y-auto px-2 py-3"
+        aria-label="Workspace navigation"
+      >
+        {!collapsed && recentItems.length > 0 && (
+          <div className="nav-group">
+            <div className="nav-group-label" aria-hidden="true">
+              <span className="truncate">Recent</span>
+            </div>
+            {recentItems.map(item => renderNavItem(item, false))}
+          </div>
+        )}
+
         {filteredGroups.map(group => {
-          const isGroupCollapsed = !collapsed && collapsedGroups.has(group.groupTitle);
+          const isGroupCollapsed = !collapsed && !isFiltering && collapsedGroups.has(group.groupTitle);
           return (
             <div key={group.groupTitle} className="nav-group">
               {!collapsed ? (
                 <button
                   type="button"
                   className="nav-group-label"
-                  onClick={() => toggleGroup(group.groupTitle)}
+                  onClick={() => !isFiltering && toggleGroup(group.groupTitle)}
                   aria-expanded={!isGroupCollapsed}
+                  disabled={isFiltering}
                 >
                   <span className="truncate">{group.groupTitle}</span>
                   <ChevronDown
@@ -432,38 +559,7 @@ export const SidebarNavigator: React.FC = () => {
               ) : null}
 
               {!isGroupCollapsed
-                ? group.items.map(item => {
-                    const Icon = item.icon;
-                    const isActive = currentView === item.id;
-
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => handleNavClick(item.id)}
-                        title={collapsed ? item.label : undefined}
-                        aria-current={isActive ? 'page' : undefined}
-                        aria-label={item.label}
-                        className={`nav-item ${collapsed ? 'nav-item-collapsed' : ''} ${
-                          isActive ? 'nav-item-active' : ''
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <Icon className="nav-icon" />
-                          {!collapsed && <span className="truncate">{item.label}</span>}
-                        </div>
-
-                        {!collapsed && item.count !== undefined && (
-                          <span
-                            className={`nav-count ${
-                              isActive ? 'nav-count-active' : item.countTone || ''
-                            }`.trim()}
-                          >
-                            {item.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })
+                ? group.items.map(item => renderNavItem(item, collapsed, group))
                 : null}
             </div>
           );
@@ -476,35 +572,47 @@ export const SidebarNavigator: React.FC = () => {
         ) : null}
       </nav>
 
-      {!collapsed && filteredGroups.length > 1 ? (
+      {/* Collapsed-mode group flyout (fixed positioning escapes the scroll clip) */}
+      {collapsed && flyout && (
+        <div
+          className="sidebar-flyout"
+          style={{ top: flyout.top }}
+          onMouseEnter={() => setFlyout(f => f)}
+          onMouseLeave={() => setFlyout(null)}
+        >
+          <div className="sidebar-flyout-title">{flyout.title}</div>
+          {flyout.items.map(item => {
+            const FIcon = item.icon;
+            const isActive = currentView === item.id;
+            const badge = badgeValueFor(item);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`sidebar-flyout-item ${isActive ? 'is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => handleNavClick(item.id)}
+              >
+                <FIcon className="nav-icon" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+                {badge !== undefined && badge > 0 && (
+                  <span
+                    className={`nav-count ${isActive ? 'nav-count-active' : item.badgeTone ? `nav-count-${item.badgeTone}` : ''}`.trim()}
+                  >
+                    {item.badgeSuffix ? `${badge} ${item.badgeSuffix}` : badge > 99 ? '99+' : badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {!collapsed && filteredGroups.length > 1 && !isFiltering ? (
         <div className="sidebar-foot">
           <button type="button" className="sidebar-foot-btn" onClick={toggleAll}>
             {allCollapsed ? 'Expand all groups' : 'Collapse all groups'}
           </button>
-        </div>
-      ) : null}
-
-      {!collapsed ? (
-        <div
-          className="sidebar-company"
-          title={
-            activeFinancialYear
-              ? `${companyName} · ${activeFinancialYear.label} (${activeFinancialYear.startDate} to ${activeFinancialYear.endDate})`
-              : `${companyName} · Fiscal year starts ${fiscalMonthName}`
-          }
-          aria-label={`${companyName}, ${activeFinancialYear ? activeFinancialYear.label : `fiscal year ${fiscalStartYear}`}`}
-        >
-          <Building2 className="sidebar-company-icon" aria-hidden="true" />
-          <span className="sidebar-company-copy">
-            <span className="sidebar-company-name">{companyName}</span>
-            <span className="sidebar-company-fy">
-              {activeFinancialYearId === 'all'
-                ? 'All Financial Years'
-                : activeFinancialYear
-                  ? `Year ${activeFinancialYear.yearNumber} · ${activeFinancialYear.code}`
-                  : `FY ${fiscalStartYear}`}
-            </span>
-          </span>
         </div>
       ) : null}
     </div>
@@ -516,7 +624,7 @@ export const SidebarNavigator: React.FC = () => {
       <aside
         id="app-navigation-sidebar"
         aria-label="Main navigation"
-        className={`app-sidebar no-print hidden shrink-0 flex-col overflow-y-auto transition-colors select-none lg:flex ${
+        className={`app-sidebar no-print hidden shrink-0 flex-col overflow-y-auto transition-[width] duration-200 ease-out select-none lg:flex ${
           isSidebarCollapsed ? 'w-[56px]' : 'w-[248px]'
         }`}
       >

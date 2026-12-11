@@ -1579,6 +1579,65 @@
   color: #ffffff;
 }
 
+/* Collapsed-rail badge dot (count itself is in the flyout / aria-label) */
+.nav-count-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--sidebar-active-indicator);
+  box-shadow: 0 0 0 2px var(--sidebar-bg);
+}
+
+/* Collapsed-rail group flyout (fixed so the sidebar scroll area cannot clip it) */
+.sidebar-flyout {
+  position: fixed;
+  left: 64px;
+  z-index: 60;
+  width: 240px;
+  max-width: calc(100vw - 76px);
+  padding: 6px;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 12px;
+  background: var(--sidebar-bg);
+  box-shadow: 0 18px 40px rgba(2, 24, 21, 0.45);
+  color: var(--sidebar-fg);
+}
+
+.sidebar-flyout-title {
+  padding: 6px 10px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sidebar-fg-muted);
+}
+
+.sidebar-flyout-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--sidebar-fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-flyout-item:hover {
+  background: var(--sidebar-hover);
+}
+
+.sidebar-flyout-item.is-active {
+  background: var(--sidebar-active-bg);
+  color: var(--sidebar-active-fg);
+  box-shadow: inset 3px 0 0 var(--sidebar-active-indicator);
+}
+
 .sidebar-empty {
   padding: 20px 12px;
   text-align: center;

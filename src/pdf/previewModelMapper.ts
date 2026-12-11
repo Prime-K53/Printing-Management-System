@@ -46,7 +46,8 @@ export function mapPreviewModelToPrimeDoc(doc: DocumentPreviewModel): {
   const type = mapKindToDocType(doc.kind);
   if (!type) return null;
 
-  const currency = doc.currencyCode || doc.company.currency || 'K';
+  const rawCurrency = String(doc.currencyCode || doc.company.currency || 'K').trim();
+  const currency = rawCurrency.toUpperCase() === 'MWK' ? 'K' : rawCurrency;
   const totals = doc.totals || ({} as DocumentPreviewModel['totals']);
 
   // POS counter receipts render with the dedicated thermal POS_RECEIPT layout.
@@ -57,6 +58,10 @@ export function mapPreviewModelToPrimeDoc(doc: DocumentPreviewModel): {
       receiptNumber: doc.documentNumber,
       date: doc.documentDate,
       customerName: doc.counterparty?.name || '',
+      address: doc.counterparty?.address || '',
+      phone: doc.counterparty?.phone || '',
+      customerAddress: doc.counterparty?.address || '',
+      customerPhone: doc.counterparty?.phone || '',
       // Receipt validation requires a cashier name; legacy orders whose
       // creator account was deleted have none — match the renderer's
       // existing "System User" display fallback instead of failing preview.
@@ -126,7 +131,9 @@ export function mapPreviewModelToPrimeDoc(doc: DocumentPreviewModel): {
     vendorTaxId: type === 'BILL' || type === 'PO' ? doc.counterparty?.taxId : undefined,
     customerCode: doc.counterparty?.accountCode,
     address: doc.counterparty?.address || '',
+    customerAddress: doc.counterparty?.address || '',
     phone: doc.counterparty?.phone || '',
+    customerPhone: doc.counterparty?.phone || '',
     email: doc.counterparty?.email || '',
     reason: doc.notes || '',
     status: doc.status,

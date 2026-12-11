@@ -115,6 +115,22 @@ export async function getInventoryItemDetail(
     [companyId, id]
   );
 
+  const variantList = await Promise.all(
+    variants.rows.map(async (v: any) => {
+      if (!['printed_product', 'printing_service'].includes(String(item.item_type))) {
+        return { ...v, bom: [], bom_component_count: 0 };
+      }
+      const vBom = await resolveAuthoritativeBom(tx, companyId, id, 'HALF_EVEN', Number(v.id));
+      return {
+        ...v,
+        unit_cost: vBom.components.length > 0 ? vBom.totalBomCost : v.unit_cost,
+        bom_unit_cost: vBom.components.length > 0 ? vBom.totalBomCost : null,
+        bom_component_count: vBom.components.length,
+        bom: vBom.components,
+      };
+    })
+  );
+
   return {
     item: {
       ...item,
@@ -132,7 +148,7 @@ export async function getInventoryItemDetail(
       gross_margin_pct: authCost.grossMarginPct,
       gross_margin_display: authCost.grossMarginDisplay,
     },
-    variants: variants.rows,
+    variants: variantList,
     bom: bom.components,
     lastMovement: lastMovement.rows[0] ?? null,
   };
@@ -239,15 +255,20 @@ export async function getInventoryLedger(
   };
 }
 
-/** BOM components for an item (read-only; uses authoritative usage-unit cost). */
-export async function getBom(tx: Transaction, companyId: number, itemId: number) {
+/** BOM components for an item (or specific variant), with authoritative usage-unit cost. */
+export async function getBom(
+  tx: Transaction,
+  companyId: number,
+  itemId: number,
+  variantId: number | null = null
+) {
   const id = toId(itemId, 'inventory item id');
   await requireItem(tx, companyId, id);
-  const bom = await resolveAuthoritativeBom(tx, companyId, id);
+  const bom = await resolveAuthoritativeBom(tx, companyId, id, 'HALF_EVEN', variantId);
 
   const components = bom.components.map(c => ({
     id: c.id,
-    parent_variant_id: null,
+    parent_variant_id: c.parentVariantId ?? null,
     raw_material_item_id: c.rawMaterialItemId,
     quantity_per_unit: c.quantityPerUnit,
     notes: c.notes,
@@ -264,7 +285,7 @@ export async function getBom(tx: Transaction, companyId: number, itemId: number)
     extended_unit_cost: c.extendedUnitCost,
   }));
 
-  return { components, computedUnitCost: bom.totalBomCost };
+  return { components, computedUnitCost: bom.totalBomCost, variantId: variantId ?? null };
 }
 
 /**
@@ -744,8 +765,11 @@ export async function getInventoryItemWorkspace(
   // Reverse BOM ("where used") for raw_material
   let bomWhereUsed: Array<{
     parentItemId: number;
+    parentVariantId: number | null;
     parentSku: string;
     parentName: string;
+    variantName: string | null;
+    variantSku: string | null;
     parentType: string;
     quantityPerUnit: string;
     notes: string | null;
@@ -755,18 +779,24 @@ export async function getInventoryItemWorkspace(
     const wuRes = await tx.query<any>(
       `SELECT p.id AS parent_item_id, p.sku AS parent_sku, p.name AS parent_name,
               p.item_type AS parent_type, p.is_active,
+              b.parent_variant_id, v.variant_name, v.sku AS variant_sku,
               b.quantity_per_unit::text AS quantity_per_unit, b.notes
          FROM item_bom_components b
          JOIN inventory_items p
            ON p.company_id = b.company_id AND p.id = b.parent_item_id
+         LEFT JOIN item_variants v
+           ON v.company_id = b.company_id AND v.id = b.parent_variant_id
         WHERE b.company_id = $1 AND b.raw_material_item_id = $2
-        ORDER BY p.name ASC, b.id ASC`,
+        ORDER BY p.name ASC, v.variant_name ASC NULLS FIRST, b.id ASC`,
       [companyId, id]
     );
     bomWhereUsed = wuRes.rows.map((r: any) => ({
       parentItemId: Number(r.parent_item_id),
+      parentVariantId: r.parent_variant_id != null ? Number(r.parent_variant_id) : null,
       parentSku: r.parent_sku,
       parentName: r.parent_name,
+      variantName: r.variant_name || null,
+      variantSku: r.variant_sku || null,
       parentType: r.parent_type,
       quantityPerUnit: formatDecimal4(parseDecimal4(r.quantity_per_unit)),
       notes: r.notes || null,
@@ -1118,17 +1148,44 @@ export async function getInventoryItemWorkspace(
       createdBy: raw.created_by_username || null,
     },
     capabilities,
-    variants: variantsRes.rows.map((v: any) => ({
-      id: Number(v.id),
-      variantName: v.variant_name,
-      sku: v.sku,
-      unitCost: includeCosts ? formatDecimal4(parseDecimal4(v.unit_cost)) : null,
-      salesPrice: capabilities.directSaleEligible ? formatDecimal4(parseDecimal4(v.sales_price)) : null,
-      onHand: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.on_hand)) : null,
-      reservedQty: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.reserved_qty)) : null,
-      reorderPoint: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.reorder_point)) : null,
-      isActive: Boolean(v.is_active),
-    })),
+    variants: await Promise.all(
+      variantsRes.rows.map(async (v: any) => {
+        const vid = Number(v.id);
+        let variantBom: Awaited<ReturnType<typeof resolveAuthoritativeBom>> | null = null;
+        if (capabilities.bomEligible) {
+          variantBom = await resolveAuthoritativeBom(tx, companyId, id, 'HALF_EVEN', vid);
+        }
+        const hasVariantBom = (variantBom?.components.length ?? 0) > 0;
+        const rawUnitCost4 = parseDecimal4(v.unit_cost);
+        const effVarCostStr = hasVariantBom
+          ? variantBom!.totalBomCost
+          : formatDecimal4(rawUnitCost4);
+        return {
+          id: vid,
+          variantName: v.variant_name,
+          sku: v.sku,
+          unitCost: includeCosts ? effVarCostStr : null,
+          bomUnitCost: includeCosts && hasVariantBom ? variantBom!.totalBomCost : null,
+          bomComponentCount: variantBom?.components.length ?? 0,
+          bomLines: (variantBom?.components ?? []).map(c => ({
+            id: c.id,
+            rawMaterialId: c.rawMaterialItemId,
+            rawMaterialSku: c.rawMaterialSku,
+            rawMaterialName: c.rawMaterialName,
+            quantityPerUnit: c.quantityPerUnit,
+            usageUnit: c.rawMaterialUsageUnit,
+            usageUnitCost: includeCosts ? c.rawMaterialUsageUnitCost : null,
+            extendedUnitCost: includeCosts ? c.extendedUnitCost : null,
+            notes: c.notes || '',
+          })),
+          salesPrice: capabilities.directSaleEligible ? formatDecimal4(parseDecimal4(v.sales_price)) : null,
+          onHand: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.on_hand)) : null,
+          reservedQty: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.reserved_qty)) : null,
+          reorderPoint: capabilities.tracksInventory ? formatDecimal4(parseDecimal4(v.reorder_point)) : null,
+          isActive: Boolean(v.is_active),
+        };
+      })
+    ),
     stock,
     fifoLots,
     bom,

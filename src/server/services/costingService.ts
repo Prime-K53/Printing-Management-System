@@ -30,6 +30,7 @@ import { AccountingError } from './accountingEngine.ts';
 export interface AuthoritativeBomComponent {
   id: number;
   parentItemId: number;
+  parentVariantId: number | null;
   rawMaterialItemId: number;
   rawMaterialSku: string;
   rawMaterialName: string;
@@ -43,6 +44,25 @@ export interface AuthoritativeBomComponent {
   quantityPerUnit: string;
   extendedUnitCost: string;
   notes: string;
+}
+
+/**
+ * Selects BOM rows strictly by priority:
+ * 1) If `variantId` is supplied and variant-specific rows (`parent_variant_id === variantId`) exist,
+ *    return ONLY those variant-specific rows (never merge/double-count with parent rows).
+ * 2) Otherwise fall back to parent-level base rows (`parent_variant_id == null`).
+ */
+export function selectEffectiveBomRows<
+  T extends { parent_variant_id?: number | string | null }
+>(rows: T[], variantId: number | string | null | undefined): T[] {
+  const vid = variantId != null && variantId !== '' ? Number(variantId) : null;
+  if (vid != null && Number.isInteger(vid) && vid > 0) {
+    const variantRows = rows.filter(
+      r => r.parent_variant_id != null && Number(r.parent_variant_id) === vid
+    );
+    if (variantRows.length > 0) return variantRows;
+  }
+  return rows.filter(r => r.parent_variant_id == null);
 }
 
 export interface AuthoritativeItemCostSummary {
@@ -106,15 +126,25 @@ export async function resolveAuthoritativeBom(
   tx: Transaction,
   companyId: number,
   parentItemId: number,
-  roundingMode: RoundingMode = 'HALF_EVEN'
+  roundingMode: RoundingMode = 'HALF_EVEN',
+  parentVariantId: number | null = null
 ): Promise<{
   components: AuthoritativeBomComponent[];
   totalBomCost6: bigint;
   totalBomCost4: bigint;
   totalBomCost: string;
 }> {
+  const variantClause =
+    parentVariantId != null && Number.isInteger(Number(parentVariantId)) && Number(parentVariantId) > 0
+      ? 'AND b.parent_variant_id = $3'
+      : 'AND b.parent_variant_id IS NULL';
+  const params =
+    parentVariantId != null && Number.isInteger(Number(parentVariantId)) && Number(parentVariantId) > 0
+      ? [companyId, parentItemId, Number(parentVariantId)]
+      : [companyId, parentItemId];
+
   const res = await tx.query<any>(
-    `SELECT b.id, b.parent_item_id, b.raw_material_item_id, b.quantity_per_unit::text, COALESCE(b.notes, '') AS notes,
+    `SELECT b.id, b.parent_item_id, b.parent_variant_id, b.raw_material_item_id, b.quantity_per_unit::text, COALESCE(b.notes, '') AS notes,
             r.sku AS raw_sku, r.name AS raw_name,
             COALESCE(NULLIF(BTRIM(r.purchase_unit), ''), 'Each') AS raw_purchase_unit,
             COALESCE(NULLIF(BTRIM(r.usage_unit), ''), 'Each') AS raw_usage_unit,
@@ -126,9 +156,9 @@ export async function resolveAuthoritativeBom(
        FROM item_bom_components b
        JOIN inventory_items r
          ON r.company_id = b.company_id AND r.id = b.raw_material_item_id
-      WHERE b.company_id = $1 AND b.parent_item_id = $2
+      WHERE b.company_id = $1 AND b.parent_item_id = $2 ${variantClause}
       ORDER BY b.id ASC`,
-    [companyId, parentItemId]
+    params
   );
 
   let totalBomCost6 = 0n;
@@ -158,6 +188,7 @@ export async function resolveAuthoritativeBom(
     return {
       id: Number(row.id),
       parentItemId: Number(row.parent_item_id),
+      parentVariantId: row.parent_variant_id != null ? Number(row.parent_variant_id) : null,
       rawMaterialItemId: Number(row.raw_material_item_id),
       rawMaterialSku: String(row.raw_sku || ''),
       rawMaterialName: String(row.raw_name || ''),
@@ -183,11 +214,32 @@ export async function resolveAuthoritativeBom(
   };
 }
 
+/**
+ * Resolves the effective BOM for a product/variant: variant-specific BOM if defined,
+ * falling back to the parent item's base BOM when the variant has no custom BOM rows.
+ */
+export async function resolveEffectiveBom(
+  tx: Transaction,
+  companyId: number,
+  parentItemId: number,
+  parentVariantId: number | null = null,
+  roundingMode: RoundingMode = 'HALF_EVEN'
+) {
+  if (parentVariantId != null && Number.isInteger(Number(parentVariantId)) && Number(parentVariantId) > 0) {
+    const variantBom = await resolveAuthoritativeBom(tx, companyId, parentItemId, roundingMode, Number(parentVariantId));
+    if (variantBom.components.length > 0) {
+      return variantBom;
+    }
+  }
+  return resolveAuthoritativeBom(tx, companyId, parentItemId, roundingMode, null);
+}
+
 export async function resolveAuthoritativeItemCost(
   tx: Transaction,
   companyId: number,
   itemId: number,
-  roundingMode: RoundingMode = 'HALF_EVEN'
+  roundingMode: RoundingMode = 'HALF_EVEN',
+  variantId: number | null = null
 ): Promise<AuthoritativeItemCostSummary> {
   const res = await tx.query<any>(
     `SELECT id, sku, name, item_type,
@@ -245,7 +297,7 @@ export async function resolveAuthoritativeItemCost(
   );
 
   const bom = caps.bomEligible
-    ? await resolveAuthoritativeBom(tx, companyId, itemId, roundingMode)
+    ? await resolveEffectiveBom(tx, companyId, itemId, variantId, roundingMode)
     : { components: [], totalBomCost6: 0n, totalBomCost4: 0n, totalBomCost: '0.0000' };
 
   const hasBomCost = itemType === 'printed_product' || (caps.bomEligible && bom.components.length > 0);
@@ -255,9 +307,20 @@ export async function resolveAuthoritativeItemCost(
     ? 'weighted_average'
     : 'standard_cost';
 
-  const effectiveUnitCost4 = hasBomCost
+  let effectiveUnitCost4 = hasBomCost
     ? bom.totalBomCost4
     : round6To4(authoritativeUsageUnitCost6, roundingMode);
+
+  if (!hasBomCost && variantId != null && Number(variantId) > 0) {
+    const varRes = await tx.query<{ unit_cost: string }>(
+      `SELECT COALESCE(unit_cost, 0)::text AS unit_cost
+         FROM item_variants
+        WHERE company_id = $1 AND item_id = $2 AND id = $3 LIMIT 1`,
+      [companyId, itemId, Number(variantId)]
+    );
+    const varCost4 = varRes.rows.length > 0 ? parseDecimal4(varRes.rows[0].unit_cost || '0') : 0n;
+    if (varCost4 > 0n) effectiveUnitCost4 = varCost4;
+  }
 
   const onHand6 = parseDecimal6(row.on_hand || '0');
   const reserved6 = parseDecimal6(row.reserved_qty || '0');
@@ -338,10 +401,31 @@ export async function syncBomParentUnitCost(
   return bom.totalBomCost;
 }
 
+export async function syncVariantBomUnitCost(
+  tx: Transaction,
+  companyId: number,
+  parentItemId: number,
+  parentVariantId: number,
+  roundingMode: RoundingMode = 'HALF_EVEN'
+): Promise<string> {
+  const bom = await resolveAuthoritativeBom(tx, companyId, parentItemId, roundingMode, parentVariantId);
+  const bomCost6 = scale4To6(bom.totalBomCost4);
+  await tx.query(
+    `UPDATE item_variants
+        SET unit_cost = $4::numeric,
+            updated_at = NOW()
+      WHERE company_id = $1
+        AND item_id = $2
+        AND id = $3`,
+    [companyId, parentItemId, parentVariantId, formatDecimal6(bomCost6)]
+  );
+  return bom.totalBomCost;
+}
+
 /**
  * Whenever a raw material's effective cost changes, refreshes cached `unit_cost`/`avg_cost`
- * on any parent BOM items (`printed_product` / `printing_service`) that reference it,
- * while strictly leaving `sales_price` untouched.
+ * on any parent BOM items (`printed_product` / `printing_service`) AND affected variants that
+ * reference it, while strictly leaving `sales_price` untouched.
  */
 export async function refreshAffectedBomParentsForMaterial(
   tx: Transaction,
@@ -349,14 +433,24 @@ export async function refreshAffectedBomParentsForMaterial(
   rawMaterialItemId: number,
   roundingMode: RoundingMode = 'HALF_EVEN'
 ): Promise<void> {
-  const parents = await tx.query<{ parent_item_id: number }>(
-    `SELECT DISTINCT parent_item_id
+  const parents = await tx.query<{ parent_item_id: number; parent_variant_id: number | null }>(
+    `SELECT DISTINCT parent_item_id, parent_variant_id
        FROM item_bom_components
       WHERE company_id = $1 AND raw_material_item_id = $2`,
     [companyId, rawMaterialItemId]
   );
   for (const row of parents.rows) {
-    await syncBomParentUnitCost(tx, companyId, Number(row.parent_item_id), roundingMode);
+    if (row.parent_variant_id != null) {
+      await syncVariantBomUnitCost(
+        tx,
+        companyId,
+        Number(row.parent_item_id),
+        Number(row.parent_variant_id),
+        roundingMode
+      );
+    } else {
+      await syncBomParentUnitCost(tx, companyId, Number(row.parent_item_id), roundingMode);
+    }
   }
 }
 

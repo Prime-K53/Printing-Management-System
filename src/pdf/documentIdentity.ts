@@ -21,6 +21,11 @@ export interface ResolvedIssuerIdentity {
   currency: string;
 }
 
+const normalizeCurrencySymbol = (value: string): string => {
+  const trimmed = clean(value);
+  return trimmed.toUpperCase() === 'MWK' ? 'K' : trimmed;
+};
+
 /**
  * Resolve issuer identity purely from authoritative company configuration
  * (and optional document-embedded company snapshot). Never invents or hardcodes
@@ -74,11 +79,13 @@ export const resolveIssuerIdentity = (
   );
   const email = firstNonEmpty(c.email, snap.email);
   const website = firstNonEmpty(c.website, c.companyWebsite, snap.website);
-  const currency = firstNonEmpty(
-    c.currencySymbol,
-    c.baseCurrency,
-    snap.currency,
-    'K',
+  const currency = normalizeCurrencySymbol(
+    firstNonEmpty(
+      c.currencySymbol,
+      c.baseCurrency,
+      snap.currency,
+      'K',
+    ),
   );
 
   return {
@@ -118,13 +125,15 @@ export const resolveDocumentCurrency = (
   data: Record<string, any> | null | undefined,
   config?: CompanyConfig | null,
 ): string =>
-  firstNonEmpty(
-    data?.currency,
-    data?.currencyCode,
-    data?.currency_code,
-    config?.currencySymbol,
-    config?.baseCurrency,
-    'K',
+  normalizeCurrencySymbol(
+    firstNonEmpty(
+      data?.currency,
+      data?.currencyCode,
+      data?.currency_code,
+      config?.currencySymbol,
+      config?.baseCurrency,
+      'K',
+    ),
   );
 
 export interface ResolvedRecipientIdentity {

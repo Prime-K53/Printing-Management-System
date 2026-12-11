@@ -481,7 +481,7 @@ export async function getStockValuation(tx: Transaction, companyId: number): Pro
                WHERE b.company_id = ii.company_id AND b.parent_item_id = ii.id AND b.parent_variant_id IS NULL),
               NULLIF(ii.avg_cost, 0),
               CASE
-                WHEN ii.item_type = 'raw_material' AND NULLIF(ii.purchase_unit_cost, 0) IS NOT NULL AND COALESCE(ii.conversion_factor, 1) > 0
+                WHEN ii.item_type IN ('raw_material', 'stationery') AND NULLIF(ii.purchase_unit_cost, 0) IS NOT NULL AND COALESCE(ii.conversion_factor, 1) > 0
                   THEN ii.purchase_unit_cost / COALESCE(ii.conversion_factor, 1)
                 ELSE COALESCE(ii.unit_cost, 0)
               END
@@ -491,7 +491,7 @@ export async function getStockValuation(tx: Transaction, companyId: number): Pro
                 THEN (ii.on_hand * COALESCE(
                   NULLIF(ii.avg_cost, 0),
                   CASE
-                    WHEN ii.item_type = 'raw_material' AND NULLIF(ii.purchase_unit_cost, 0) IS NOT NULL AND COALESCE(ii.conversion_factor, 1) > 0
+                    WHEN ii.item_type IN ('raw_material', 'stationery') AND NULLIF(ii.purchase_unit_cost, 0) IS NOT NULL AND COALESCE(ii.conversion_factor, 1) > 0
                       THEN ii.purchase_unit_cost / COALESCE(ii.conversion_factor, 1)
                     ELSE COALESCE(ii.unit_cost, 0)
                   END

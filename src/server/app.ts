@@ -49,6 +49,7 @@ import { createAdminRoutes } from './routes/adminRoutes.ts';
 import { createSettingsRouter } from './routes/settingsRoutes.ts';
 import { createWhatsAppDeliveryRoutes } from './routes/whatsappDeliveryRoutes.ts';
 import { createNotificationRoutes } from './routes/notificationRoutes.ts';
+import { createNavigationRoutes } from './routes/navigationRoutes.ts';
 import { createExcelMasterDataRoutes } from './routes/excelMasterDataRoutes.ts';
 import { csrfProtection, generateCsrfToken } from './middleware/csrf.ts';
 import { createAuthMiddleware } from './middleware/auth.ts';
@@ -162,6 +163,7 @@ export function createApiExpressApp(db: ServerDatabase): Express {
   app.use('/api', createCommunicationsRoutes(db));
   app.use('/api', createWhatsAppDeliveryRoutes(db));
   app.use('/api', createNotificationRoutes(db));
+  app.use('/api', createNavigationRoutes(db));
   app.use('/api', createExcelMasterDataRoutes(db));
   app.use('/api', createDocumentQrRoutes(db));
   app.use('/api', createUserRouter(db));

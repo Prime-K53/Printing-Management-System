@@ -34,6 +34,10 @@ export interface QuoteLineInput {
   unitCost?: string | number | null;
   /** Catalog item being quoted. Must be a non-raw-material inventory item. */
   itemId?: number | string | null;
+  /** Optional item variant id when quoting a specific variant (e.g. 20p/30p/50p). */
+  variantId?: number | string | null;
+  /** Optional variant label snapshot. */
+  variantName?: string | null;
   /** Structured print spec for custom print lines. */
   printSpec?: QuotePrintSpec | null;
   /** Optional deposit/milestone percentage (0-100). */
@@ -122,12 +126,13 @@ async function normalizeLines(
   tx: Transaction,
   companyId: number,
   lines: QuoteLineInput[]
-): Promise<Array<{ itemId: number | null; description: string; quantity: string; rate: string; unitCost: string; amount: string; fulfillmentType: 'stock' | 'custom_print'; bomComponentCount: number; printSpec: any; depositPercent: string; preDeliveryInvoiceAllowed: boolean }>> {
+): Promise<Array<{ itemId: number | null; variantId: number | null; variantName: string | null; description: string; quantity: string; rate: string; unitCost: string; amount: string; fulfillmentType: 'stock' | 'custom_print'; bomComponentCount: number; printSpec: any; depositPercent: string; preDeliveryInvoiceAllowed: boolean }>> {
   if (!Array.isArray(lines) || lines.length === 0) {
     throw new AccountingError(400, 'At least one line is required', 'LINES_REQUIRED');
   }
 
   const requestedIds = new Set<number>();
+  const requestedItemVariantKeys = new Set<string>();
   for (const l of lines) {
     if (l.itemId === null || l.itemId === undefined || String(l.itemId).trim() === '') continue;
     const n = Number(l.itemId);
@@ -135,13 +140,20 @@ async function normalizeLines(
       throw new AccountingError(400, `Invalid inventory item '${l.itemId}'`, 'INVALID_ID');
     }
     requestedIds.add(n);
+    if (l.variantId !== null && l.variantId !== undefined && String(l.variantId).trim() !== '') {
+      const vid = Number(l.variantId);
+      if (!Number.isInteger(vid) || vid <= 0) {
+        throw new AccountingError(400, `Invalid variant '${l.variantId}'`, 'INVALID_ID');
+      }
+      requestedItemVariantKeys.add(`${n}:${vid}`);
+    }
   }
 
   const items = new Map<number, { name: string; item_type: string; sales_price: string; bom_component_count: number; authoritative_unit_cost: string }>();
   for (const itemId of requestedIds) {
     const res = await tx.query<{ name: string; item_type: string; sales_price: string; bom_component_count: number }>(
       `SELECT i.name, i.item_type, COALESCE(i.sales_price, 0)::text AS sales_price,
-              (SELECT COUNT(*)::int FROM item_bom_components b WHERE b.company_id = i.company_id AND b.parent_item_id = i.id) AS bom_component_count
+              (SELECT COUNT(*)::int FROM item_bom_components b WHERE b.company_id = i.company_id AND b.parent_item_id = i.id AND b.parent_variant_id IS NULL) AS bom_component_count
          FROM inventory_items i
         WHERE i.company_id = $1 AND i.id = $2 AND i.is_active = TRUE`,
       [companyId, itemId]
@@ -156,10 +168,35 @@ async function normalizeLines(
     });
   }
 
+  const variantsByKey = new Map<string, { variant_name: string; sales_price: string; bom_component_count: number; authoritative_unit_cost: string }>();
+  for (const key of requestedItemVariantKeys) {
+    const [itemIdStr, vidStr] = key.split(':');
+    const itemId = Number(itemIdStr);
+    const vid = Number(vidStr);
+    const vRes = await tx.query<{ variant_name: string; sales_price: string; bom_component_count: number }>(
+      `SELECT v.variant_name, COALESCE(v.sales_price, 0)::text AS sales_price,
+              (SELECT COUNT(*)::int FROM item_bom_components b WHERE b.company_id = v.company_id AND b.parent_item_id = v.item_id AND b.parent_variant_id = v.id) AS bom_component_count
+         FROM item_variants v
+        WHERE v.company_id = $1 AND v.item_id = $2 AND v.id = $3 AND v.is_active = TRUE`,
+      [companyId, itemId, vid]
+    );
+    if (vRes.rows.length === 0) {
+      throw new AccountingError(404, `Item variant ${vid} not found or inactive`, 'VARIANT_NOT_FOUND');
+    }
+    const authVarCost = await resolveAuthoritativeItemCost(tx, companyId, itemId, 'HALF_EVEN', vid);
+    variantsByKey.set(key, {
+      ...vRes.rows[0],
+      authoritative_unit_cost: authVarCost.effectiveUnitCost,
+    });
+  }
+
   return lines.map((l, i) => {
     let itemId: number | null = null;
+    let variantId: number | null = null;
+    let variantName: string | null = l.variantName ? String(l.variantName).trim() || null : null;
     let fulfillmentType: 'stock' | 'custom_print' = 'custom_print';
     let catalogItem: { name: string; item_type: string; sales_price: string; bom_component_count: number; authoritative_unit_cost: string } | undefined;
+    let catalogVariant: { variant_name: string; sales_price: string; bom_component_count: number; authoritative_unit_cost: string } | undefined;
     if (l.itemId !== null && l.itemId !== undefined && String(l.itemId).trim() !== '') {
       itemId = Number(l.itemId);
       catalogItem = items.get(itemId)!;
@@ -171,16 +208,25 @@ async function normalizeLines(
         );
       }
       fulfillmentType = catalogItem.item_type === 'stationery' ? 'stock' : 'custom_print';
+      if (l.variantId !== null && l.variantId !== undefined && String(l.variantId).trim() !== '') {
+        variantId = Number(l.variantId);
+        catalogVariant = variantsByKey.get(`${itemId}:${variantId}`);
+        if (catalogVariant && !variantName) variantName = catalogVariant.variant_name;
+      }
     }
 
     const qty4 = parseDecimal4(l.quantity ?? 0);
     const hasExplicitRate = l.rate !== undefined && l.rate !== null && String(l.rate).trim() !== '';
-    const rate4 = parseDecimal4(hasExplicitRate ? l.rate! : (catalogItem?.sales_price ?? 0));
+    const defaultRate =
+      catalogVariant && Number(catalogVariant.sales_price) > 0
+        ? catalogVariant.sales_price
+        : catalogItem?.sales_price ?? 0;
+    const rate4 = parseDecimal4(hasExplicitRate ? l.rate! : defaultRate);
     const hasPositiveExplicitCost =
       l.unitCost !== undefined && l.unitCost !== null && String(l.unitCost).trim() !== '' && Number(l.unitCost) > 0;
-    const unitCost4 = parseDecimal4(
-      hasPositiveExplicitCost ? l.unitCost! : (catalogItem?.authoritative_unit_cost ?? l.unitCost ?? 0)
-    );
+    const defaultCost =
+      catalogVariant?.authoritative_unit_cost ?? catalogItem?.authoritative_unit_cost ?? l.unitCost ?? 0;
+    const unitCost4 = parseDecimal4(hasPositiveExplicitCost ? l.unitCost! : defaultCost);
     if (qty4 <= 0n || rate4 < 0n || unitCost4 < 0n) {
       throw new AccountingError(400, `Line ${i + 1} has an invalid quantity, rate or unit cost`, 'INVALID_LINE');
     }
@@ -193,9 +239,18 @@ async function normalizeLines(
     const preDeliveryInvoiceAllowed = Boolean(l.preDeliveryInvoiceAllowed) || dep4 > 0n;
     const printSpec = normalizePrintSpec(l.printSpec);
 
-    const bomComponentCount = itemId != null ? Number(catalogItem?.bom_component_count || 0) : 0;
+    const bomComponentCount =
+      itemId != null
+        ? Number(
+            (catalogVariant && catalogVariant.bom_component_count > 0
+              ? catalogVariant.bom_component_count
+              : catalogItem?.bom_component_count) || 0
+          )
+        : 0;
     return {
       itemId,
+      variantId,
+      variantName,
       description: String(l.description || '').trim() || catalogItem?.name || `Line ${i + 1}`,
       quantity: formatDecimal4(qty4),
       rate: formatDecimal4(rate4),
@@ -691,6 +746,8 @@ export async function convertQuoteToInvoice(
   // cost is resolved from inventory at posting time, not frozen at quote time.
   const lines = rawLines.map(l => ({
     itemId: l.itemId !== null && l.itemId !== undefined ? Number(l.itemId) : null,
+    variantId: l.variantId !== null && l.variantId !== undefined ? Number(l.variantId) : null,
+    variantName: l.variantName ? String(l.variantName) : null,
     description: String(l.description || ''),
     quantity: String(l.quantity ?? 1),
     rate: String(l.rate ?? 0),

@@ -76,13 +76,14 @@ export interface BomComponent {
 
 export interface ItemVariant {
   id: string;
-  name: string; // e.g., '2 Quire', 'A4 Standard', 'Blue Ink'
+  name: string; // e.g., '2 Quire', 'A4 Standard', 'Blue Ink', '20 Pages'
   sku: string;
   cost: number; // Auto-calculated from bomLines for printed_product variants
   salesPrice: number; // Manually entered
   onHand: number; // Tracked for stationery variants; always 0 for printed_product
   reorderPoint: number; // Tracked for stationery variants; always 0 for printed_product
   bomLines?: BomComponent[];
+  bomComponentCount?: number;
 }
 
 export interface InventoryItem {

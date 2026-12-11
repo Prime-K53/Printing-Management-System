@@ -6,7 +6,12 @@ import { AuthPortal } from './components/auth/AuthPortal';
 import { AppDialogHost } from './design-system';
 import { InstallAppPrompt } from './pwa/InstallAppPrompt';
 import { AppSplashScreen } from './components/layout/AppSplashScreen';
-import { isDynamicImportError, lazyWithRetry } from './utils/lazyWithRetry';
+import {
+  canAttemptReload,
+  isDynamicImportError,
+  isReactHookMismatchError,
+  lazyWithRetry,
+} from './utils/lazyWithRetry';
 
 // Split the entire authenticated workspace (AccountingContext, header, sidebar,
 // global modals, and PDF renderer) out of the unauthenticated initial shell.
@@ -24,11 +29,20 @@ class AppErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[UI Error Boundary]', error, info.componentStack);
+    if (
+      (isDynamicImportError(error) || isReactHookMismatchError(error)) &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine !== false &&
+      canAttemptReload()
+    ) {
+      window.location.reload();
+    }
   }
 
   render() {
     if (this.state.error) {
-      const chunkError = isDynamicImportError(this.state.error);
+      const chunkError =
+        isDynamicImportError(this.state.error) || isReactHookMismatchError(this.state.error);
       return (
         <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-slate-900">
           <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-pop dark:border-white/10 dark:bg-slate-900">

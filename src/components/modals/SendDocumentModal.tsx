@@ -29,6 +29,7 @@ import {
   resolveDocumentPdfById,
   resolveRecipientPhoneCandidate,
 } from '../../services/whatsappDelivery';
+import { whatsappApi } from '../../services/whatsappApi';
 
 export type SendChannel = 'email' | 'whatsapp' | 'sms';
 
@@ -105,6 +106,9 @@ export const SendDocumentModal: React.FC<{
   const [unavailableNotice, setUnavailableNotice] = useState<string | null>(null);
   const clientReqRef = useRef<string>('');
   const customSendRanRef = useRef(false);
+  const initializedKeyRef = useRef<string | null>(null);
+  const latestDocRef = useRef<SendDocumentPayload | null>(doc);
+  latestDocRef.current = doc;
 
   const countryContext = useMemo(
     () => resolveCountryContextFromProfile(companyProfile),
@@ -125,9 +129,20 @@ export const SendDocumentModal: React.FC<{
 
   const inferredKind = doc ? inferDocumentKind(doc.documentType, doc.documentKind) : undefined;
   const hasDocumentReference = Boolean(inferredKind && doc?.documentId && Number(doc.documentId) > 0);
+  const docSessionKey =
+    open && doc
+      ? `${doc.sourceModule || ''}|${doc.documentKind || ''}|${doc.documentId ?? ''}|${doc.documentNumber || ''}`
+      : null;
 
   useEffect(() => {
-    if (!open || !doc) return;
+    if (!open || !doc || !docSessionKey) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    if (initializedKeyRef.current === docSessionKey) {
+      return;
+    }
+    initializedKeyRef.current = docSessionKey;
     setRecipient(resolvedParty.phone || '');
     const companyName = companyProfile.name || 'Prime Printing';
     const greeting = doc.recipientName ? `Hello ${doc.recipientName},` : 'Hello,';
@@ -155,7 +170,13 @@ export const SendDocumentModal: React.FC<{
     setUnavailableNotice(null);
     clientReqRef.current = createClientRequestId(doc.sourceModule || 'send_modal');
     customSendRanRef.current = false;
-  }, [open, doc, companyProfile.name, resolvedParty.phone]);
+  }, [open, doc, docSessionKey, companyProfile.name, resolvedParty.phone]);
+
+  useEffect(() => {
+    if (open && deliveryState === 'prepared' && !recipient && resolvedParty.phone) {
+      setRecipient(resolvedParty.phone);
+    }
+  }, [open, deliveryState, recipient, resolvedParty.phone]);
 
   if (!open || !doc) return null;
 
@@ -198,23 +219,24 @@ export const SendDocumentModal: React.FC<{
 
   const handleConfirmSent = async () => {
     if (!activeDelivery || sending) return;
+    const currentDoc = latestDocRef.current || doc;
     setSending(true);
     setError(null);
     try {
       const confirmed = await confirmWhatsAppSent(activeDelivery);
       setActiveDelivery(confirmed);
       setDeliveryState('user_confirmed_sent');
-      if (doc.onCustomSend && !customSendRanRef.current) {
+      if (currentDoc.onCustomSend && !customSendRanRef.current) {
         customSendRanRef.current = true;
-        await doc.onCustomSend({
+        await currentDoc.onCustomSend({
           channel: 'whatsapp',
           recipient: confirmed.recipientPhone,
-          subject: `${doc.documentType} ${doc.documentNumber}`,
+          subject: `${currentDoc.documentType} ${currentDoc.documentNumber}`,
           body: body.trim(),
         });
       }
       triggerShortcutNotice?.(
-        `${doc.documentType} ${doc.documentNumber} confirmed sent to ${confirmed.recipientPhone}`
+        `${currentDoc.documentType} ${currentDoc.documentNumber} confirmed sent to ${confirmed.recipientPhone}`
       );
       onSent?.('whatsapp', confirmed.recipientPhone);
       onClose();
@@ -455,7 +477,19 @@ export const SendDocumentModal: React.FC<{
                             target="_blank"
                             rel="noopener noreferrer"
                             className="btn btn-primary btn-sm"
-                            onClick={() => setDeliveryState('whatsapp_opened')}
+                            onClick={() => {
+                              setUnavailableNotice(null);
+                              setDeliveryState('whatsapp_opened');
+                              if (activeDelivery) {
+                                void whatsappApi
+                                  .updateDeliveryState(activeDelivery.id, {
+                                    state: 'whatsapp_opened',
+                                    communicationMessageId: activeDelivery.communicationMessageId,
+                                  })
+                                  .then(res => setActiveDelivery(res.delivery))
+                                  .catch(() => undefined);
+                              }
+                            }}
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                             Open Conversation Link
@@ -468,6 +502,17 @@ export const SendDocumentModal: React.FC<{
                             <Copy className="h-3.5 w-3.5" />
                             Copy Message
                           </button>
+                          {activeDelivery && (
+                            <button
+                              type="button"
+                              onClick={handleConfirmSent}
+                              disabled={sending}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Confirm Sent
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

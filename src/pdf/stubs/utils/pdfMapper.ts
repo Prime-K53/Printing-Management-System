@@ -5,9 +5,10 @@ export const generateAccountSummary = (
 ): { statement: string } => {
   if (!data || typeof data !== 'object') return { statement: '' };
 
-  const currency = String(
+  const rawCurrency = String(
     data.currency || data.currencyCode || config?.currencySymbol || config?.baseCurrency || 'K'
   ).trim();
+  const currency = rawCurrency.toUpperCase() === 'MWK' ? 'K' : rawCurrency;
   const fmt = (n: number) =>
     (Number.isFinite(n) ? n : 0).toLocaleString('en-US', {
       minimumFractionDigits: 2,

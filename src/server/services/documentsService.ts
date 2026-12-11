@@ -363,7 +363,7 @@ export async function listCompanyDocuments(
       journalTxnId: null,
       linkedInvoiceId: null,
       linkedInvoiceNumber: null,
-      canGenerateInvoice: r.status !== 'converted' && r.status !== 'declined',
+      canGenerateInvoice: ['sent', 'accepted'].includes(r.status),
       notes: r.notes || '',
       source: 'postgres',
     });

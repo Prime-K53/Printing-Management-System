@@ -38,7 +38,11 @@ import {
 import { recordReferralAttribution } from './referralAttributionService.ts';
 import { resolveTaxRatePct } from './taxService.ts';
 import { getConfiguredPaymentTermsDays, readMasterSettingsBundle } from './settingsService.ts';
-import { resolveAuthoritativeBom, resolveAuthoritativeItemCost } from './costingService.ts';
+import {
+  resolveAuthoritativeItemCost,
+  resolveEffectiveBom,
+  selectEffectiveBomRows,
+} from './costingService.ts';
 import {
   allocateFifoForIssue,
   isStockManagedCategory,
@@ -1022,20 +1026,21 @@ export async function consumeLineInventory(
   }
 
   // printed_product or printing_service: check BOM raw materials to compute & consume exact usage
-  const bomRes = await tx.query<{ raw_material_item_id: number; quantity_per_unit: string }>(
-    `SELECT raw_material_item_id, quantity_per_unit::text
+  const allBomRes = await tx.query<{ parent_variant_id: number | null; raw_material_item_id: number; quantity_per_unit: string }>(
+    `SELECT parent_variant_id, raw_material_item_id, quantity_per_unit::text
        FROM item_bom_components
       WHERE company_id = $1 AND parent_item_id = $2
-        AND ($3::BIGINT IS NULL OR parent_variant_id = $3 OR parent_variant_id IS NULL)
+        AND ($3::BIGINT IS NULL AND parent_variant_id IS NULL OR parent_variant_id = $3 OR parent_variant_id IS NULL)
       ORDER BY id ASC`,
     [companyId, line.itemId, line.variantId]
   );
+  const effectiveBomRows = selectEffectiveBomRows(allBomRes.rows, line.variantId);
 
-  if (bomRes.rows.length > 0) {
+  if (effectiveBomRows.length > 0) {
     let computedUnitCost6 = 0n;
     let totalConsumedCost4 = 0n;
 
-    for (const comp of bomRes.rows) {
+    for (const comp of effectiveBomRows) {
       const rmRes = await tx.query<{
         id: number;
         name: string;
@@ -1134,7 +1139,7 @@ export async function consumeLineInventory(
   }
 
   if (line.explicitUnitCost6 === 0n && unitCost6 === 0n) {
-    const authCost = await resolveAuthoritativeItemCost(tx, companyId, line.itemId);
+    const authCost = await resolveAuthoritativeItemCost(tx, companyId, line.itemId, 'HALF_EVEN', line.variantId);
     unitCost6 = parseDecimal6(authCost.effectiveUnitCost);
   }
   const fallbackCost4 = divRoundBigInt(line.quantity6 * unitCost6, 100000000n, 'HALF_EVEN');
@@ -3903,23 +3908,24 @@ export async function convertEstimateToSalesOrder(
   }
 
   const bomByItem = new Map<string, any[]>();
-  const authCostByItem = new Map<number, string>();
+  const authCostByItem = new Map<string, string>();
   for (const l of normalizedLines) {
     if (l.item_id == null) continue;
     const itemIdNum = Number(l.item_id);
+    const variantIdNum = l.variant_id != null && l.variant_id !== '' ? Number(l.variant_id) : null;
     const item = itemsById.get(itemIdNum);
     if (!item) continue;
-    if (!authCostByItem.has(itemIdNum)) {
-      const auth = await resolveAuthoritativeItemCost(tx, companyId, itemIdNum);
-      authCostByItem.set(itemIdNum, auth.effectiveUnitCost);
+    const key = `${itemIdNum}:${variantIdNum == null ? 'null' : variantIdNum}`;
+    if (!authCostByItem.has(key)) {
+      const auth = await resolveAuthoritativeItemCost(tx, companyId, itemIdNum, 'HALF_EVEN', variantIdNum);
+      authCostByItem.set(key, auth.effectiveUnitCost);
     }
     if (Number(l.unit_cost || 0) <= 0) {
-      l.unit_cost = authCostByItem.get(itemIdNum) ?? '0';
+      l.unit_cost = authCostByItem.get(key) ?? '0';
     }
     if (item.item_type === 'printed_product' || item.item_type === 'printing_service') {
-      const key = `${itemIdNum}:${l.variant_id == null ? 'null' : Number(l.variant_id)}`;
       if (!bomByItem.has(key)) {
-        const bomResolved = await resolveAuthoritativeBom(tx, companyId, itemIdNum);
+        const bomResolved = await resolveEffectiveBom(tx, companyId, itemIdNum, variantIdNum);
         bomByItem.set(
           key,
           bomResolved.components.map((b) => ({

@@ -243,22 +243,10 @@ export const StatementTemplate: React.FC<{ data: StatementData; configOverride?:
         <View style={styles.customerSection}>
           <View style={{ maxWidth: '55%' }}>
             <Text style={styles.sectionTitle}>STATEMENT FOR:</Text>
-            {parentSchoolLabel ? (
-              <Text style={{ fontSize: 8.5, color: '#475569', fontWeight: 'bold' }}>
-                Institution: {parentSchoolLabel}
-              </Text>
-            ) : null}
             <Text style={{ fontSize: 11, fontWeight: 'bold' }}>{customerName}</Text>
-            {departmentDisplay ? (
-              <Text style={{ fontSize: 8.5, color: '#1e3a8a', fontWeight: 'bold' }}>
-                Department / Account: {departmentDisplay}
-              </Text>
-            ) : null}
             {data.customer.address ? <Text>{data.customer.address}</Text> : null}
             {data.customer.cityStateZip ? <Text>{data.customer.cityStateZip}</Text> : null}
             {data.customer.phone ? <Text>Tel: {data.customer.phone}</Text> : null}
-            {data.customer.email ? <Text>{data.customer.email}</Text> : null}
-            {data.customer.taxId ? <Text>Tax ID / TPIN: {data.customer.taxId}</Text> : null}
           </View>
           <View style={styles.periodSection}>
             <Text style={styles.sectionTitle}>STATEMENT PERIOD:</Text>

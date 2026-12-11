@@ -602,6 +602,7 @@ describe('list send/resend actions', () => {
 
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Resend' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Convert to Invoice' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Convert to SO' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -610,7 +611,8 @@ describe('list send/resend actions', () => {
     await waitFor(() => expect(mocks.quoteApi.setStatus).toHaveBeenCalledWith(7, 'sent'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Resend' })).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
-    // Once sent, conversion becomes available from the list row.
+    // Once sent, both conversions become available directly from the list row.
+    expect(screen.getByRole('button', { name: 'Convert to Invoice' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Convert to SO' })).toBeInTheDocument();
   });
 

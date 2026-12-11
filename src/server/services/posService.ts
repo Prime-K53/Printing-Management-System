@@ -122,11 +122,32 @@ export async function getPosCatalogAndOrders(tx: Transaction, companyId: number)
         [companyId]
       ),
       tx.query<any>(
-        `SELECT id, item_id, variant_name, sku, unit_cost::text, sales_price::text,
-                on_hand::text, COALESCE(reserved_qty, 0)::text AS reserved_qty
-           FROM item_variants
-          WHERE company_id = $1 AND is_active = TRUE
-          ORDER BY variant_name ASC`,
+        `SELECT v.id, v.item_id, v.variant_name, v.sku,
+                CASE
+                  WHEN EXISTS (
+                    SELECT 1 FROM item_bom_components vb
+                     WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                  ) THEN (
+                    SELECT COALESCE(ROUND(SUM(
+                      (CASE
+                        WHEN vr.avg_cost > 0 THEN vr.avg_cost
+                        WHEN vr.purchase_unit_cost > 0 AND vr.conversion_factor > 0
+                          THEN vr.purchase_unit_cost / vr.conversion_factor
+                        ELSE vr.unit_cost
+                      END) * vb.quantity_per_unit
+                    ), 4), 0)::text
+                    FROM item_bom_components vb
+                    JOIN inventory_items vr
+                      ON vr.company_id = vb.company_id AND vr.id = vb.raw_material_item_id
+                    WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                  )
+                  ELSE v.unit_cost::text
+                END AS unit_cost,
+                v.sales_price::text,
+                v.on_hand::text, COALESCE(v.reserved_qty, 0)::text AS reserved_qty
+           FROM item_variants v
+          WHERE v.company_id = $1 AND v.is_active = TRUE
+          ORDER BY v.variant_name ASC`,
         [companyId]
       ),
       tx.query<any>(

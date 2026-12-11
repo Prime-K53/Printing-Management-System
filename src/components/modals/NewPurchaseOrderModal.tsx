@@ -17,6 +17,9 @@ type PoLine = {
   rate: number;
   onHand: number | null;
   isStockable: boolean;
+  purchaseUnit?: string;
+  usageUnit?: string;
+  conversionFactor?: number;
 };
 
 type SearchPoItem = {
@@ -28,6 +31,9 @@ type SearchPoItem = {
   reorderPoint: number | null;
   itemType: string;
   isStockable: boolean;
+  purchaseUnit: string;
+  usageUnit: string;
+  conversionFactor: number;
 };
 
 const LEAD_TIME_OPTIONS: Array<{ label: string; days: number | null }> = [
@@ -140,12 +146,13 @@ const SearchDropdown: React.FC<{
                 {it.name}
                 {it.onHand != null && (
                   <span className="ml-1.5 font-mono text-2xs text-slate-400">
-                    ({it.onHand} on hand)
+                    ({it.onHand} {it.usageUnit} on hand)
                   </span>
                 )}
               </span>
               <span className="shrink-0 font-mono text-2xs text-slate-500 dark:text-slate-400">
                 {formatMoney(it.unitCost)}
+                {(it.conversionFactor > 1 || it.purchaseUnit !== it.usageUnit) ? ` / ${it.purchaseUnit}` : ''}
               </span>
             </button>
           ))}
@@ -227,13 +234,33 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
           i.is_stockable != null
             ? Boolean(i.is_stockable)
             : !itemType.includes('service');
+        const conversionFactor = Math.max(
+          0.0001,
+          Number(i.conversion_factor ?? i.conversionFactor ?? 1) || 1
+        );
+        const purchaseUnit = String(
+          i.purchase_unit ?? i.purchaseUnit ?? (itemType.includes('raw_material') ? 'Ream' : 'Unit')
+        );
+        const usageUnit = String(
+          i.usage_unit ?? i.usageUnit ?? (itemType.includes('raw_material') ? 'Sheet' : 'Unit')
+        );
+        const isMultiUnit =
+          (itemType.includes('raw_material') || itemType.includes('stationery')) &&
+          (conversionFactor > 1 || purchaseUnit !== usageUnit);
+        const retailUnitCost = Number(
+          i.unit_cost ?? i.unitCost ?? i.purchase_cost ?? i.cost ?? 0
+        );
+        const explicitPurchaseCost = Number(i.purchase_unit_cost ?? i.purchaseUnitCost ?? 0);
+        const unitCost = isMultiUnit
+          ? explicitPurchaseCost > 0
+            ? explicitPurchaseCost
+            : retailUnitCost * conversionFactor
+          : retailUnitCost;
         return {
           id: String(i.id),
           name: i.name || i.sku || 'Item',
           sku: String(i.sku || ''),
-          unitCost: Number(
-            i.unit_cost ?? i.unitCost ?? i.purchase_cost ?? i.cost ?? 0
-          ),
+          unitCost,
           onHand:
             i.on_hand != null
               ? Number(i.on_hand)
@@ -248,6 +275,9 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
               : null,
           itemType,
           isStockable,
+          purchaseUnit,
+          usageUnit,
+          conversionFactor,
         };
       }),
     [items]
@@ -384,6 +414,9 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
           rate: item.unitCost,
           onHand: item.onHand,
           isStockable: item.isStockable,
+          purchaseUnit: item.purchaseUnit,
+          usageUnit: item.usageUnit,
+          conversionFactor: item.conversionFactor,
         },
       ];
     });
@@ -414,9 +447,10 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
       const next = [...prev];
       for (const item of lowStockItems) {
         if (next.some(l => l.itemId === item.id)) continue;
+        const conv = Math.max(1, item.conversionFactor || 1);
         const suggestedQty = Math.max(
           1,
-          Math.ceil(((item.reorderPoint ?? 1) * 2) - (item.onHand ?? 0))
+          Math.ceil((((item.reorderPoint ?? 1) * 2) - (item.onHand ?? 0)) / conv)
         );
         next.push({
           id: `po-ls-${Date.now()}-${item.id}`,
@@ -429,6 +463,9 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
           rate: item.unitCost,
           onHand: item.onHand,
           isStockable: item.isStockable,
+          purchaseUnit: item.purchaseUnit,
+          usageUnit: item.usageUnit,
+          conversionFactor: item.conversionFactor,
         });
       }
       return next;
@@ -498,10 +535,11 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
 
   const projectedAfterReceipt = (() => {
     if (!lastAdded || lastAdded.onHand == null) return null;
+    const conv = Math.max(1, lastAdded.conversionFactor || 1);
     const ordered = lines
       .filter(l => l.itemId === lastAdded.id)
-      .reduce((s, l) => s + (Number(l.quantity) || 0), 0);
-    return lastAdded.onHand + ordered;
+      .reduce((s, l) => s + (Number(l.quantity) || 0) * conv, 0);
+    return `${lastAdded.onHand + ordered} ${lastAdded.usageUnit}`;
   })();
 
   const isDirty =
@@ -939,6 +977,11 @@ export const NewPurchaseOrderModal: React.FC<NewPurchaseOrderModalProps> = ({
                         placeholder="Item or purchase description"
                         className="w-full rounded border-0 bg-transparent px-1.5 py-1 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:text-slate-100"
                       />
+                      {line.purchaseUnit && line.usageUnit && ((line.conversionFactor || 1) > 1 || line.purchaseUnit !== line.usageUnit) && (
+                        <div className="px-1.5 pb-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          Ordering in {line.purchaseUnit} · Receives {((Number(line.quantity) || 0) * (line.conversionFactor || 1)).toLocaleString()} {line.usageUnit} (1 {line.purchaseUnit} = {line.conversionFactor} {line.usageUnit})
+                        </div>
+                      )}
                     </td>
                     {showAccountColumn && (
                       <td className="w-44">

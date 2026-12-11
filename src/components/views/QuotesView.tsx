@@ -66,7 +66,7 @@ export const QuotesView: React.FC = () => {
   const [detailLoading, setDetailLoading] = useState(false);
   const [editOnOpen, setEditOnOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'sent' | 'accepted' | 'rejected' | 'declined' | 'expired' | 'converted_to_sales_order'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'sent' | 'accepted' | 'rejected' | 'declined' | 'expired' | 'converted' | 'converted_to_sales_order'>('all');
   const [mixFilter, setMixFilter] = useState<'all' | 'stock' | 'custom_print' | 'deposit'>('all');
   const [sortKey, setSortKey] = useState<'date' | 'quote_number' | 'customer' | 'total' | 'status'>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -284,6 +284,8 @@ export const QuotesView: React.FC = () => {
       confirmLabel: 'Convert',
     });
     if (!ok) return;
+    setRowBusyId(id);
+    setError(null);
     try {
       await ensureAcceptedForConvert(id);
       const res = await quoteApi.convert(id);
@@ -293,10 +295,15 @@ export const QuotesView: React.FC = () => {
       await load();
     } catch (e: any) {
       setError(e?.message || 'Failed to convert quotation');
+      await load().catch(() => undefined);
+    } finally {
+      setRowBusyId(null);
     }
   };
 
   const rowConvertToSalesOrder = async (id: number) => {
+    setRowBusyId(id);
+    setError(null);
     try {
       await ensureAcceptedForConvert(id);
       const res = await quoteApi.convertToSalesOrder(id);
@@ -306,6 +313,9 @@ export const QuotesView: React.FC = () => {
       if (so?.id) setCurrentView('sales-orders');
     } catch (e: any) {
       setError(e?.message || 'Failed to convert quotation to sales order');
+      await load().catch(() => undefined);
+    } finally {
+      setRowBusyId(null);
     }
   };
 
@@ -437,7 +447,7 @@ export const QuotesView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search quote #, customer, title, status..." className="app-input flex-1 min-w-[220px]" />
           <select aria-label="Filter by quote status" value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)} className="app-input w-auto">
-            <option value="all">All statuses</option><option value="draft">Draft</option><option value="sent">Sent</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option><option value="expired">Expired</option><option value="converted_to_sales_order">Converted to SO</option>
+            <option value="all">All statuses</option><option value="draft">Draft</option><option value="sent">Sent</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option><option value="expired">Expired</option><option value="converted">Converted to Invoice</option><option value="converted_to_sales_order">Converted to SO</option>
           </select>
           <select aria-label="Filter by quote line mix" value={mixFilter} onChange={e => setMixFilter(e.target.value as any)} className="app-input w-auto">
             <option value="all">All line mixes</option><option value="stock">Has stock lines</option><option value="custom_print">Has custom print lines</option><option value="deposit">Has deposit terms</option>
@@ -593,12 +603,12 @@ export const QuotesView: React.FC = () => {
                   <td><span className={`rounded-full px-2 py-0.5 text-2xs font-bold capitalize ${STATUS_TONE[q.status] || ''}`}>{statusLabel(q.status)}</span></td>
                   <td className="text-2xs text-slate-500">{[q.has_stock ? 'stock' : null, q.has_custom_print ? 'custom' : null, q.has_deposit ? 'deposit' : null].filter(Boolean).join(', ') || '—'}</td>
                   <td className="text-right">
-                    <div className="flex justify-end gap-1.5" onClick={e => e.stopPropagation()}>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5" onClick={e => e.stopPropagation()}>
                       <button type="button" onClick={() => void openQuote(q.id)} className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-2xs font-semibold">View</button>
                       {canWrite && q.status === 'draft' && <button type="button" disabled={rowBusyId === q.id} onClick={() => setSendTarget(q)} className="px-2 py-1 rounded bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300 text-2xs font-semibold">Send</button>}
                       {canWrite && q.status === 'sent' && <button type="button" disabled={rowBusyId === q.id} onClick={() => setSendTarget(q)} className="px-2 py-1 rounded bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300 text-2xs font-semibold">Resend</button>}
-                      {canWrite && q.status === 'accepted' && canConvertInvoice && <button type="button" disabled={rowBusyId === q.id} onClick={() => void rowConvertToInvoice(q.id)} className="px-2 py-1 rounded bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-300 text-2xs font-semibold">Convert to Invoice</button>}
-                      {canWrite && ['sent', 'accepted'].includes(q.status) && <button type="button" disabled={rowBusyId === q.id} onClick={() => void rowConvertToSalesOrder(q.id)} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Convert to SO</button>}
+                      {canWrite && ['sent', 'accepted'].includes(q.status) && canConvertInvoice && <button type="button" disabled={rowBusyId === q.id} onClick={() => void rowConvertToInvoice(q.id)} className="px-2 py-1 rounded bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-300 text-2xs font-semibold">Convert to Invoice</button>}
+                      {canWrite && ['sent', 'accepted'].includes(q.status) && <button type="button" title="Convert to Sales Order" disabled={rowBusyId === q.id} onClick={() => void rowConvertToSalesOrder(q.id)} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Convert to SO</button>}
                       {q.status === 'converted_to_sales_order' && <button type="button" onClick={() => setCurrentView('sales-orders')} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Open SO</button>}
                       {canWrite && ['draft', 'sent', 'declined', 'expired'].includes(q.status) && <button type="button" onClick={() => void handleDelete(q.id).catch(() => undefined)} className="px-2 py-1 rounded text-rose-600 text-2xs font-semibold">Delete</button>}
                       <RowActionMenu items={rowMenuItems(q)} label={`Actions for ${q.quote_number}`} />

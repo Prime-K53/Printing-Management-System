@@ -165,7 +165,9 @@ export function createDocumentsRouter(db: ServerDatabase): Router {
         );
         const company = preview.company || {};
         const counterparty = preview.counterparty || {};
-        const cur = company.currency || preview.currencyCode || 'K';
+        const rawCur = String(company.currency || preview.currencyCode || 'K').trim();
+        const cur = rawCur.toUpperCase() === 'MWK' ? 'K' : rawCur;
+        const isVendorDoc = ['bill', 'purchase_order', 'supplier_payment', 'goods_receipt'].includes(kind);
         const esc = (v: unknown) =>
           String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
         const money = (v: unknown) =>
@@ -278,17 +280,17 @@ export function createDocumentsRouter(db: ServerDatabase): Router {
 <div class="grid">
   <div>
     <div class="cp-label">${esc(counterparty.roleLabel || 'Recipient')}</div>
-    ${counterparty.parentSchoolName && counterparty.parentSchoolName.toLowerCase() !== String(counterparty.name || '').toLowerCase() ? `<div class="legal"><strong>Institution:</strong> ${esc(counterparty.parentSchoolName)}</div>` : ''}
+    ${isVendorDoc && counterparty.parentSchoolName && counterparty.parentSchoolName.toLowerCase() !== String(counterparty.name || '').toLowerCase() ? `<div class="legal"><strong>Institution:</strong> ${esc(counterparty.parentSchoolName)}</div>` : ''}
     <div style="font-size:13px;font-weight:bold;margin-top:2px">${esc(counterparty.name)}</div>
-    ${counterparty.departmentName ? `<div class="legal" style="color:#1e3a8a"><strong>Department / Account:</strong> ${esc(counterparty.departmentName)}${counterparty.departmentCode ? ` (${esc(counterparty.departmentCode)})` : ''}</div>` : ''}
-    ${counterparty.accountCode ? `<div class="legal">Account #: ${esc(counterparty.accountCode)}</div>` : ''}
+    ${isVendorDoc && counterparty.departmentName ? `<div class="legal" style="color:#1e3a8a"><strong>Department / Account:</strong> ${esc(counterparty.departmentName)}${counterparty.departmentCode ? ` (${esc(counterparty.departmentCode)})` : ''}</div>` : ''}
+    ${isVendorDoc && counterparty.accountCode ? `<div class="legal">Account #: ${esc(counterparty.accountCode)}</div>` : ''}
     ${counterparty.address ? `<div class="legal">${esc(counterparty.address)}</div>` : ''}
-    ${counterparty.phone || counterparty.email ? `<div class="legal">${esc([counterparty.email, counterparty.phone].filter(Boolean).join(' · '))}</div>` : ''}
-    ${counterparty.taxId ? `<div class="legal">Tax ID / TPIN: ${esc(counterparty.taxId)}</div>` : ''}
+    ${isVendorDoc ? (counterparty.phone || counterparty.email ? `<div class="legal">${esc([counterparty.email, counterparty.phone].filter(Boolean).join(' · '))}</div>` : '') : (counterparty.phone ? `<div class="legal">${esc(counterparty.phone)}</div>` : '')}
+    ${isVendorDoc && counterparty.taxId ? `<div class="legal">Tax ID / TPIN: ${esc(counterparty.taxId)}</div>` : ''}
   </div>
   <div style="text-align:right">
     ${preview.terms ? `<div class="legal"><strong>Terms:</strong> ${esc(preview.terms)}</div>` : ''}
-    <div class="legal"><strong>Currency:</strong> ${esc(preview.currencyCode || cur)}</div>
+    <div class="legal"><strong>Currency:</strong> ${esc(String(preview.currencyCode || cur).trim().toUpperCase() === 'MWK' ? 'K' : (preview.currencyCode || cur))}</div>
   </div>
 </div>
 ${linesHtml}

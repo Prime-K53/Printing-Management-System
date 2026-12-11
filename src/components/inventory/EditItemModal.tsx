@@ -68,7 +68,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   const [purchaseUnit, setPurchaseUnit] = useState('Unit');
   const [usageUnit, setUsageUnit] = useState('Unit');
   const [conversionFactor, setConversionFactor] = useState('1');
+  const [costBasis, setCostBasis] = useState<'purchase' | 'usage'>('usage');
   const [bomLines, setBomLines] = useState<BomComponent[]>([]);
+  const [itemVariants, setItemVariants] = useState<Array<{ id: number; name: string; sku: string; bomLines: BomComponent[] }>>([]);
+  const [selectedBomTarget, setSelectedBomTarget] = useState<'base' | number>('base');
+  const [variantBomMap, setVariantBomMap] = useState<Record<number, BomComponent[]>>({});
+  const [modifiedVariantIds, setModifiedVariantIds] = useState<Record<number, boolean>>({});
   const [loadingBom, setLoadingBom] = useState(false);
   const [incomeAccountId, setIncomeAccountId] = useState('');
   const [cogsAccountId, setCogsAccountId] = useState('');
@@ -82,6 +87,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   );
 
   const isRaw = item?.type === 'raw_material';
+  const isStationery = item?.type === 'stationery';
+  const supportsUnitConversion = isRaw || isStationery;
   const supportsBom = item?.type === 'printed_product' || item?.type === 'printing_service';
 
   useEffect(() => {
@@ -91,17 +98,27 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setDescription(item.description ?? '');
     setReorderPoint(String(item.reorderPoint ?? 0));
     const conv = Number(item.conversionFactor ?? 1) || 1;
+    const hasStationeryConv =
+      isStationery &&
+      (conv > 1 || (Boolean(item.purchaseUnit) && Boolean(item.usageUnit) && item.purchaseUnit !== item.usageUnit));
+    const initialBasis: 'purchase' | 'usage' =
+      isRaw || (hasStationeryConv && (item.purchaseUnitCost ?? 0) > 0) ? 'purchase' : 'usage';
     const initialCost =
-      item.type === 'raw_material'
+      initialBasis === 'purchase'
         ? item.purchaseUnitCost ??
-          (item.usageUnitCost != null ? item.usageUnitCost * conv : Number(item.cost ?? 0))
-        : Number(item.cost ?? 0);
+          (item.usageUnitCost != null ? item.usageUnitCost * conv : Number(item.cost ?? 0) * conv)
+        : Number(item.usageUnitCost ?? item.cost ?? 0);
+    setCostBasis(initialBasis);
     setUnitCost(String(initialCost));
     setSalesPrice(String(item.salesPrice ?? 0));
-    setPurchaseUnit(item.purchaseUnit || 'Unit');
-    setUsageUnit(item.usageUnit || 'Unit');
+    setPurchaseUnit(item.purchaseUnit || (isRaw ? 'Ream' : isStationery ? 'Box' : 'Unit'));
+    setUsageUnit(item.usageUnit || (isRaw ? 'Sheet' : isStationery ? 'Piece' : 'Unit'));
     setConversionFactor(String(conv));
     setBomLines(item.bomLines ? [...item.bomLines] : []);
+    setItemVariants([]);
+    setSelectedBomTarget('base');
+    setVariantBomMap({});
+    setModifiedVariantIds({});
     setIncomeAccountId(item.incomeAccountId || '');
     setCogsAccountId(item.cogsAccountId || '');
     setIsStockManaged(
@@ -110,26 +127,49 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
     setError(null);
     setSubmitting(false);
 
-    // Pull the authoritative BOM from the server (list items don't carry lines).
+    // Pull authoritative BOM and variants from the server.
     const backendId = Number(item.id);
     if (supportsBom && Number.isInteger(backendId) && backendId > 0) {
       setLoadingBom(true);
-      commercialApi
-        .getInventoryBom(backendId)
-        .then(res => {
+      Promise.all([
+        commercialApi.getInventoryBom(backendId),
+        item.type === 'printed_product'
+          ? commercialApi.getInventoryItem(backendId).catch(() => null)
+          : Promise.resolve(null),
+      ])
+        .then(([res, detail]) => {
           setBomLines(
             (res.components || []).map((c: any) => ({
               rawMaterialId: String(c.raw_material_item_id),
               quantityPerUnit: Number(c.quantity_per_unit ?? 0),
             }))
           );
+          if (detail && Array.isArray(detail.variants)) {
+            const nextVariants = detail.variants.map((v: any) => ({
+              id: Number(v.id),
+              name: String(v.variant_name ?? v.variantName ?? v.name ?? ''),
+              sku: String(v.sku ?? ''),
+              bomLines: Array.isArray(v.bom_lines ?? v.bomLines)
+                ? (v.bom_lines ?? v.bomLines).map((b: any) => ({
+                    rawMaterialId: String(b.raw_material_item_id ?? b.rawMaterialId ?? ''),
+                    quantityPerUnit: Number(b.quantity_per_unit ?? b.quantityPerUnit ?? 0),
+                  }))
+                : [],
+            }));
+            setItemVariants(nextVariants);
+            const map: Record<number, BomComponent[]> = {};
+            for (const v of nextVariants) {
+              map[v.id] = v.bomLines;
+            }
+            setVariantBomMap(map);
+          }
         })
         .catch(() => {})
         .finally(() => setLoadingBom(false));
     } else {
       setLoadingBom(false);
     }
-  }, [open, item, supportsBom]);
+  }, [open, item, supportsBom, isRaw, isStationery]);
 
   if (!open || !item) return null;
 
@@ -137,21 +177,64 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   const skuChanged = sku.trim().toLowerCase() !== item.sku.toLowerCase();
   const conversionInvalid = Number(conversionFactor) <= 0;
   const numericConv = Number(conversionFactor) > 0 ? Number(conversionFactor) : 1;
-  const previewUsageUnitCost = isRaw ? (Number(unitCost) || 0) / numericConv : 0;
-  const bomUnitCost = supportsBom ? computeBomUnitCost(bomLines) : 0;
+  const parsedCostInput = Number(unitCost) || 0;
+  const previewUsageUnitCost = supportsUnitConversion
+    ? costBasis === 'purchase'
+      ? parsedCostInput / numericConv
+      : parsedCostInput
+    : parsedCostInput;
+  const previewPurchaseUnitCost = supportsUnitConversion
+    ? costBasis === 'purchase'
+      ? parsedCostInput
+      : parsedCostInput * numericConv
+    : parsedCostInput;
+  const activeBomLines =
+    selectedBomTarget === 'base' ? bomLines : variantBomMap[selectedBomTarget] ?? [];
+  const bomUnitCost = supportsBom ? computeBomUnitCost(activeBomLines) : 0;
   const sellingPriceNum = Number(salesPrice) || 0;
   const margin = supportsBom && sellingPriceNum > 0 ? sellingPriceNum - bomUnitCost : null;
   const marginPct = supportsBom && sellingPriceNum > 0 ? ((sellingPriceNum - bomUnitCost) / sellingPriceNum) * 100 : null;
 
-  const updateBomLine = (index: number, updates: Partial<BomComponent>) =>
-    setBomLines(prev => prev.map((l, i) => (i === index ? { ...l, ...updates } : l)));
-  const addBomLine = () =>
-    setBomLines(prev => [
-      ...prev,
-      { rawMaterialId: rawMaterials[0]?.id || '', quantityPerUnit: 1 },
-    ]);
-  const removeBomLine = (index: number) =>
-    setBomLines(prev => prev.filter((_, i) => i !== index));
+  const updateBomLine = (index: number, updates: Partial<BomComponent>) => {
+    if (selectedBomTarget === 'base') {
+      setBomLines(prev => prev.map((l, i) => (i === index ? { ...l, ...updates } : l)));
+    } else {
+      const vid = selectedBomTarget;
+      setModifiedVariantIds(prev => ({ ...prev, [vid]: true }));
+      setVariantBomMap(prev => ({
+        ...prev,
+        [vid]: (prev[vid] ?? []).map((l, i) => (i === index ? { ...l, ...updates } : l)),
+      }));
+    }
+  };
+  const addBomLine = () => {
+    const newRow: BomComponent = { rawMaterialId: rawMaterials[0]?.id || '', quantityPerUnit: 1 };
+    if (selectedBomTarget === 'base') {
+      setBomLines(prev => [...prev, newRow]);
+    } else {
+      const vid = selectedBomTarget;
+      setModifiedVariantIds(prev => ({ ...prev, [vid]: true }));
+      setVariantBomMap(prev => ({ ...prev, [vid]: [...(prev[vid] ?? []), newRow] }));
+    }
+  };
+  const removeBomLine = (index: number) => {
+    if (selectedBomTarget === 'base') {
+      setBomLines(prev => prev.filter((_, i) => i !== index));
+    } else {
+      const vid = selectedBomTarget;
+      setModifiedVariantIds(prev => ({ ...prev, [vid]: true }));
+      setVariantBomMap(prev => ({
+        ...prev,
+        [vid]: (prev[vid] ?? []).filter((_, i) => i !== index),
+      }));
+    }
+  };
+  const copyBaseBomToActiveVariant = () => {
+    if (selectedBomTarget === 'base') return;
+    const vid = selectedBomTarget;
+    setModifiedVariantIds(prev => ({ ...prev, [vid]: true }));
+    setVariantBomMap(prev => ({ ...prev, [vid]: bomLines.map(l => ({ ...l })) }));
+  };
 
   const submit = async () => {
     if (submitting) return;
@@ -167,13 +250,20 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       setError('Item name is required.');
       return;
     }
-    if (isRaw && conversionInvalid) {
+    if (supportsUnitConversion && conversionInvalid) {
       setError('Conversion factor must be greater than zero.');
       return;
     }
     if (supportsBom && bomLines.some(l => !l.rawMaterialId || !(l.quantityPerUnit > 0))) {
-      setError('Every BOM line needs a raw material and a quantity greater than zero.');
+      setError('Every base BOM line needs a raw material and a quantity greater than zero.');
       return;
+    }
+    for (const vIdStr of Object.keys(modifiedVariantIds)) {
+      const vid = Number(vIdStr);
+      if (modifiedVariantIds[vid] && (variantBomMap[vid] ?? []).some(l => !l.rawMaterialId || !(l.quantityPerUnit > 0))) {
+        setError('Every variant BOM line needs a raw material and a quantity greater than zero.');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -190,13 +280,19 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
               ? isStockManaged
               : false,
         reorderPoint: reorderPoint.trim() === '' ? 0 : Number(reorderPoint),
-        unitCost: !isRaw && !supportsBom ? (unitCost.trim() === '' ? 0 : Number(unitCost)) : undefined,
-        purchaseUnitCost: isRaw ? (unitCost.trim() === '' ? 0 : Number(unitCost)) : undefined,
-        costBasis: isRaw ? 'purchase' : undefined,
+        unitCost:
+          !supportsBom && (!supportsUnitConversion || costBasis === 'usage')
+            ? (unitCost.trim() === '' ? 0 : Number(unitCost))
+            : undefined,
+        purchaseUnitCost:
+          supportsUnitConversion && costBasis === 'purchase'
+            ? (unitCost.trim() === '' ? 0 : Number(unitCost))
+            : undefined,
+        costBasis: supportsUnitConversion ? costBasis : undefined,
         salesPrice: isRaw ? 0 : salesPrice.trim() === '' ? 0 : Number(salesPrice),
-        purchaseUnit: isRaw ? purchaseUnit.trim() || 'Unit' : undefined,
-        usageUnit: isRaw ? usageUnit.trim() || 'Unit' : undefined,
-        conversionFactor: isRaw ? Number(conversionFactor) : undefined,
+        purchaseUnit: supportsUnitConversion ? purchaseUnit.trim() || 'Unit' : undefined,
+        usageUnit: supportsUnitConversion ? usageUnit.trim() || 'Unit' : undefined,
+        conversionFactor: supportsUnitConversion ? Number(conversionFactor) : undefined,
         cogsAccountId: !isRaw && cogsAccountId ? Number(cogsAccountId) : undefined,
         incomeAccountId: !isRaw && incomeAccountId ? Number(incomeAccountId) : undefined,
       });
@@ -205,6 +301,16 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
           backendId,
           bomLines.map(l => ({ rawMaterialItemId: Number(l.rawMaterialId), quantityPerUnit: l.quantityPerUnit }))
         );
+        for (const vIdStr of Object.keys(modifiedVariantIds)) {
+          const vid = Number(vIdStr);
+          if (!modifiedVariantIds[vid]) continue;
+          const vLines = variantBomMap[vid] ?? [];
+          await commercialApi.setInventoryItemVariantBom(
+            backendId,
+            vid,
+            vLines.map(l => ({ rawMaterialItemId: Number(l.rawMaterialId), quantityPerUnit: l.quantityPerUnit }))
+          );
+        }
       }
       const renamed = result.sku !== item.sku;
       onSuccess(
@@ -305,10 +411,57 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
             )}
           </FormSection>
 
-          <FormSection title={isRaw ? 'Cost & units' : supportsBom ? 'Selling price' : 'Cost & selling price'}>
-            {isRaw ? (
+          <FormSection
+            title={
+              supportsUnitConversion
+                ? isRaw
+                  ? 'Cost & units'
+                  : 'Bulk/retail units, cost & price'
+                : supportsBom
+                ? 'Selling price'
+                : 'Cost & selling price'
+            }
+          >
+            {supportsUnitConversion ? (
               <>
-                <FormField label={`Purchase cost (per ${purchaseUnit || 'purchase unit'})`} hint="Purchase-unit cost; inventory unit cost is derived automatically">
+                {isStationery && (
+                  <div className="flex items-center justify-between gap-2 pb-1">
+                    <span className="text-2xs font-medium text-slate-500">Enter cost per:</span>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-2xs dark:border-white/10 dark:bg-slate-900">
+                      <button
+                        type="button"
+                        onClick={() => setCostBasis('usage')}
+                        className={`rounded-md px-2 py-0.5 font-semibold ${
+                          costBasis === 'usage' ? 'bg-brand-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Retail ({usageUnit || 'Unit'})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCostBasis('purchase')}
+                        className={`rounded-md px-2 py-0.5 font-semibold ${
+                          costBasis === 'purchase' ? 'bg-brand-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Bulk ({purchaseUnit || 'Box'})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <FormField
+                  label={
+                    costBasis === 'purchase'
+                      ? `Purchase cost (per ${purchaseUnit || 'purchase unit'})`
+                      : `Retail unit cost (per ${usageUnit || 'retail unit'})`
+                  }
+                  hint={
+                    costBasis === 'purchase'
+                      ? 'Bulk purchase cost; retail/inventory unit cost is derived automatically'
+                      : 'Retail stock cost; bulk purchase cost is derived automatically'
+                  }
+                >
                   <input
                     type="number"
                     min="0"
@@ -320,21 +473,21 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 </FormField>
 
                 <div className="grid grid-cols-2 gap-3">
-                  <FormField label="Purchase unit">
+                  <FormField label={isStationery ? 'Bulk purchase unit' : 'Purchase unit'}>
                     <input
                       type="text"
                       value={purchaseUnit}
                       onChange={e => setPurchaseUnit(e.target.value)}
-                      placeholder="Ream"
+                      placeholder={isStationery ? 'Box' : 'Ream'}
                       className="app-input"
                     />
                   </FormField>
-                  <FormField label="Usage unit">
+                  <FormField label={isStationery ? 'Retail selling unit' : 'Usage unit'}>
                     <input
                       type="text"
                       value={usageUnit}
                       onChange={e => setUsageUnit(e.target.value)}
-                      placeholder="Sheet"
+                      placeholder={isStationery ? 'Piece' : 'Sheet'}
                       className="app-input"
                     />
                   </FormField>
@@ -343,7 +496,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 <FormField
                   label="Conversion factor"
                   required
-                  hint={`1 ${purchaseUnit || 'purchase unit'} = how many ${usageUnit || 'usage units'}?`}
+                  hint={`1 ${purchaseUnit || 'purchase unit'} = how many ${usageUnit || 'units'}?`}
                 >
                   <input
                     type="number"
@@ -363,16 +516,33 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
 
                 <div className="rounded-lg border border-blue-200/70 bg-blue-50/70 p-3 font-mono text-2xs text-blue-900 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-200">
                   <div>
-                    1 {purchaseUnit || 'purchase unit'} = {numericConv.toLocaleString()} {usageUnit || 'usage unit'}s
+                    1 {purchaseUnit || 'unit'} = {numericConv.toLocaleString()} {usageUnit || 'unit'}s
                   </div>
                   <div className="mt-0.5 font-semibold">
-                    Inventory unit cost: K{previewUsageUnitCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} / {usageUnit || 'usage unit'}
+                    {isStationery ? 'Retail unit cost' : 'Inventory unit cost'}: K
+                    {previewUsageUnitCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} / {usageUnit || 'unit'}
+                    {isStationery && numericConv > 1
+                      ? ` · Bulk: K${previewPurchaseUnitCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${purchaseUnit || 'Box'}`
+                      : ''}
                   </div>
                 </div>
 
-                <p className="rounded-lg bg-slate-50 p-3 text-2xs leading-relaxed text-slate-500 dark:bg-white/5 dark:text-slate-400">
-                  Raw materials are never sold directly, so they carry no selling price.
-                </p>
+                {isStationery ? (
+                  <FormField label={`Retail selling price (per ${usageUnit || 'Piece'})`}>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.0001"
+                      value={salesPrice}
+                      onChange={e => setSalesPrice(e.target.value)}
+                      className="app-input font-mono"
+                    />
+                  </FormField>
+                ) : (
+                  <p className="rounded-lg bg-slate-50 p-3 text-2xs leading-relaxed text-slate-500 dark:bg-white/5 dark:text-slate-400">
+                    Raw materials are never sold directly, so they carry no selling price.
+                  </p>
+                )}
               </>
             ) : (
               <>
@@ -444,13 +614,59 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 {loadingBom ? (
                   <p className="text-body text-slate-500">Loading BOM…</p>
                 ) : (
-                  <div className="space-y-2">
-                    {bomLines.length === 0 && (
+                  <div className="space-y-3">
+                    {item.type === 'printed_product' && itemVariants.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 dark:border-white/10 dark:bg-white/[0.03]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBomTarget('base')}
+                            className={`rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors ${
+                              selectedBomTarget === 'base'
+                                ? 'bg-brand-600 text-white'
+                                : 'bg-white text-slate-600 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            Base Product ({bomLines.length})
+                          </button>
+                          {itemVariants.map(v => {
+                            const count = (variantBomMap[v.id] ?? []).length;
+                            return (
+                              <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => setSelectedBomTarget(v.id)}
+                                className={`rounded-md px-2.5 py-1 text-2xs font-semibold transition-colors ${
+                                  selectedBomTarget === v.id
+                                    ? 'bg-brand-600 text-white'
+                                    : 'bg-white text-slate-600 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300'
+                                }`}
+                              >
+                                {v.name || v.sku} ({count})
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {selectedBomTarget !== 'base' && bomLines.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={copyBaseBomToActiveVariant}
+                            className="rounded-md border border-slate-200 bg-white px-2 py-1 text-2xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200"
+                          >
+                            Copy Base BOM
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {activeBomLines.length === 0 && (
                       <p className="text-2xs text-slate-500">
-                        No raw materials yet. Add the components consumed per unit.
+                        {selectedBomTarget === 'base'
+                          ? 'No base raw materials yet. Add the components consumed per unit.'
+                          : 'No variant-specific materials set yet — this variant uses the Base BOM until materials are added.'}
                       </p>
                     )}
-                    {bomLines.map((line, i) => {
+                    {activeBomLines.map((line, i) => {
                       const rm = rawMaterials.find(r => r.id === line.rawMaterialId);
                       const rmUnitCost = rm ? getRawUsageUnitCost(rm.id) : 0;
                       const extCost = rmUnitCost * (Number(line.quantityPerUnit) || 0);
@@ -514,7 +730,10 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 )}
               </FormSection>
               <div className="mt-3 grid grid-cols-3 gap-3">
-                <SummaryRow label="Rolled-up unit cost" value={`K${bomUnitCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} />
+                <SummaryRow
+                  label={selectedBomTarget === 'base' ? 'Rolled-up unit cost' : 'Variant rolled-up cost'}
+                  value={`K${bomUnitCost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                />
                 <SummaryRow
                   label="Unit profit"
                   value={margin == null ? '—' : `K${margin.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
@@ -549,7 +768,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
           disabled={
             !sku.trim() ||
             !name.trim() ||
-            (isRaw && conversionInvalid) ||
+            (supportsUnitConversion && conversionInvalid) ||
             !Number.isInteger(backendId) ||
             backendId <= 0
           }

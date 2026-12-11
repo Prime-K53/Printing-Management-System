@@ -203,6 +203,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
     if (sendMode === 'resend') {
       const updated = await quoteApi.resend(q.id);
       await onUpdated(updated);
+      await reloadList();
       triggerShortcutNotice(`Quotation ${q.quote_number} resent`);
       return;
     }
@@ -299,6 +300,8 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
           rate: l.rate,
           unitCost: l.unitCost !== undefined && String(l.unitCost).trim() !== '' ? l.unitCost : undefined,
           itemId: l.itemId ?? null,
+          variantId: l.variantId ?? null,
+          variantName: l.variantName ?? null,
           depositPercent: l.depositPercent || 0,
           preDeliveryInvoiceAllowed: Boolean(l.preDeliveryInvoiceAllowed) || Number(l.depositPercent || 0) > 0,
           printSpec: l.printSpec || null,
@@ -384,7 +387,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
   const customerName = customer?.name || q.customer_name || '—';
 
   const statusActions = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
       {canWrite && q.status === 'draft' && (
         <button type="button" onClick={() => setSendMode('send')} disabled={busy} className="btn btn-primary">
           <Send className="w-4 h-4" /> Send
@@ -477,9 +480,12 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
           >
             <ArrowLeft className="w-4 h-4" /> Quotations
           </button>
-          <div className="min-w-0 flex-1">
+          {/* Basis + min-width keep the meta readable: with plain flex-1
+              (basis 0%) the actions row claims its one-line width first and
+              this block is crushed into a narrow wrapping column. */}
+          <div className="min-w-[260px] flex-[1_1_320px]">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-[17px] font-semibold leading-tight text-slate-900 dark:text-white">
+              <h1 className="text-[17px] font-semibold leading-tight whitespace-nowrap text-slate-900 dark:text-white">
                 {q.quote_number}
               </h1>
               <span className={`rounded-full px-2 py-0.5 text-2xs font-bold capitalize ${STATUS_TONE[q.status] || ''}`}>

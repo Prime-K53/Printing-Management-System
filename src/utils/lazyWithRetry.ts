@@ -17,11 +17,24 @@ export function isDynamicImportError(error: unknown): boolean {
   );
 }
 
+export function isReactHookMismatchError(error: unknown): boolean {
+  if (!error) return false;
+  const msg =
+    error instanceof Error
+      ? `${error.name} ${error.message}`
+      : typeof error === 'string'
+        ? error
+        : String(error);
+  return /invalid hook call|cannot read properties of null \(reading '(?:useState|useEffect|useContext|useMemo|useCallback|useRef|useReducer)'\)/i.test(
+    msg
+  );
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function canAttemptReload(): boolean {
+export function canAttemptReload(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const raw = window.sessionStorage.getItem(RELOAD_STORAGE_KEY);

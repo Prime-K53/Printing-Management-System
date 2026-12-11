@@ -411,7 +411,8 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
             code: 'VERIFICATION_UNAVAILABLE',
           });
         }
-        const cur = company?.currency_symbol || 'K';
+        const rawCur = String(company?.currency_symbol || 'K').trim();
+        const cur = rawCur.toUpperCase() === 'MWK' ? 'K' : rawCur;
         const esc = (v: unknown) =>
           String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
         const money = (n: number) =>

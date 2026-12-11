@@ -1280,6 +1280,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       const mapped: InventoryItem[] = (list as any[]).map((row) => {
         const migratedType = migrateItemType(row.item_type);
         const isRaw = migratedType === 'raw_material';
+        const supportsUnitConversion = isRaw || migratedType === 'stationery';
         const isStockManaged = Boolean(
           row.is_stock_managed ??
             (migratedType === 'raw_material' || migratedType === 'stationery')
@@ -1295,20 +1296,20 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
             : undefined;
         const avgCost = Number(row.avg_cost ?? 0);
         const storedUnitCost = Number(row.unit_cost ?? 0);
-        const usageUnitCost = isRaw
+        const usageUnitCost = supportsUnitConversion
           ? Number(
               row.usage_unit_cost ??
                 (avgCost > 0 ? avgCost : storedUnitCost)
             )
           : bomUnitCost ?? storedUnitCost;
-        const purchaseUnitCost = isRaw
+        const purchaseUnitCost = supportsUnitConversion
           ? Number(
               row.purchase_unit_cost != null && Number(row.purchase_unit_cost) > 0
                 ? row.purchase_unit_cost
                 : usageUnitCost * safeConv
             )
           : Number(row.purchase_unit_cost ?? storedUnitCost);
-        const avgPurchaseUnitCost = isRaw
+        const avgPurchaseUnitCost = supportsUnitConversion
           ? Number(
               row.avg_purchase_unit_cost != null
                 ? row.avg_purchase_unit_cost
@@ -1320,9 +1321,34 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
             ? Number(row.effective_unit_cost)
             : bomUnitCost ?? usageUnitCost;
         const onHand = isNonStock ? 0 : Number(row.on_hand ?? 0);
-        const onHandPurchaseEquivalent = isRaw
+        const onHandPurchaseEquivalent = supportsUnitConversion
           ? Number(row.on_hand_purchase_equiv ?? onHand / safeConv)
           : onHand;
+        const normalizedVariants = Array.isArray(row.variants)
+          ? row.variants.map((v: any) => ({
+              id: String(v.id ?? ''),
+              name: String(v.variantName ?? v.variant_name ?? v.name ?? ''),
+              sku: String(v.sku ?? ''),
+              cost: Number(v.cost ?? v.unitCost ?? v.unit_cost ?? 0),
+              salesPrice: Number(v.salesPrice ?? v.sales_price ?? 0),
+              onHand: migratedType === 'printed_product' ? 0 : Number(v.onHand ?? v.on_hand ?? 0),
+              reorderPoint:
+                migratedType === 'printed_product'
+                  ? 0
+                  : Number(v.reorderPoint ?? v.reorder_point ?? 0),
+              bomComponentCount: Number(
+                v.bomComponentCount ??
+                  v.bom_component_count ??
+                  (Array.isArray(v.bomLines) ? v.bomLines.length : 0)
+              ),
+              bomLines: Array.isArray(v.bomLines)
+                ? v.bomLines.map((b: any) => ({
+                    rawMaterialId: String(b.rawMaterialId ?? b.raw_material_item_id ?? ''),
+                    quantityPerUnit: Number(b.quantityPerUnit ?? b.quantity_per_unit ?? 0),
+                  }))
+                : undefined,
+            }))
+          : [];
         return {
           id: String(row.id),
           sku: row.sku || '',
@@ -1334,9 +1360,9 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           salesPrice: Number(row.sales_price ?? 0),
           onHand,
           reorderPoint: isNonStock ? 0 : Number(row.reorder_point ?? 0),
-          purchaseUnit: isRaw ? row.purchase_unit || 'Unit' : row.purchase_unit,
-          usageUnit: isRaw ? row.usage_unit || 'Unit' : row.usage_unit,
-          conversionFactor: isRaw ? safeConv : row.conversion_factor,
+          purchaseUnit: supportsUnitConversion ? row.purchase_unit || 'Unit' : row.purchase_unit,
+          usageUnit: supportsUnitConversion ? row.usage_unit || 'Unit' : row.usage_unit,
+          conversionFactor: supportsUnitConversion ? safeConv : row.conversion_factor,
           purchaseUnitCost,
           avgPurchaseUnitCost,
           usageUnitCost,
@@ -1349,7 +1375,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           cogsAccountId: row.cogs_account_id != null ? String(row.cogs_account_id) : '',
           incomeAccountId: row.income_account_id != null ? String(row.income_account_id) : '',
           bomComponentCount,
-          variants: Array.isArray(row.variants) ? row.variants : [],
+          variants: normalizedVariants,
         } as InventoryItem;
       });
       setInventoryItems(recalculateDependentItemCosts(mapped));
@@ -2015,6 +2041,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
 
   const addInventoryItem = (itemData: Omit<InventoryItem, 'id'>): InventoryItem => {
     const isStocked = itemData.type === 'raw_material' || itemData.type === 'stationery';
+    const supportsUnitConversion = isStocked;
     const supportsBom = itemData.type === 'printed_product' || itemData.type === 'printing_service';
     const supportsVariants = itemData.type === 'stationery' || itemData.type === 'printed_product';
 
@@ -2044,33 +2071,32 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
         : itemData.onHand;
 
     const rawConv =
-      itemData.type === 'raw_material' && itemData.conversionFactor && itemData.conversionFactor > 0
+      supportsUnitConversion && itemData.conversionFactor && itemData.conversionFactor > 0
         ? itemData.conversionFactor
         : 1;
-    const rawUsageCost =
-      itemData.type === 'raw_material'
-        ? itemData.usageUnitCost ??
-          round6((itemData.purchaseUnitCost ?? computedCost) / rawConv)
-        : round4(computedCost);
+    const rawUsageCost = supportsUnitConversion
+      ? itemData.usageUnitCost ??
+        round6((itemData.purchaseUnitCost ?? computedCost) / rawConv)
+      : round4(computedCost);
 
     const newItem: InventoryItem = {
       ...itemData,
       id: `item-${Date.now()}`,
-      cost: itemData.type === 'raw_material' ? rawUsageCost : round4(computedCost),
-      usageUnitCost: itemData.type === 'raw_material' ? rawUsageCost : undefined,
-      purchaseUnitCost:
-        itemData.type === 'raw_material'
-          ? itemData.purchaseUnitCost ?? round6(rawUsageCost * rawConv)
-          : undefined,
+      cost: supportsUnitConversion ? rawUsageCost : round4(computedCost),
+      usageUnitCost: supportsUnitConversion ? rawUsageCost : undefined,
+      purchaseUnitCost: supportsUnitConversion
+        ? itemData.purchaseUnitCost ?? round6(rawUsageCost * rawConv)
+        : undefined,
       salesPrice: itemData.type === 'raw_material' ? 0 : itemData.salesPrice,
       onHand: isStocked ? totalStationeryOnHand : 0,
       reorderPoint: isStocked ? itemData.reorderPoint : 0,
-      purchaseUnit: itemData.type === 'raw_material' ? (itemData.purchaseUnit || 'Ream') : undefined,
-      usageUnit: itemData.type === 'raw_material' ? (itemData.usageUnit || 'Sheet') : undefined,
-      conversionFactor:
-        itemData.type === 'raw_material'
-          ? rawConv
-          : undefined,
+      purchaseUnit: supportsUnitConversion
+        ? itemData.purchaseUnit || (itemData.type === 'raw_material' ? 'Ream' : 'Unit')
+        : undefined,
+      usageUnit: supportsUnitConversion
+        ? itemData.usageUnit || (itemData.type === 'raw_material' ? 'Sheet' : 'Unit')
+        : undefined,
+      conversionFactor: supportsUnitConversion ? rawConv : undefined,
       bomLines: supportsBom ? itemData.bomLines || [] : undefined,
       variants: cleanedVariants,
     };
@@ -2090,6 +2116,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
         if (item.id !== id) return item;
         const mergedType = updates.type || item.type;
         const isStocked = mergedType === 'raw_material' || mergedType === 'stationery';
+        const supportsUnitConversion = isStocked;
         const supportsBom = mergedType === 'printed_product' || mergedType === 'printing_service';
         const supportsVariants = mergedType === 'stationery' || mergedType === 'printed_product';
         const nextBom = updates.bomLines !== undefined ? updates.bomLines : item.bomLines;
@@ -2108,17 +2135,16 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
             ? (updates.onHand ?? item.onHand)
             : 0;
 
-        const nextConv =
-          mergedType === 'raw_material'
-            ? updates.conversionFactor && updates.conversionFactor > 0
-              ? updates.conversionFactor
-              : item.conversionFactor && item.conversionFactor > 0
-              ? item.conversionFactor
-              : 1
-            : undefined;
+        const nextConv = supportsUnitConversion
+          ? updates.conversionFactor && updates.conversionFactor > 0
+            ? updates.conversionFactor
+            : item.conversionFactor && item.conversionFactor > 0
+            ? item.conversionFactor
+            : 1
+          : undefined;
         let nextUsageCost = updates.usageUnitCost ?? item.usageUnitCost;
         let nextPurchaseCost = updates.purchaseUnitCost ?? item.purchaseUnitCost;
-        if (mergedType === 'raw_material' && nextConv) {
+        if (supportsUnitConversion && nextConv) {
           if (updates.purchaseUnitCost !== undefined && updates.usageUnitCost === undefined) {
             nextUsageCost = round6(updates.purchaseUnitCost / nextConv);
           } else if (updates.usageUnitCost !== undefined && updates.purchaseUnitCost === undefined) {
@@ -2133,17 +2159,16 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
           ...item,
           ...updates,
           type: mergedType,
-          cost:
-            mergedType === 'raw_material'
-              ? round6(nextUsageCost ?? updates.cost ?? item.cost)
-              : round4(updates.cost ?? item.cost),
-          usageUnitCost: mergedType === 'raw_material' ? nextUsageCost : updates.usageUnitCost,
-          purchaseUnitCost: mergedType === 'raw_material' ? nextPurchaseCost : updates.purchaseUnitCost,
+          cost: supportsUnitConversion
+            ? round6(nextUsageCost ?? updates.cost ?? item.cost)
+            : round4(updates.cost ?? item.cost),
+          usageUnitCost: supportsUnitConversion ? nextUsageCost : updates.usageUnitCost,
+          purchaseUnitCost: supportsUnitConversion ? nextPurchaseCost : updates.purchaseUnitCost,
           salesPrice: mergedType === 'raw_material' ? 0 : (updates.salesPrice ?? item.salesPrice),
           onHand: nextOnHand,
           reorderPoint: isStocked ? (updates.reorderPoint ?? item.reorderPoint) : 0,
-          purchaseUnit: mergedType === 'raw_material' ? (updates.purchaseUnit ?? item.purchaseUnit ?? 'Unit') : undefined,
-          usageUnit: mergedType === 'raw_material' ? (updates.usageUnit ?? item.usageUnit ?? 'Unit') : undefined,
+          purchaseUnit: supportsUnitConversion ? (updates.purchaseUnit ?? item.purchaseUnit ?? 'Unit') : undefined,
+          usageUnit: supportsUnitConversion ? (updates.usageUnit ?? item.usageUnit ?? 'Unit') : undefined,
           conversionFactor: nextConv,
           bomLines: supportsBom ? nextBom : undefined,
           variants: nextVariants,

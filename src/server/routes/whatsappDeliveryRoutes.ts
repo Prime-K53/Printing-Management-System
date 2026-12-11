@@ -104,7 +104,8 @@ async function hasAuthorizedCompanySession(
 }
 
 function renderProtectedHtmlDocument(snap: waService.ShareSnapshot, expiresAt: string): string {
-  const cur = snap.company.currency || snap.currencyCode || 'K';
+  const rawCur = String(snap.company.currency || snap.currencyCode || 'K').trim();
+  const cur = rawCur.toUpperCase() === 'MWK' ? 'K' : rawCur;
   const fmtAmt = (n: number) => `${cur} ${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const rowsHtml = snap.lines
     .map(

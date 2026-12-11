@@ -71,9 +71,11 @@ describe('PDF Standards Audit — Identity, Validation, Security & Templates', (
     expect(recipient.email).toBe('');
   });
 
-  it('preserves historical document currency over global default currency', () => {
+  it('preserves historical document currency over global default currency and uses K for MWK', () => {
     expect(resolveDocumentCurrency({ currency: 'USD' }, CUSTOM_COMPANY)).toBe('USD');
     expect(resolveDocumentCurrency({ currencyCode: 'GBP' }, CUSTOM_COMPANY)).toBe('GBP');
+    expect(resolveDocumentCurrency({ currency: 'MWK' }, CUSTOM_COMPANY)).toBe('K');
+    expect(resolveDocumentCurrency({}, { ...CUSTOM_COMPANY, currencySymbol: 'MWK', baseCurrency: 'MWK' })).toBe('K');
     expect(resolveDocumentCurrency({}, CUSTOM_COMPANY)).toBe('ZMW');
   });
 

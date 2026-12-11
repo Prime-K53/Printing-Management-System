@@ -74,7 +74,8 @@ export const buildReceiptAcknowledgement = (input?: {
   if (badge.label === 'CANCELLED') {
     return 'This payment receipt has been voided/cancelled and is no longer valid.';
   }
-  const currency = String(input.currencySymbol || input.currency || '').trim();
+  const rawCurrency = String(input.currencySymbol || input.currency || '').trim();
+  const currency = rawCurrency.toUpperCase() === 'MWK' ? 'K' : rawCurrency;
   const amount = Number(input.amountReceived ?? input.amount);
   const amountStr = Number.isFinite(amount)
     ? `${currency ? `${currency} ` : ''}${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`

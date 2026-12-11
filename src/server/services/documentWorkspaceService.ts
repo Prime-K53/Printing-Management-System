@@ -3,6 +3,7 @@ import { AccountingError } from './accountingEngine.ts';
 import { formatDecimal4, parseDecimal4 } from '../lib/decimal.ts';
 import { resolveRawMaterialUsageUnitCost6 } from '../../shared/costingMath.ts';
 import { divRoundBigInt, formatDecimal6, parseDecimal6 } from './commercialHelpers.ts';
+import { selectEffectiveBomRows } from './costingService.ts';
 
 export function toPositiveId(raw: unknown, label: string): number {
   const id = Number(raw);
@@ -640,8 +641,9 @@ export async function getSalesOrderWorkspace(
         ? l.bom_snapshot_json.components
         : [];
 
-    const liveComps = (l.item_id ? bomByParent.get(Number(l.item_id)) || [] : []).filter(
-      (c: any) => l.variant_id == null || c.parent_variant_id == null || Number(c.parent_variant_id) === Number(l.variant_id)
+    const liveComps = selectEffectiveBomRows(
+      l.item_id ? bomByParent.get(Number(l.item_id)) || [] : [],
+      l.variant_id
     );
     const rawCompRows =
       liveComps.length > 0

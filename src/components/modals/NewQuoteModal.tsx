@@ -23,6 +23,8 @@ type PrintSpec = {
 type Line = {
   id: string;
   itemId: string;
+  variantId?: number | null;
+  variantName?: string | null;
   description: string;
   quantity: number;
   rate: number;
@@ -35,6 +37,15 @@ type Line = {
   preDeliveryInvoiceAllowed?: boolean;
 };
 
+type SearchItemVariant = {
+  id: number;
+  variantName: string;
+  sku: string;
+  cost: number;
+  salesPrice: number;
+  onHand: number;
+};
+
 type SearchItem = {
   id: string;
   name: string;
@@ -42,6 +53,7 @@ type SearchItem = {
   onHand: number | null;
   unitCost: number | null;
   itemType: string;
+  variants?: SearchItemVariant[];
 };
 
 const VALIDITY_OPTIONS: Array<{ label: string; days: number }> = [
@@ -238,6 +250,16 @@ export const NewQuoteModal: React.FC<{
             ? Number(i.cost)
             : null,
         itemType: String(i.item_type || i.type || ''),
+        variants: Array.isArray(i.variants)
+          ? i.variants.map((v: any) => ({
+              id: Number(v.id),
+              variantName: String(v.variant_name || v.name || ''),
+              sku: String(v.sku || ''),
+              cost: Number(v.unit_cost ?? v.cost ?? 0),
+              salesPrice: Number(v.sales_price ?? v.salesPrice ?? 0),
+              onHand: Number(v.on_hand ?? v.onHand ?? 0),
+            }))
+          : [],
       })),
     [items]
   );
@@ -362,20 +384,27 @@ export const NewQuoteModal: React.FC<{
   };
 
   const addItem = (item: SearchItem) => {
+    const firstVar = item.variants && item.variants.length > 0 ? item.variants[0] : null;
     setLines(prev => {
-      const existing = prev.find(l => l.itemId === String(item.id));
+      const existing = prev.find(
+        l =>
+          l.itemId === String(item.id) &&
+          (firstVar ? Number(l.variantId) === firstVar.id : !l.variantId)
+      );
       if (existing) {
         return prev.map(l => (l.id === existing.id ? { ...l, quantity: l.quantity + 1 } : l));
       }
       return [
         ...prev,
         {
-          id: `l-${Date.now()}-${item.id}`,
+          id: `l-${Date.now()}-${item.id}-${firstVar ? firstVar.id : 'base'}`,
           itemId: String(item.id),
-          description: item.name,
+          variantId: firstVar ? firstVar.id : null,
+          variantName: firstVar ? firstVar.variantName : null,
+          description: firstVar ? `${item.name} — ${firstVar.variantName}` : item.name,
           quantity: 1,
-          rate: item.price,
-          unitCost: item.unitCost,
+          rate: firstVar && firstVar.salesPrice > 0 ? firstVar.salesPrice : item.price,
+          unitCost: firstVar ? firstVar.cost : item.unitCost,
         },
       ];
     });
@@ -523,6 +552,8 @@ export const NewQuoteModal: React.FC<{
           const effectiveRate = qty > 0 ? allocated4[idx] / qty / SCALE : 0;
           return {
             itemId: l.itemId ? Number(l.itemId) : null,
+            variantId: l.variantId ?? null,
+            variantName: l.variantName ?? null,
             description: l.description.trim(),
             quantity: String(l.quantity),
             rate: String(Number(Math.max(0, effectiveRate).toFixed(4))),
@@ -868,6 +899,37 @@ export const NewQuoteModal: React.FC<{
                             placeholder="Description"
                             className="w-full rounded border-0 bg-transparent px-1.5 py-1 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-brand-500 dark:text-slate-100"
                           />
+                          {(() => {
+                            const catItem = line.itemId ? catalog.find(c => c.id === line.itemId) : undefined;
+                            const variants = catItem?.variants || [];
+                            if (variants.length === 0) return null;
+                            return (
+                              <div className="px-1.5 pb-1">
+                                <select
+                                  aria-label={`Variant for line ${idx + 1}`}
+                                  value={line.variantId ? String(line.variantId) : ''}
+                                  onChange={e => {
+                                    const picked = variants.find(v => String(v.id) === e.target.value);
+                                    if (!picked || !catItem) return;
+                                    updateLine(line.id, {
+                                      variantId: picked.id,
+                                      variantName: picked.variantName,
+                                      description: `${catItem.name} — ${picked.variantName}`,
+                                      rate: picked.salesPrice > 0 ? picked.salesPrice : catItem.price,
+                                      unitCost: picked.cost,
+                                    });
+                                  }}
+                                  className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-2xs font-medium text-slate-700 outline-none focus:border-brand-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                                >
+                                  {variants.map(v => (
+                                    <option key={v.id} value={String(v.id)}>
+                                      {v.variantName} ({fmt(v.salesPrice > 0 ? v.salesPrice : catItem.price)})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })()}
                           {(specSummary || Number(line.depositPercent || 0) > 0) && (
                             <div className="flex flex-wrap items-center gap-1.5 px-1.5 pb-1 text-2xs text-slate-500 dark:text-slate-400">
                               {specSummary && <span className="truncate">{specSummary}</span>}

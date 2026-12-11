@@ -1083,7 +1083,16 @@ export const commercialApi = {
     cogsAccountId?: number;
     incomeAccountId?: number;
     bomLines?: { rawMaterialItemId: number; quantityPerUnit: string | number; notes?: string | null }[];
-    variants?: { sku: string; name?: string }[];
+    variants?: {
+      id?: number;
+      sku: string;
+      name?: string;
+      unitCost?: number;
+      salesPrice?: number;
+      onHand?: number;
+      reorderPoint?: number;
+      bomLines?: { rawMaterialItemId: number; quantityPerUnit: string | number; notes?: string | null }[];
+    }[];
   }) {
     const d = await requestJson<{ item: any }>('/api/inventory', {
       method: 'POST',
@@ -1099,6 +1108,25 @@ export const commercialApi = {
     bomLines: { rawMaterialItemId: number; quantityPerUnit: string | number; notes?: string | null }[]
   ) {
     const d = await requestJson<{ itemId: number; componentCount: number }>(`/api/inventory/${id}/bom`, {
+      method: 'PUT',
+      body: JSON.stringify({ bomLines }),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+
+  /** Replace a specific variant's bill of materials (server-authoritative). */
+  async setInventoryItemVariantBom(
+    id: number,
+    variantId: number,
+    bomLines: { rawMaterialItemId: number; quantityPerUnit: string | number; notes?: string | null }[]
+  ) {
+    const d = await requestJson<{
+      itemId: number;
+      variantId: number;
+      componentCount: number;
+      computedUnitCost: string;
+    }>(`/api/inventory/${id}/variants/${variantId}/bom`, {
       method: 'PUT',
       body: JSON.stringify({ bomLines }),
     });
@@ -1151,12 +1179,24 @@ export const commercialApi = {
   },
   async setInventoryItemVariants(
     id: number,
-    variants: { sku: string; name?: string; unitCost?: number; salesPrice?: number; onHand?: number; reorderPoint?: number }[]
+    variants: {
+      id?: number;
+      sku: string;
+      name?: string;
+      unitCost?: number;
+      salesPrice?: number;
+      onHand?: number;
+      reorderPoint?: number;
+      bomLines?: { rawMaterialItemId: number; quantityPerUnit: string | number; notes?: string | null }[];
+    }[]
   ) {
-    const d = await requestJson<{ itemId: number; variantCount: number }>(`/api/inventory/${id}/variants`, {
-      method: 'PUT',
-      body: JSON.stringify({ variants }),
-    });
+    const d = await requestJson<{ itemId: number; variantCount: number; variants?: any[] }>(
+      `/api/inventory/${id}/variants`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ variants }),
+      }
+    );
     emitAccountingUpdated();
     return d;
   },
@@ -1398,9 +1438,10 @@ export const commercialApi = {
   },
 
   /** BOM components with rolled-up unit cost at moving average. */
-  async getInventoryBom(id: number) {
+  async getInventoryBom(id: number, variantId?: number | null) {
+    const qs = variantId != null && Number(variantId) > 0 ? `?variantId=${Number(variantId)}` : '';
     return requestJson<{ components: any[]; computedUnitCost: string }>(
-      `/api/inventory/${id}/bom`
+      `/api/inventory/${id}/bom${qs}`
     );
   },
 

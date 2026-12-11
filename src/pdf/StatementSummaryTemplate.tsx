@@ -166,22 +166,12 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
         <View style={{ marginTop: 1.5, paddingLeft: 5, borderLeftWidth: 3, borderLeftColor: monoLine(mode, '#2563eb'), paddingVertical: 2 }}>
           <Text style={{ fontSize: 9, fontWeight: 'bold', color: monoText(mode, '#64748b'), textTransform: 'uppercase', marginBottom: 4 }}>Statement For</Text>
           <Text style={{ fontSize: 14, fontWeight: 'bold', color: monoText(mode, '#1e293b') }}>{data.customerName}</Text>
-          {!!recipient.departmentLabel && (
-            <Text style={{ fontSize: 9.5, fontWeight: 'bold', color: monoText(mode, '#334155'), marginTop: 2 }}>
-              Department: {recipient.departmentLabel}
-            </Text>
-          )}
-          {!!recipient.parentSchoolLabel && (
-            <Text style={{ fontSize: 9.5, color: monoText(mode, '#475569'), marginTop: 1 }}>
-              Institution: {recipient.parentSchoolLabel}
-            </Text>
-          )}
           {!!recipient.address && (
             <Text style={{ fontSize: 10, color: monoText(mode, '#475569'), marginTop: 3 }}>{recipient.address}</Text>
           )}
-          {(!!recipient.phone || !!recipient.email) && (
+          {!!recipient.phone && (
             <Text style={{ fontSize: 9.5, color: monoText(mode, '#475569'), marginTop: 2 }}>
-              {[recipient.phone, recipient.email].filter(Boolean).join(' | ')}
+              {recipient.phone}
             </Text>
           )}
         </View>

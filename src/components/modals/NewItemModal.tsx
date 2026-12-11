@@ -50,10 +50,12 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
   // Stock-managed toggle (mandatory for raw_material & stationery, opt-in for manufactured printed_product)
   const [isStockManaged, setIsStockManaged] = useState(false);
 
-  // Raw material unit conversion
+  // Bulk purchase -> retail / usage unit conversion (raw_material & stationery)
   const [purchaseUnit, setPurchaseUnit] = useState('Ream');
   const [usageUnit, setUsageUnit] = useState('Sheet');
   const [conversionFactor, setConversionFactor] = useState<number>(500);
+  const [costBasis, setCostBasis] = useState<'purchase' | 'usage'>('purchase');
+  const [onHandUnit, setOnHandUnit] = useState<'purchase' | 'inventory'>('purchase');
 
   // BOM components (for printed_product AND printing_service)
   const [bomLines, setBomLines] = useState<BomComponent[]>(() =>
@@ -62,6 +64,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
   // Variants (for stationery AND printed_product)
   const [variants, setVariants] = useState<ItemVariant[]>([]);
+  const [expandedVariantIdx, setExpandedVariantIdx] = useState<number | null>(null);
 
   // Live preview of the next auto-generated SKU. Always re-fetched on open
   // and whenever the item category changes; SKU is never entered manually.
@@ -107,24 +110,40 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
     setName(editItem.name);
     setDescription(editItem.description || '');
     const conv = Number(editItem.conversionFactor ?? 1) || 1;
-    const initialCost =
-      editItem.type === 'raw_material'
-        ? editItem.purchaseUnitCost ??
-          (editItem.usageUnitCost != null ? editItem.usageUnitCost * conv : Number(editItem.cost ?? 0))
-        : Number(editItem.cost ?? 0);
+    const isRawEdit = editItem.type === 'raw_material';
+    const isStationeryEdit = editItem.type === 'stationery';
+    const hasPurchaseConversion =
+      isStationeryEdit &&
+      (conv > 1 ||
+        (Boolean(editItem.purchaseUnit) &&
+          Boolean(editItem.usageUnit) &&
+          editItem.purchaseUnit !== editItem.usageUnit));
+    const initialCost = isRawEdit
+      ? editItem.purchaseUnitCost ??
+        (editItem.usageUnitCost != null ? editItem.usageUnitCost * conv : Number(editItem.cost ?? 0))
+      : hasPurchaseConversion && editItem.purchaseUnitCost != null && editItem.purchaseUnitCost > 0
+      ? Number(editItem.purchaseUnitCost)
+      : Number(editItem.usageUnitCost ?? editItem.cost ?? 0);
     setCost(initialCost);
+    setCostBasis(
+      isRawEdit || (hasPurchaseConversion && (editItem.purchaseUnitCost ?? 0) > 0)
+        ? 'purchase'
+        : 'usage'
+    );
+    setOnHandUnit(isRawEdit ? 'purchase' : 'inventory');
     setSalesPrice(Number(editItem.salesPrice ?? 0));
     setOnHand(
-      editItem.type === 'raw_material'
+      isRawEdit
         ? Number(editItem.onHandPurchaseEquivalent ?? (Number(editItem.onHand ?? 0) / conv))
         : Number(editItem.onHand ?? 0)
     );
     setReorderPoint(Number(editItem.reorderPoint ?? 0));
-    setPurchaseUnit(editItem.purchaseUnit || 'Unit');
-    setUsageUnit(editItem.usageUnit || 'Unit');
+    setPurchaseUnit(editItem.purchaseUnit || (isRawEdit ? 'Ream' : isStationeryEdit ? 'Box' : 'Unit'));
+    setUsageUnit(editItem.usageUnit || (isRawEdit ? 'Sheet' : isStationeryEdit ? 'Piece' : 'Unit'));
     setConversionFactor(conv);
     setBomLines(editItem.bomLines ? [...editItem.bomLines] : []);
-    setVariants(editItem.variants ? [...editItem.variants] : []);
+    setVariants(editItem.variants ? editItem.variants.map(v => ({ ...v, bomLines: v.bomLines ? [...v.bomLines] : undefined })) : []);
+    setExpandedVariantIdx(null);
     if (editItem.cogsAccountId) setCogsAccountId(String(editItem.cogsAccountId));
     if (editItem.incomeAccountId) setIncomeAccountId(String(editItem.incomeAccountId));
     setErrorMsg(null);
@@ -136,14 +155,61 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
     type === 'raw_material' ||
     type === 'stationery' ||
     (type === 'printed_product' && isStockManaged);
+  const supportsUnitConversion = type === 'raw_material' || type === 'stationery';
   const isInvoiceable = type !== 'raw_material';
   const supportsBom = type === 'printed_product' || type === 'printing_service';
   const supportsVariants = type === 'stationery' || type === 'printed_product';
 
+  const safeConv = conversionFactor > 0 ? conversionFactor : 1;
   const bomUnitCost = supportsBom ? computeBomUnitCost(bomLines) : cost;
-  const effectiveUnitCost = supportsBom && bomLines.length > 0 ? bomUnitCost : cost;
+  const effectiveRetailOrUsageCost =
+    type === 'raw_material'
+      ? cost / safeConv
+      : type === 'stationery'
+      ? costBasis === 'purchase'
+        ? cost / safeConv
+        : cost
+      : supportsBom && bomLines.length > 0
+      ? bomUnitCost
+      : cost;
+  const effectivePurchaseCost =
+    type === 'raw_material'
+      ? cost
+      : type === 'stationery'
+      ? costBasis === 'purchase'
+        ? cost
+        : cost * safeConv
+      : cost;
+  const effectiveUnitCost =
+    supportsBom && bomLines.length > 0 ? bomUnitCost : effectiveRetailOrUsageCost;
   const unitProfit = salesPrice - effectiveUnitCost;
   const unitMarginPct = salesPrice > 0 ? (unitProfit / salesPrice) * 100 : 0;
+
+  const handleCategoryChange = (nextType: ItemType) => {
+    setType(nextType);
+    setExpandedVariantIdx(null);
+    if (!isEdit) {
+      if (nextType === 'raw_material') {
+        setPurchaseUnit('Ream');
+        setUsageUnit('Sheet');
+        setConversionFactor(500);
+        setCostBasis('purchase');
+        setOnHandUnit('purchase');
+      } else if (nextType === 'stationery') {
+        setPurchaseUnit('Box');
+        setUsageUnit('Piece');
+        setConversionFactor(1);
+        setCostBasis('usage');
+        setOnHandUnit('inventory');
+      } else {
+        setPurchaseUnit('Unit');
+        setUsageUnit('Unit');
+        setConversionFactor(1);
+        setCostBasis('usage');
+        setOnHandUnit('inventory');
+      }
+    }
+  };
 
   const handleAddBomRow = () => {
     if (rawMaterials.length === 0) return;
@@ -163,21 +229,46 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
     setBomLines(prev => prev.filter((_, idx) => idx !== index));
   };
 
+  const getVariantUnitCost = (v: ItemVariant) => {
+    if (type === 'printed_product') {
+      if (v.bomLines && v.bomLines.length > 0) return computeBomUnitCost(v.bomLines);
+      if (bomLines.length > 0) return bomUnitCost;
+      return Number(v.cost ?? 0);
+    }
+    return Number(v.cost ?? 0);
+  };
+
   const handleAddVariant = () => {
     const idx = variants.length + 1;
+    const starterBom =
+      type === 'printed_product'
+        ? bomLines.length > 0
+          ? bomLines.map(b => ({ ...b }))
+          : rawMaterials[0]
+          ? [{ rawMaterialId: rawMaterials[0].id, quantityPerUnit: 1 }]
+          : []
+        : undefined;
     setVariants(prev => [
       ...prev,
       {
         id: `var-${Date.now()}-${idx}`,
-        name: `Variant ${idx}`,
+        name: type === 'printed_product' ? `Edition ${idx}` : `Variant ${idx}`,
         sku: `${sku || 'SKU'}-V${idx}`,
-        cost: type === 'printed_product' ? bomUnitCost : cost,
+        cost:
+          type === 'printed_product'
+            ? starterBom && starterBom.length > 0
+              ? computeBomUnitCost(starterBom)
+              : bomUnitCost
+            : effectiveRetailOrUsageCost,
         salesPrice,
         onHand: type === 'stationery' ? 20 : 0,
         reorderPoint: type === 'stationery' ? 5 : 0,
-        bomLines: type === 'printed_product' ? [...bomLines] : undefined,
+        bomLines: starterBom,
       },
     ]);
+    if (type === 'printed_product') {
+      setExpandedVariantIdx(variants.length);
+    }
   };
 
   const handleUpdateVariant = (index: number, updates: Partial<ItemVariant>) => {
@@ -186,23 +277,118 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
     );
   };
 
+  const handleAddVariantBomRow = (variantIdx: number) => {
+    if (rawMaterials.length === 0) return;
+    setVariants(prev =>
+      prev.map((v, i) =>
+        i === variantIdx
+          ? {
+              ...v,
+              bomLines: [
+                ...(v.bomLines || []),
+                { rawMaterialId: rawMaterials[0].id, quantityPerUnit: 1 },
+              ],
+            }
+          : v
+      )
+    );
+  };
+
+  const handleUpdateVariantBomRow = (
+    variantIdx: number,
+    bomIdx: number,
+    field: keyof BomComponent,
+    value: string | number
+  ) => {
+    setVariants(prev =>
+      prev.map((v, i) => {
+        if (i !== variantIdx) return v;
+        const nextLines = (v.bomLines || []).map((row, j) =>
+          j === bomIdx ? { ...row, [field]: value } : row
+        );
+        return {
+          ...v,
+          bomLines: nextLines,
+          cost: computeBomUnitCost(nextLines),
+        };
+      })
+    );
+  };
+
+  const handleRemoveVariantBomRow = (variantIdx: number, bomIdx: number) => {
+    setVariants(prev =>
+      prev.map((v, i) => {
+        if (i !== variantIdx) return v;
+        const nextLines = (v.bomLines || []).filter((_, j) => j !== bomIdx);
+        return {
+          ...v,
+          bomLines: nextLines,
+          cost: nextLines.length > 0 ? computeBomUnitCost(nextLines) : bomUnitCost,
+        };
+      })
+    );
+  };
+
+  const handleCopyBaseBomToVariant = (variantIdx: number) => {
+    const copied = bomLines.map(b => ({ ...b }));
+    setVariants(prev =>
+      prev.map((v, i) =>
+        i === variantIdx
+          ? {
+              ...v,
+              bomLines: copied,
+              cost: copied.length > 0 ? computeBomUnitCost(copied) : 0,
+            }
+          : v
+      )
+    );
+  };
+
   const handleRemoveVariant = (index: number) => {
     setVariants(prev => prev.filter((_, i) => i !== index));
+    setExpandedVariantIdx(prev => (prev === index ? null : prev != null && prev > index ? prev - 1 : prev));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name) return;
+    const hasAnyVariantBom = variants.some(v => (v.bomLines?.length ?? 0) > 0);
     if (type === 'printed_product' && bomLines.length === 0 && variants.length === 0) return;
+    if (type === 'printed_product' && variants.length > 0 && bomLines.length === 0 && !hasAnyVariantBom) {
+      setErrorMsg('Configure raw material BOM inputs on the base product or on at least one variant.');
+      return;
+    }
     if (!canWriteInventory) {
       setErrorMsg('Your role cannot create catalog items (inventory:write).');
       return;
     }
 
-    if (type === 'raw_material' && !(conversionFactor > 0)) {
+    if (supportsUnitConversion && !(conversionFactor > 0)) {
       setErrorMsg('Conversion factor must be greater than zero.');
       return;
     }
+
+    const mappedVariantsPayload = (type === 'stationery' || type === 'printed_product')
+      ? variants.map(v => {
+          const parsedId = Number(v.id);
+          return {
+            ...(Number.isInteger(parsedId) && parsedId > 0 ? { id: parsedId } : {}),
+            sku: v.sku,
+            name: v.name,
+            unitCost: type === 'printed_product' ? getVariantUnitCost(v) : (Number(v.cost) || 0),
+            salesPrice: Number(v.salesPrice) || 0,
+            onHand: type === 'stationery' ? (Number(v.onHand) || 0) : 0,
+            reorderPoint: type === 'stationery' ? (Number(v.reorderPoint) || 0) : 0,
+            bomLines:
+              type === 'printed_product' && v.bomLines && v.bomLines.length > 0
+                ? v.bomLines.map(l => ({
+                    rawMaterialItemId: Number(l.rawMaterialId),
+                    quantityPerUnit: l.quantityPerUnit,
+                  }))
+                : undefined,
+          };
+        })
+      : undefined;
 
     if (isEdit && editItem) {
       setSubmitting(true);
@@ -220,13 +406,16 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           description: description.trim() || null,
           isStockManaged: isStocked,
           reorderPoint: isStocked ? reorderPoint : 0,
-          unitCost: type === 'stationery' ? effectiveUnitCost : undefined,
-          purchaseUnitCost: type === 'raw_material' ? effectiveUnitCost : undefined,
-          costBasis: type === 'raw_material' ? 'purchase' : undefined,
+          unitCost: type === 'stationery' && costBasis === 'usage' ? effectiveRetailOrUsageCost : undefined,
+          purchaseUnitCost:
+            supportsUnitConversion && costBasis === 'purchase'
+              ? effectivePurchaseCost
+              : undefined,
+          costBasis: supportsUnitConversion ? costBasis : undefined,
           salesPrice: isInvoiceable ? salesPrice : 0,
-          purchaseUnit: type === 'raw_material' ? purchaseUnit : undefined,
-          usageUnit: type === 'raw_material' ? usageUnit : undefined,
-          conversionFactor: type === 'raw_material' ? conversionFactor : undefined,
+          purchaseUnit: supportsUnitConversion ? purchaseUnit : undefined,
+          usageUnit: supportsUnitConversion ? usageUnit : undefined,
+          conversionFactor: supportsUnitConversion ? conversionFactor : undefined,
           cogsAccountId: Number.isFinite(cid) && cid > 0 ? cid : undefined,
           incomeAccountId: Number.isFinite(iid) && iid > 0 ? iid : undefined,
         });
@@ -236,11 +425,8 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             bomLines.map(l => ({ rawMaterialItemId: Number(l.rawMaterialId), quantityPerUnit: l.quantityPerUnit }))
           );
         }
-        if (type === 'stationery' || type === 'printed_product') {
-          await commercialApi.setInventoryItemVariants(
-            backendId,
-            variants.map(v => ({ sku: v.sku, name: v.name }))
-          );
+        if ((type === 'stationery' || type === 'printed_product') && mappedVariantsPayload) {
+          await commercialApi.setInventoryItemVariants(backendId, mappedVariantsPayload);
         }
         const msg = `Updated ${sku.trim()} — ${name.trim()}`;
         triggerShortcutNotice(msg);
@@ -271,17 +457,25 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
         itemType: type,
         isStockManaged: isStocked,
         description,
-        unitCost: type === 'raw_material' ? undefined : effectiveUnitCost,
-        purchaseUnitCost: type === 'raw_material' ? effectiveUnitCost : undefined,
-        costBasis: type === 'raw_material' ? 'purchase' : undefined,
+        unitCost:
+          type === 'raw_material'
+            ? undefined
+            : type === 'stationery' && costBasis === 'purchase'
+            ? undefined
+            : effectiveUnitCost,
+        purchaseUnitCost:
+          supportsUnitConversion && costBasis === 'purchase'
+            ? effectivePurchaseCost
+            : undefined,
+        costBasis: supportsUnitConversion ? costBasis : undefined,
         salesPrice: isInvoiceable ? salesPrice : 0,
         onHand: isStocked ? onHand : 0,
-        quantityUnit: type === 'raw_material' ? 'purchase' : 'inventory',
+        quantityUnit: type === 'raw_material' ? 'purchase' : type === 'stationery' ? onHandUnit : 'inventory',
         reorderPoint: isStocked ? reorderPoint : 0,
         reorderPointUnit: 'inventory',
-        purchaseUnit: type === 'raw_material' ? purchaseUnit : 'Unit',
-        usageUnit: type === 'raw_material' ? usageUnit : 'Unit',
-        conversionFactor: type === 'raw_material' ? conversionFactor : 1,
+        purchaseUnit: supportsUnitConversion ? purchaseUnit : 'Unit',
+        usageUnit: supportsUnitConversion ? usageUnit : 'Unit',
+        conversionFactor: supportsUnitConversion ? conversionFactor : 1,
         assetAccountId: assetId && assetId > 0 ? assetId : undefined,
         cogsAccountId: cogsId && cogsId > 0 ? cogsId : undefined,
         incomeAccountId: incomeId && incomeId > 0 ? incomeId : undefined,
@@ -289,10 +483,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           (type === 'printed_product' || type === 'printing_service') && bomLines.length > 0
             ? bomLines.map(l => ({ rawMaterialItemId: Number(l.rawMaterialId), quantityPerUnit: l.quantityPerUnit }))
             : undefined,
-        variants:
-          (type === 'stationery' || type === 'printed_product') && variants.length > 0
-            ? variants.map(v => ({ sku: v.sku, name: v.name }))
-            : undefined,
+        variants: mappedVariantsPayload && mappedVariantsPayload.length > 0 ? mappedVariantsPayload : undefined,
       });
 
       triggerShortcutNotice(`Created catalog item ${created.sku} (${created.name})`);
@@ -300,6 +491,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
       setSku('');
       setDescription('');
       setVariants([]);
+      setExpandedVariantIdx(null);
       setIsNewItemOpen(false);
     } catch (err: any) {
       const message = err?.message || 'Failed to create the catalog item';
@@ -355,13 +547,13 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               <select
                 id="item-category"
                 value={type}
-                onChange={e => setType(e.target.value as ItemType)}
+                onChange={e => handleCategoryChange(e.target.value as ItemType)}
                 className="app-input"
                 disabled={isEdit}
               >
                 <option value="raw_material">Raw material (unit conversion · internal only)</option>
                 <option value="printed_product">Printed product (no stock · BOM and variants)</option>
-                <option value="stationery">Stationery item (stocked · variants supported)</option>
+                <option value="stationery">Stationery item (stocked · bulk to retail units · variants)</option>
                 <option value="printing_service">Printing service (BOM costing · manual price)</option>
               </select>
             </div>
@@ -398,7 +590,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                   ? 'Stock-managed manufactured goods track finished-goods FIFO lots created from production completions and are issued on FIFO cost when sold.'
                   : 'Made-to-order printed products hold zero stock. Advisory cost is driven by raw-material BOMs while actual job costing uses FIFO raw material lots.')}
               {type === 'stationery' &&
-                'Stationery items are purchased for resale, tracked on hand with perpetual FIFO lot costing, and sold directly on invoices.'}
+                'Stationery items can be purchased in bulk units (e.g. Box or Pack), stocked and sold individually in retail units with FIFO lot costing.'}
               {type === 'printing_service' &&
                 'Non-stock printing services derive optional material estimates from raw materials while the selling price is entered manually.'}
             </span>
@@ -449,38 +641,72 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             </div>
           </div>
 
-          {/* Raw Material Unit Conversion Builder */}
-          {type === 'raw_material' && (
+          {/* Unit Conversion Builder (Raw Materials & Stationery Bulk->Retail) */}
+          {supportsUnitConversion && (
             <div className="modal-paper space-y-3 p-3.5">
-              <div className="modal-section-title"><span>Unit conversion</span></div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="modal-section-title">
+                  <span>{type === 'stationery' ? 'Bulk purchase → retail unit conversion' : 'Unit conversion'}</span>
+                </div>
+                {type === 'stationery' && (
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-2xs dark:border-white/10 dark:bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => setCostBasis('usage')}
+                      className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                        costBasis === 'usage'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      Cost per retail ({usageUnit || 'Unit'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCostBasis('purchase')}
+                      className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                        costBasis === 'purchase'
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                      }`}
+                    >
+                      Cost per bulk ({purchaseUnit || 'Box'})
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <label className="app-label" htmlFor="item-purchase-unit">Purchase unit</label>
+                  <label className="app-label" htmlFor="item-purchase-unit">
+                    {type === 'stationery' ? 'Bulk purchase unit' : 'Purchase unit'}
+                  </label>
                   <input
                     id="item-purchase-unit"
                     type="text"
                     value={purchaseUnit}
                     onChange={e => setPurchaseUnit(e.target.value)}
-                    placeholder="e.g. Ream, Cartridge"
+                    placeholder={type === 'stationery' ? 'e.g. Box, Pack, Dozen' : 'e.g. Ream, Cartridge'}
                     className="app-input"
                     required
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="app-label" htmlFor="item-usage-unit">Usage unit</label>
+                  <label className="app-label" htmlFor="item-usage-unit">
+                    {type === 'stationery' ? 'Retail selling unit' : 'Usage unit'}
+                  </label>
                   <input
                     id="item-usage-unit"
                     type="text"
                     value={usageUnit}
                     onChange={e => setUsageUnit(e.target.value)}
-                    placeholder="e.g. Sheet, Impression"
+                    placeholder={type === 'stationery' ? 'e.g. Piece, Pen, Book' : 'e.g. Sheet, Impression'}
                     className="app-input"
                     required
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="app-label" htmlFor="item-conversion-factor">
-                    {usageUnit || 'Usage unit'}s per {purchaseUnit || 'purchase unit'}
+                    {usageUnit || 'Unit'}s per {purchaseUnit || 'purchase unit'}
                   </label>
                   <input
                     id="item-conversion-factor"
@@ -495,8 +721,13 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                 </div>
               </div>
               <div className="font-mono text-2xs font-semibold text-brand-700 dark:text-brand-600">
-                Conversion rate: 1 {purchaseUnit || 'unit'} = {conversionFactor.toLocaleString()} {usageUnit || 'units'} · Cost per {usageUnit || 'unit'} = {currencySymbol}
-                {(conversionFactor > 0 ? cost / conversionFactor : 0).toFixed(4)}
+                1 {purchaseUnit || 'unit'} = {safeConv.toLocaleString()} {usageUnit || 'units'} ·{' '}
+                {type === 'stationery' ? 'Retail unit cost' : `Cost per ${usageUnit || 'unit'}`} ={' '}
+                {currencySymbol}
+                {effectiveRetailOrUsageCost.toFixed(4)} / {usageUnit || 'unit'}
+                {type === 'stationery' && safeConv > 1
+                  ? ` · Bulk cost = ${currencySymbol}${effectivePurchaseCost.toFixed(2)} / ${purchaseUnit || 'unit'}`
+                  : ''}
               </div>
             </div>
           )}
@@ -509,6 +740,10 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                   ? `Driven BOM cost (${currencySymbol})`
                   : type === 'raw_material'
                   ? `Cost per ${purchaseUnit || 'unit'} (${currencySymbol})`
+                  : type === 'stationery' && costBasis === 'purchase'
+                  ? `Bulk cost per ${purchaseUnit || 'unit'} (${currencySymbol})`
+                  : type === 'stationery'
+                  ? `Retail cost per ${usageUnit || 'unit'} (${currencySymbol})`
                   : `Unit cost (${currencySymbol})`}
               </label>
               <input
@@ -530,7 +765,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               <>
                 <div className="space-y-1">
                   <label className="app-label" htmlFor="item-selling-price">
-                    Manual selling price ({currencySymbol})
+                    {type === 'stationery'
+                      ? `Retail price per ${usageUnit || 'unit'} (${currencySymbol})`
+                      : `Manual selling price (${currencySymbol})`}
                   </label>
                   <input
                     id="item-selling-price"
@@ -568,31 +805,53 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             )}
           </div>
 
-          {/* Stock fields ONLY for raw_material and stationery */}
+          {/* Stock fields ONLY for raw_material and stationery (or stock-managed printed goods) */}
           {isStocked && (
-            <div className="grid grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/[0.03]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/[0.03]">
               <div className="space-y-1">
-                <label className="app-label" htmlFor="item-initial-on-hand">
-                  Initial on hand ({type === 'raw_material' ? `${purchaseUnit || 'unit'}s` : 'units'})
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="app-label" htmlFor="item-initial-on-hand">
+                    {isEdit ? 'Stock on hand' : 'Initial on hand'} (
+                    {type === 'raw_material' || (type === 'stationery' && onHandUnit === 'purchase')
+                      ? `${purchaseUnit || 'unit'}s`
+                      : `${usageUnit || 'unit'}s`}
+                    )
+                  </label>
+                  {!isEdit && type === 'stationery' && (safeConv > 1 || purchaseUnit !== usageUnit) && (
+                    <select
+                      aria-label="Opening stock unit"
+                      value={onHandUnit}
+                      onChange={e => setOnHandUnit(e.target.value as 'purchase' | 'inventory')}
+                      className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-2xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <option value="inventory">{usageUnit || 'Piece'}s (retail)</option>
+                      <option value="purchase">{purchaseUnit || 'Box'}s (bulk)</option>
+                    </select>
+                  )}
+                </div>
                 <input
                   id="item-initial-on-hand"
                   type="number"
                   min="0"
                   step="0.01"
                   value={onHand}
+                  readOnly={isEdit}
                   onChange={e => setOnHand(parseFloat(e.target.value) || 0)}
-                  className="app-input text-right font-mono tabular-nums"
+                  className={`app-input text-right font-mono tabular-nums ${isEdit ? 'cursor-not-allowed opacity-70' : ''}`}
                 />
-                {type === 'raw_material' && (
+                {(type === 'raw_material' || (type === 'stationery' && safeConv > 1)) && (
                   <div className="text-2xs font-mono text-slate-600 dark:text-slate-500">
-                    = {(onHand * (conversionFactor > 0 ? conversionFactor : 1)).toLocaleString()} {usageUnit || 'unit'}s available
+                    {type === 'raw_material' || onHandUnit === 'purchase'
+                      ? `= ${(onHand * safeConv).toLocaleString()} ${usageUnit || 'unit'}s in stock`
+                      : `≈ ${(onHand / safeConv).toFixed(2)} ${purchaseUnit || 'unit'}s`}
                   </div>
                 )}
               </div>
 
               <div className="space-y-1">
-                <label className="app-label" htmlFor="item-reorder-point">Reorder alert point ({type === 'raw_material' ? `${usageUnit || 'unit'}s` : 'units'})</label>
+                <label className="app-label" htmlFor="item-reorder-point">
+                  Reorder alert point ({usageUnit || 'unit'}s)
+                </label>
                 <input
                   id="item-reorder-point"
                   type="number"
@@ -717,94 +976,224 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
               {variants.length === 0 ? (
                 <div className="text-2xs text-slate-600 dark:text-slate-500">
-                  No variants added yet. Add one if this {type === 'stationery' ? 'stationery item' : 'printed product'} comes in multiple options.
+                  No variants added yet. Add variants if this{' '}
+                  {type === 'stationery'
+                    ? 'stationery item'
+                    : 'printed product comes in multiple page counts or editions (e.g. 20p / 30p / 50p), each with its own BOM'}.
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {variants.map((v, idx) => (
-                    <div key={v.id} className="grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-3">
-                        <input
-                          type="text"
-                          value={v.name}
-                          onChange={e => handleUpdateVariant(idx, { name: e.target.value })}
-                          placeholder="Variant name"
-                          aria-label="Variant name"
-                          className="app-input"
-                          required
-                        />
-                      </div>
-                      <div className="col-span-3">
-                        <input
-                          type="text"
-                          value={v.sku}
-                          onChange={e => handleUpdateVariant(idx, { sku: e.target.value })}
-                          placeholder="Variant SKU"
-                          aria-label="Variant SKU"
-                          className="app-input font-mono"
-                          required
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={v.cost}
-                          readOnly={type === 'printed_product'}
-                          onChange={e =>
-                            handleUpdateVariant(idx, { cost: parseFloat(e.target.value) || 0 })
-                          }
-                          title="Unit cost"
-                          placeholder="Cost"
-                          aria-label="Variant unit cost"
-                          className="app-input text-right font-mono tabular-nums"
-                        />
-                      </div>
-                      <div className="col-span-2">
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={v.salesPrice}
-                          onChange={e =>
-                            handleUpdateVariant(idx, {
-                              salesPrice: parseFloat(e.target.value) || 0,
-                            })
-                          }
-                          title="Manual selling price"
-                          placeholder="Price"
-                          aria-label="Variant selling price"
-                          className="app-input text-right font-mono font-semibold tabular-nums"
-                        />
-                      </div>
-                      {type === 'stationery' ? (
-                        <div className="col-span-1">
-                          <input
-                            type="number"
-                            min="0"
-                            value={v.onHand}
-                            onChange={e =>
-                              handleUpdateVariant(idx, { onHand: parseFloat(e.target.value) || 0 })
-                            }
-                            title="Stock on hand"
-                            aria-label="Variant stock on hand"
-                            className="app-input px-1.5 text-right font-mono tabular-nums"
-                          />
+                <div className="space-y-2.5">
+                  {variants.map((v, idx) => {
+                    const vCost = getVariantUnitCost(v);
+                    const vBomCount = v.bomLines?.length ?? 0;
+                    const isBomExpanded = type === 'printed_product' && expandedVariantIdx === idx;
+                    return (
+                      <div
+                        key={v.id}
+                        className="rounded-lg border border-slate-200 bg-white/80 p-2.5 dark:border-white/10 dark:bg-slate-900/40"
+                      >
+                        <div className="grid grid-cols-12 gap-2 items-center">
+                          <div className="col-span-3">
+                            <input
+                              type="text"
+                              value={v.name}
+                              onChange={e => handleUpdateVariant(idx, { name: e.target.value })}
+                              placeholder={type === 'printed_product' ? 'e.g. 20 Pages' : 'Variant name'}
+                              aria-label="Variant name"
+                              className="app-input"
+                              required
+                            />
+                          </div>
+                          <div className="col-span-3">
+                            <input
+                              type="text"
+                              value={v.sku}
+                              onChange={e => handleUpdateVariant(idx, { sku: e.target.value })}
+                              placeholder="Variant SKU"
+                              aria-label="Variant SKU"
+                              className="app-input font-mono"
+                              required
+                            />
+                          </div>
+                          <div className="col-span-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={vCost}
+                              readOnly={type === 'printed_product'}
+                              onChange={e =>
+                                handleUpdateVariant(idx, { cost: parseFloat(e.target.value) || 0 })
+                              }
+                              title="Unit cost"
+                              placeholder="Cost"
+                              aria-label="Variant unit cost"
+                              className={`app-input text-right font-mono tabular-nums ${
+                                type === 'printed_product' ? 'cursor-not-allowed opacity-75' : ''
+                              }`}
+                            />
+                          </div>
+                          <div className="col-span-2">
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={v.salesPrice}
+                              onChange={e =>
+                                handleUpdateVariant(idx, {
+                                  salesPrice: parseFloat(e.target.value) || 0,
+                                })
+                              }
+                              title="Manual selling price"
+                              placeholder="Price"
+                              aria-label="Variant selling price"
+                              className="app-input text-right font-mono font-semibold tabular-nums"
+                            />
+                          </div>
+                          {type === 'stationery' ? (
+                            <div className="col-span-1">
+                              <input
+                                type="number"
+                                min="0"
+                                value={v.onHand}
+                                onChange={e =>
+                                  handleUpdateVariant(idx, { onHand: parseFloat(e.target.value) || 0 })
+                                }
+                                title="Stock on hand"
+                                aria-label="Variant stock on hand"
+                                className="app-input px-1.5 text-right font-mono tabular-nums"
+                              />
+                            </div>
+                          ) : (
+                            <div className="col-span-1 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedVariantIdx(isBomExpanded ? null : idx)}
+                                className={`rounded-md border px-2 py-1 text-2xs font-semibold transition-colors ${
+                                  isBomExpanded
+                                    ? 'border-brand-600 bg-brand-600 text-white'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-brand-500 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200'
+                                }`}
+                                title="Configure material quantities for this variant"
+                              >
+                                BOM ({vBomCount})
+                              </button>
+                            </div>
+                          )}
+                          <div className="col-span-1 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveVariant(idx)}
+                              className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
+                              aria-label="Remove variant"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="col-span-1 text-center text-2xs text-slate-600 dark:text-slate-500">0 stk</div>
-                      )}
-                      <div className="col-span-1 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveVariant(idx)}
-                          className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10 dark:hover:text-rose-400"
-                          aria-label="Remove variant"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+
+                        {isBomExpanded && (
+                          <div className="mt-2.5 space-y-2 border-t border-dashed border-slate-200 pt-2.5 dark:border-white/10">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-2xs font-semibold text-slate-700 dark:text-slate-200">
+                                Variant BOM — {v.name || v.sku} (consumed in usage units)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {bomLines.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyBaseBomToVariant(idx)}
+                                    className="btn btn-secondary !h-6 !px-2 !text-[11px]"
+                                  >
+                                    Copy base BOM
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={rawMaterials.length === 0}
+                                  onClick={() => handleAddVariantBomRow(idx)}
+                                  className="btn btn-secondary !h-6 !px-2 !text-[11px]"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>Add material</span>
+                                </button>
+                              </div>
+                            </div>
+                            {(v.bomLines || []).length === 0 ? (
+                              <div className="text-2xs text-slate-500 dark:text-slate-400">
+                                No variant-specific materials set yet — falls back to base BOM unless materials are added above.
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {(v.bomLines || []).map((row, bIdx) => {
+                                  const rm = rawMaterials.find(r => r.id === row.rawMaterialId);
+                                  const usagePrice = rm ? getRawUsageUnitCost(rm.id) : 0;
+                                  return (
+                                    <div key={bIdx} className="grid grid-cols-12 items-center gap-2">
+                                      <div className="col-span-6">
+                                        <select
+                                          value={row.rawMaterialId}
+                                          onChange={e =>
+                                            handleUpdateVariantBomRow(idx, bIdx, 'rawMaterialId', e.target.value)
+                                          }
+                                          className="app-input"
+                                          aria-label="Variant raw material"
+                                        >
+                                          {rawMaterials.map(mat => (
+                                            <option key={mat.id} value={mat.id}>
+                                              {mat.sku} · {mat.name} ({currencySymbol}{getRawUsageUnitCost(mat.id).toFixed(4)}/{mat.usageUnit || 'Unit'})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div className="col-span-3 flex items-center gap-1">
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0.01"
+                                          value={row.quantityPerUnit}
+                                          onChange={e =>
+                                            handleUpdateVariantBomRow(
+                                              idx,
+                                              bIdx,
+                                              'quantityPerUnit',
+                                              parseFloat(e.target.value) || 0
+                                            )
+                                          }
+                                          className="app-input text-right font-mono tabular-nums"
+                                          aria-label="Variant material quantity per unit"
+                                        />
+                                        <span className="whitespace-nowrap text-2xs text-slate-500">
+                                          {rm?.usageUnit || 'unit'}s
+                                        </span>
+                                      </div>
+                                      <div className="col-span-2 text-right font-mono text-2xs font-semibold tabular-nums text-slate-900 dark:text-white">
+                                        {formatCurrency(usagePrice * row.quantityPerUnit, currency)}
+                                      </div>
+                                      <div className="col-span-1 text-right">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveVariantBomRow(idx, bIdx)}
+                                          className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10"
+                                          aria-label="Remove variant material"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                                <div className="flex justify-between pt-1 text-2xs font-semibold text-slate-700 dark:text-slate-200">
+                                  <span>Variant BOM unit cost</span>
+                                  <span className="font-mono tabular-nums text-brand-700 dark:text-brand-300">
+                                    {formatCurrency(vCost, currency)}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -866,7 +1255,10 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                 disabled={
                   submitting ||
                   !canWriteInventory ||
-                  (!isEdit && type === 'printed_product' && bomLines.length === 0 && variants.length === 0)
+                  (!isEdit &&
+                    type === 'printed_product' &&
+                    bomLines.length === 0 &&
+                    !variants.some(v => (v.bomLines?.length ?? 0) > 0))
                 }
                 className="btn modal-btn-primary"
                 title={

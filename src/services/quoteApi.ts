@@ -13,6 +13,8 @@ export interface QuotePrintSpec {
 export interface ApiQuoteLine {
   /** Inventory item this line quotes. Null for free-text lines. */
   itemId?: number | null;
+  variantId?: number | null;
+  variantName?: string | null;
   description: string;
   quantity: string;
   rate: string;
@@ -27,6 +29,8 @@ export interface ApiQuoteLine {
 
 export type QuoteLinePayload = {
   itemId?: number | null;
+  variantId?: number | null;
+  variantName?: string | null;
   description: string;
   quantity: string | number;
   rate: string | number;

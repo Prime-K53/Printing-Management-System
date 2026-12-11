@@ -274,7 +274,6 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
               <div className="font-mono text-body font-bold text-slate-700 mt-1">
                 Period: {periodStart} → {periodEnd} · As of {asOf}
               </div>
-              <div className="text-body text-slate-500">Account: #{customer.id.toUpperCase()}</div>
             </div>
           </div>
 
@@ -282,9 +281,9 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
           <div className="p-4 rounded-lg bg-slate-50 border grid grid-cols-2 gap-4">
             <div>
               <span className="text-2xs uppercase font-bold text-slate-400">To:</span>
-              <div className="font-bold text-body text-slate-900 mt-0.5">{customer.companyName}</div>
-              <div className="text-slate-600">Attn: {customer.name}</div>
-              <div className="text-slate-600">{customer.billingAddress}</div>
+              <div className="font-bold text-body text-slate-900 mt-0.5">{customer.companyName || customer.name}</div>
+              {customer.billingAddress && <div className="text-slate-600">{customer.billingAddress}</div>}
+              {customer.phone && <div className="text-slate-600">{customer.phone}</div>}
             </div>
 
             <div className="font-mono text-right space-y-1">
@@ -411,7 +410,7 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
             </div>
             <div className="flex flex-wrap justify-between items-center gap-2 text-body font-mono">
               <div>
-                Customer: <strong>{customer.companyName}</strong> · Account #{customer.id}
+                Customer: <strong>{customer.companyName || customer.name}</strong>
               </div>
               <div className="text-right">
                 Amount Enclosed: {currencySymbol}___________________

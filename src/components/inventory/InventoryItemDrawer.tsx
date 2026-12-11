@@ -434,7 +434,9 @@ export const InventoryItemDrawer: React.FC<InventoryItemDrawerProps> = ({
                     <div className="surface space-y-2 p-4 text-body">
                       <h3 className="text-2xs font-bold uppercase tracking-[0.09em] text-slate-500">Cost basis</h3>
                       <dl className="space-y-1.5">
-                        {item.item_type === 'raw_material' && item.purchase_unit_cost != null && (
+                        {(item.item_type === 'raw_material' ||
+                          (item.item_type === 'stationery' && Number(item.conversion_factor ?? 1) > 1)) &&
+                          item.purchase_unit_cost != null && (
                           <div className="flex justify-between gap-3">
                             <dt className="text-slate-500 dark:text-slate-400">Purchase cost ({item.purchase_unit || 'purchase'})</dt>
                             <dd className="font-mono font-semibold text-slate-800 dark:text-slate-200">{fmt(item.purchase_unit_cost)}</dd>
@@ -443,7 +445,11 @@ export const InventoryItemDrawer: React.FC<InventoryItemDrawerProps> = ({
                         {!(detail.bom?.length > 0 && item.bom_unit_cost != null) && (
                           <div className="flex justify-between gap-3">
                             <dt className="text-slate-500 dark:text-slate-400">
-                              {item.item_type === 'raw_material' ? `Standard cost (${item.usage_unit || 'usage'})` : 'Standard cost'}
+                              {item.item_type === 'raw_material'
+                                ? `Standard cost (${item.usage_unit || 'usage'})`
+                                : item.item_type === 'stationery' && Number(item.conversion_factor ?? 1) > 1
+                                ? `Retail cost (${item.usage_unit || 'Piece'})`
+                                : 'Standard cost'}
                             </dt>
                             <dd className="font-mono font-semibold text-slate-800 dark:text-slate-200">{fmt(item.unit_cost)}</dd>
                           </div>
@@ -486,16 +492,22 @@ export const InventoryItemDrawer: React.FC<InventoryItemDrawerProps> = ({
                           </tr>
                         </thead>
                         <tbody>
-                          {detail.variants.map((v: any) => (
-                            <tr key={v.id} className="border-t border-slate-100 dark:border-white/[0.05]">
-                              <td className="px-4 py-2">
-                                <div className="font-medium text-slate-800 dark:text-slate-200">{v.variant_name}</div>
-                                <div className="font-mono text-2xs text-slate-400">{v.sku}</div>
-                              </td>
-                              <td className="px-4 py-2 text-right font-mono">{num(v.on_hand)}</td>
-                              <td className="px-4 py-2 text-right font-mono">{fmt(v.unit_cost)}</td>
-                            </tr>
-                          ))}
+                          {detail.variants.map((v: any) => {
+                            const vBomCount = Number(v.bomComponentCount ?? v.bomLines?.length ?? 0);
+                            return (
+                              <tr key={v.id} className="border-t border-slate-100 dark:border-white/[0.05]">
+                                <td className="px-4 py-2">
+                                  <div className="font-medium text-slate-800 dark:text-slate-200">{v.variant_name}</div>
+                                  <div className="font-mono text-2xs text-slate-400">
+                                    {v.sku}
+                                    {vBomCount > 0 ? ` · BOM (${vBomCount})` : ''}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-2 text-right font-mono">{num(v.on_hand)}</td>
+                                <td className="px-4 py-2 text-right font-mono">{fmt(v.unit_cost)}</td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

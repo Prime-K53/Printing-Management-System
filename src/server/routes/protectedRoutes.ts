@@ -14,6 +14,7 @@ import {
   adjustInventoryStock,
   replaceItemBom,
   replaceItemVariants,
+  replaceVariantBom,
   updateInventoryItem,
   updateInventoryLot,
   voidInventoryLot,
@@ -161,7 +162,7 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
                     ELSE ROUND(i.unit_cost, 6)
                   END AS calc_usage_unit_cost,
                   (SELECT COUNT(*)::int FROM item_bom_components b
-                    WHERE b.company_id = i.company_id AND b.parent_item_id = i.id) AS bom_component_count,
+                    WHERE b.company_id = i.company_id AND b.parent_item_id = i.id AND b.parent_variant_id IS NULL) AS bom_component_count,
                   (SELECT COALESCE(ROUND(SUM(
                       (CASE
                         WHEN r.avg_cost > 0 THEN r.avg_cost
@@ -173,11 +174,47 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
                      FROM item_bom_components b
                      JOIN inventory_items r
                        ON r.company_id = b.company_id AND r.id = b.raw_material_item_id
-                    WHERE b.company_id = i.company_id AND b.parent_item_id = i.id) AS calc_bom_unit_cost,
+                    WHERE b.company_id = i.company_id AND b.parent_item_id = i.id AND b.parent_variant_id IS NULL) AS calc_bom_unit_cost,
                   (SELECT COALESCE(json_agg(json_build_object(
-                      'id', v.id, 'sku', v.sku, 'name', v.variant_name,
-                      'cost', v.unit_cost::text, 'salesPrice', v.sales_price::text,
-                      'onHand', v.on_hand::text) ORDER BY v.id), '[]'::json)
+                      'id', v.id,
+                      'sku', v.sku,
+                      'name', v.variant_name,
+                      'cost', CASE
+                        WHEN EXISTS (
+                          SELECT 1 FROM item_bom_components vb
+                           WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                        ) THEN (
+                          SELECT COALESCE(ROUND(SUM(
+                            (CASE
+                              WHEN vr.avg_cost > 0 THEN vr.avg_cost
+                              WHEN vr.purchase_unit_cost > 0 AND vr.conversion_factor > 0
+                                THEN vr.purchase_unit_cost / vr.conversion_factor
+                              ELSE vr.unit_cost
+                            END) * vb.quantity_per_unit
+                          ), 4), 0)::text
+                          FROM item_bom_components vb
+                          JOIN inventory_items vr
+                            ON vr.company_id = vb.company_id AND vr.id = vb.raw_material_item_id
+                          WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                        )
+                        ELSE v.unit_cost::text
+                      END,
+                      'salesPrice', v.sales_price::text,
+                      'onHand', v.on_hand::text,
+                      'reorderPoint', v.reorder_point::text,
+                      'bomComponentCount', (
+                        SELECT COUNT(*)::int FROM item_bom_components vb
+                         WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                      ),
+                      'bomLines', (
+                        SELECT COALESCE(json_agg(json_build_object(
+                          'rawMaterialId', vb.raw_material_item_id::text,
+                          'quantityPerUnit', vb.quantity_per_unit::numeric::float8,
+                          'notes', COALESCE(vb.notes, '')
+                        ) ORDER BY vb.id), '[]'::json)
+                          FROM item_bom_components vb
+                         WHERE vb.company_id = v.company_id AND vb.parent_item_id = v.item_id AND vb.parent_variant_id = v.id
+                      )) ORDER BY v.id), '[]'::json)
                      FROM item_variants v
                     WHERE v.company_id = i.company_id AND v.item_id = i.id AND v.is_active) AS variants
              FROM inventory_items i
@@ -262,6 +299,7 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
 
         const cf6 = validateConversionFactorOrThrow(b.conversionFactor ?? 1, 'conversionFactor');
         const isRawMaterial = itemType === 'raw_material';
+        const supportsUnitConversion = isRawMaterial || itemType === 'stationery';
         const isStockManaged =
           b.isStockManaged !== undefined
             ? Boolean(b.isStockManaged)
@@ -270,13 +308,16 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
 
         let purchaseUnitCost6 = 0n;
         let usageUnitCost6 = 0n;
-        if (isRawMaterial) {
+        if (supportsUnitConversion) {
           if (b.purchaseUnitCost !== undefined && b.purchaseUnitCost !== null) {
             purchaseUnitCost6 = validateNonNegativeCostOrThrow(b.purchaseUnitCost, 'purchaseUnitCost');
             usageUnitCost6 = calcInventoryUnitCostFromPurchase6(purchaseUnitCost6, cf6);
           } else {
             const rawCost6 = validateNonNegativeCostOrThrow(b.unitCost ?? 0, 'unitCost');
-            if (b.costBasis === 'usage') {
+            const useUsageBasis = isRawMaterial
+              ? b.costBasis === 'usage'
+              : b.costBasis !== 'purchase';
+            if (useUsageBasis) {
               usageUnitCost6 = rawCost6;
               purchaseUnitCost6 = calcPurchaseUnitCostFromInventory6(usageUnitCost6, cf6);
             } else {
@@ -307,8 +348,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
         let avgCost6: bigint;
         if (b.avgCost !== undefined && b.avgCost !== null) {
           const rawAvg6 = validateNonNegativeCostOrThrow(b.avgCost, 'avgCost');
+          const treatAvgAsPurchase = isRawMaterial ? b.costBasis !== 'usage' : b.costBasis === 'purchase';
           avgCost6 =
-            isRawMaterial && b.costBasis !== 'usage' && rawAvg6 > 0n
+            supportsUnitConversion && treatAvgAsPurchase && rawAvg6 > 0n
               ? calcInventoryUnitCostFromPurchase6(rawAvg6, cf6)
               : rawAvg6;
         } else {
@@ -452,6 +494,24 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
       const variants = Array.isArray(req.body?.variants) ? req.body.variants : [];
       const result = await db.withCompanyDb(auth.companyId, tx =>
         replaceItemVariants(tx, auth.companyId, toActor(req), id, variants)
+      );
+      return res.json(result);
+    } catch (err) {
+      return handleProtectedError(res, err);
+    }
+  });
+
+  // Replace the bill of materials for a specific variant of a printed_product / printing_service item.
+  router.put('/inventory/:id/variants/:variantId/bom', requirePermission('inventory:write'), async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const id = Number(req.params.id);
+      const variantId = Number(req.params.variantId);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid inventory item id' });
+      if (!Number.isInteger(variantId) || variantId <= 0) return res.status(400).json({ error: 'Invalid variant id' });
+      const lines = Array.isArray(req.body?.bomLines) ? req.body.bomLines : [];
+      const result = await db.withCompanyDb(auth.companyId, tx =>
+        replaceVariantBom(tx, auth.companyId, toActor(req), id, variantId, lines)
       );
       return res.json(result);
     } catch (err) {
@@ -780,14 +840,22 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
     }
   });
 
-  // Bill of materials for an item, with rolled-up unit cost at moving average.
+  // Bill of materials for an item (or optional ?variantId=), with rolled-up unit cost at moving average.
   router.get('/inventory/:id/bom', requirePermission('inventory:read'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid inventory item id' });
+      const rawVarId = req.query.variantId;
+      const variantId =
+        rawVarId != null && String(rawVarId).trim() !== ''
+          ? Number(rawVarId)
+          : null;
+      if (variantId !== null && (!Number.isInteger(variantId) || variantId <= 0)) {
+        return res.status(400).json({ error: 'Invalid variantId query parameter' });
+      }
       const bom = await db.withCompanyDb(auth.companyId, tx =>
-        getBom(tx, auth.companyId, id)
+        getBom(tx, auth.companyId, id, variantId)
       );
       return res.json(bom);
     } catch (err) {

@@ -15,6 +15,7 @@ import {
 import {
   refreshAffectedBomParentsForMaterial,
   syncBomParentUnitCost,
+  syncVariantBomUnitCost,
   validateConversionFactorOrThrow,
   validateNonNegativeCostOrThrow,
 } from './costingService.ts';
@@ -568,19 +569,23 @@ export async function updateInventoryItem(
   const conversionFactor = formatDecimal6(cf6);
 
   const isRawMaterial = item.item_type === 'raw_material';
+  const supportsUnitConversion = isRawMaterial || item.item_type === 'stationery';
   let purchaseUnitCost6 = parseDecimal6(item.purchase_unit_cost || '0');
   let usageUnitCost6 = parseDecimal6(item.unit_cost || '0');
   const prevAvgCost6 = parseDecimal6(item.avg_cost || '0');
   const hasPurchaseCostInput = input.purchaseUnitCost !== undefined && input.purchaseUnitCost !== null;
   const hasUnitCostInput = input.unitCost !== undefined && input.unitCost !== null;
 
-  if (isRawMaterial) {
+  if (supportsUnitConversion) {
     if (hasPurchaseCostInput) {
       purchaseUnitCost6 = validateNonNegativeCostOrThrow(input.purchaseUnitCost, 'purchaseUnitCost');
       usageUnitCost6 = calcInventoryUnitCostFromPurchase6(purchaseUnitCost6, cf6);
     } else if (hasUnitCostInput) {
       const provided6 = validateNonNegativeCostOrThrow(input.unitCost, 'unitCost');
-      if (input.costBasis === 'usage') {
+      const useUsageBasis = isRawMaterial
+        ? input.costBasis === 'usage'
+        : input.costBasis !== 'purchase';
+      if (useUsageBasis) {
         usageUnitCost6 = provided6;
         purchaseUnitCost6 = calcPurchaseUnitCostFromInventory6(provided6, cf6);
       } else {
@@ -588,7 +593,7 @@ export async function updateInventoryItem(
         usageUnitCost6 = calcInventoryUnitCostFromPurchase6(purchaseUnitCost6, cf6);
       }
     } else if (input.conversionFactor !== undefined && input.conversionFactor !== null) {
-      // Recalculate usage cost whenever conversionFactor changes
+      // Recalculate usage/retail cost whenever conversionFactor changes
       if (purchaseUnitCost6 > 0n) {
         usageUnitCost6 = calcInventoryUnitCostFromPurchase6(purchaseUnitCost6, cf6);
       }
@@ -610,7 +615,7 @@ export async function updateInventoryItem(
   // Only sync avg_cost from master edit when no weighted-average stock ledger receipts exist
   // (or stock on hand is 0), so real warehouse moving-average valuation & GL 1200 remain exact.
   let nextAvgCost6 = prevAvgCost6;
-  if (isRawMaterial && (hasPurchaseCostInput || hasUnitCostInput || input.conversionFactor !== undefined)) {
+  if (supportsUnitConversion && (hasPurchaseCostInput || hasUnitCostInput || input.conversionFactor !== undefined)) {
     const movCnt = await tx.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
          FROM inventory_movements
@@ -763,7 +768,7 @@ export async function updateInventoryItem(
     await refreshAffectedBomParentsForMaterial(tx, companyId, id);
   } else if (['printed_product', 'printing_service'].includes(item.item_type)) {
     const bomChk = await tx.query<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2`,
+      `SELECT COUNT(*)::text AS cnt FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2 AND parent_variant_id IS NULL`,
       [companyId, id]
     );
     if (Number(bomChk.rows[0]?.cnt || '0') > 0) {
@@ -807,11 +812,52 @@ export interface BomLineInput {
   notes?: string | null;
 }
 
+async function parseAndValidateBomLines(
+  tx: Transaction,
+  companyId: number,
+  parentItemId: number,
+  lines: BomLineInput[]
+): Promise<{ raw: number; qty: string; notes: string | null }[]> {
+  const seen = new Set<number>();
+  const parsed: { raw: number; qty: string; notes: string | null }[] = [];
+  for (const line of lines) {
+    const raw = Number(line.rawMaterialItemId);
+    if (!Number.isInteger(raw) || raw <= 0) {
+      throw new AccountingError(400, 'Invalid raw material id', 'INVALID_RAW_MATERIAL');
+    }
+    if (raw === parentItemId) {
+      throw new AccountingError(400, 'A BOM component cannot reference its parent item', 'BOM_SELF_REFERENCE');
+    }
+    const qty6 = parseDecimal6(line.quantityPerUnit);
+    if (qty6 <= 0n) {
+      throw new AccountingError(400, 'BOM quantity per unit must be greater than zero', 'INVALID_BOM_QUANTITY');
+    }
+    if (seen.has(raw)) {
+      throw new AccountingError(400, 'Duplicate raw material in BOM', 'DUPLICATE_BOM_COMPONENT');
+    }
+    seen.add(raw);
+    parsed.push({ raw, qty: formatDecimal6(qty6), notes: line.notes ?? null });
+  }
+
+  for (const p of parsed) {
+    const rm = await tx.query<{ item_type: string }>(
+      `SELECT item_type FROM inventory_items WHERE company_id = $1 AND id = $2`,
+      [companyId, p.raw]
+    );
+    if (rm.rows.length === 0) {
+      throw new AccountingError(400, `Raw material ${p.raw} not found`, 'RAW_MATERIAL_NOT_FOUND');
+    }
+    if (rm.rows[0].item_type !== 'raw_material') {
+      throw new AccountingError(400, `Component ${p.raw} is not a raw material`, 'BOM_COMPONENT_NOT_RAW');
+    }
+  }
+  return parsed;
+}
+
 /**
- * Replace the full bill-of-materials component set for a printed_product /
- * printing_service item in one transaction. Validates parent type, component
- * existence/type, positive quantities, no self-reference and no duplicates;
- * the DB trigger additionally guarantees every component is a raw material.
+ * Replace the base (parent-level) bill-of-materials component set for a
+ * printed_product / printing_service item in one transaction. Leaves
+ * variant-specific BOMs (`parent_variant_id IS NOT NULL`) intact.
  */
 export async function replaceItemBom(
   tx: Transaction,
@@ -843,46 +889,17 @@ export async function replaceItemBom(
     );
   }
 
-  const seen = new Set<number>();
-  const parsed: { raw: number; qty: string; notes: string | null }[] = [];
-  for (const line of lines) {
-    const raw = Number(line.rawMaterialItemId);
-    if (!Number.isInteger(raw) || raw <= 0) {
-      throw new AccountingError(400, 'Invalid raw material id', 'INVALID_RAW_MATERIAL');
-    }
-    if (raw === id) {
-      throw new AccountingError(400, 'A BOM component cannot reference its parent item', 'BOM_SELF_REFERENCE');
-    }
-    const qty6 = parseDecimal6(line.quantityPerUnit);
-    if (qty6 <= 0n) {
-      throw new AccountingError(400, 'BOM quantity per unit must be greater than zero', 'INVALID_BOM_QUANTITY');
-    }
-    if (seen.has(raw)) {
-      throw new AccountingError(400, 'Duplicate raw material in BOM', 'DUPLICATE_BOM_COMPONENT');
-    }
-    seen.add(raw);
-    parsed.push({ raw, qty: formatDecimal6(qty6), notes: line.notes ?? null });
-  }
+  const parsed = await parseAndValidateBomLines(tx, companyId, id, lines);
 
-  for (const p of parsed) {
-    const rm = await tx.query<{ item_type: string }>(
-      `SELECT item_type FROM inventory_items WHERE company_id = $1 AND id = $2`,
-      [companyId, p.raw]
-    );
-    if (rm.rows.length === 0) {
-      throw new AccountingError(400, `Raw material ${p.raw} not found`, 'RAW_MATERIAL_NOT_FOUND');
-    }
-    if (rm.rows[0].item_type !== 'raw_material') {
-      throw new AccountingError(400, `Component ${p.raw} is not a raw material`, 'BOM_COMPONENT_NOT_RAW');
-    }
-  }
-
-  await tx.query(`DELETE FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2`, [companyId, id]);
+  await tx.query(
+    `DELETE FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2 AND parent_variant_id IS NULL`,
+    [companyId, id]
+  );
   for (const p of parsed) {
     await tx.query(
       `INSERT INTO item_bom_components (
-         company_id, parent_item_id, raw_material_item_id, quantity_per_unit, notes, created_by
-       ) VALUES ($1, $2, $3, $4::NUMERIC(19,6), $5, $6)`,
+         company_id, parent_item_id, parent_variant_id, raw_material_item_id, quantity_per_unit, notes, created_by
+       ) VALUES ($1, $2, NULL, $3, $4::NUMERIC(19,6), $5, $6)`,
       [companyId, id, p.raw, p.qty, p.notes, actor.userId]
     );
   }
@@ -902,23 +919,114 @@ export async function replaceItemBom(
   return { itemId: id, componentCount: parsed.length, bomUnitCost };
 }
 
+/**
+ * Replace the variant-specific bill of materials for a single variant of a
+ * printed_product / printing_service item and sync that variant's rolled-up unit_cost.
+ */
+export async function replaceVariantBom(
+  tx: Transaction,
+  companyId: number,
+  actor: ActorContext,
+  itemId: number,
+  variantId: number,
+  lines: BomLineInput[]
+): Promise<{ itemId: number; variantId: number; componentCount: number; bomUnitCost: string }> {
+  const id = Number(itemId);
+  const vid = Number(variantId);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AccountingError(400, 'Invalid inventory item id', 'INVALID_ITEM_ID');
+  }
+  if (!Number.isInteger(vid) || vid <= 0) {
+    throw new AccountingError(400, 'Invalid item variant id', 'INVALID_VARIANT_ID');
+  }
+
+  const itemRes = await tx.query<{ id: number; item_type: string; sku: string }>(
+    `SELECT id, item_type, sku FROM inventory_items WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    [companyId, id]
+  );
+  if (itemRes.rows.length === 0) {
+    throw new AccountingError(404, 'Inventory item not found', 'ITEM_NOT_FOUND');
+  }
+  const item = itemRes.rows[0];
+  if (!['printed_product', 'printing_service'].includes(item.item_type)) {
+    throw new AccountingError(
+      400,
+      'A bill of materials is only valid for printed_product or printing_service items',
+      'BOM_PARENT_TYPE_INVALID'
+    );
+  }
+
+  const varRes = await tx.query<{ id: number; sku: string }>(
+    `SELECT id, sku FROM item_variants WHERE company_id = $1 AND item_id = $2 AND id = $3 FOR UPDATE`,
+    [companyId, id, vid]
+  );
+  if (varRes.rows.length === 0) {
+    throw new AccountingError(404, 'Item variant not found', 'VARIANT_NOT_FOUND');
+  }
+
+  const parsed = await parseAndValidateBomLines(tx, companyId, id, lines);
+
+  await tx.query(
+    `DELETE FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2 AND parent_variant_id = $3`,
+    [companyId, id, vid]
+  );
+  for (const p of parsed) {
+    await tx.query(
+      `INSERT INTO item_bom_components (
+         company_id, parent_item_id, parent_variant_id, raw_material_item_id, quantity_per_unit, notes, created_by
+       ) VALUES ($1, $2, $3, $4, $5::NUMERIC(19,6), $6, $7)`,
+      [companyId, id, vid, p.raw, p.qty, p.notes, actor.userId]
+    );
+  }
+
+  const bomUnitCost = await syncVariantBomUnitCost(tx, companyId, id, vid);
+
+  await writeAuditLog(tx, {
+    companyId,
+    actorUserId: actor.userId,
+    actorUsername: actor.username,
+    action: 'ITEM_VARIANT_BOM_UPDATED',
+    tableName: 'item_bom_components',
+    recordId: vid,
+    newValues: {
+      itemId: id,
+      variantId: vid,
+      variantSku: varRes.rows[0].sku,
+      componentCount: parsed.length,
+      bomUnitCost,
+    },
+  });
+
+  return { itemId: id, variantId: vid, componentCount: parsed.length, bomUnitCost };
+}
+
 export interface VariantInput {
+  id?: number | string | null;
   sku: string;
   name?: string | null;
   unitCost?: number | string | null;
   salesPrice?: number | string | null;
   onHand?: number | string | null;
   reorderPoint?: number | string | null;
+  bomLines?: BomLineInput[] | null;
 }
 
-/** Replace an item's variant set (stationery / printed_product) atomically. */
+/**
+ * Sync/replace an item's variant set (stationery / printed_product) atomically
+ * while preserving existing variant IDs, safely deactivating referenced variants,
+ * and persisting optional per-variant BOMs with automatic roll-up unit costs.
+ */
 export async function replaceItemVariants(
   tx: Transaction,
   companyId: number,
   actor: ActorContext,
   itemId: number,
   variants: VariantInput[]
-): Promise<{ itemId: number; variantCount: number }> {
+): Promise<{
+  itemId: number;
+  variantCount: number;
+  variants: Array<{ id: number; sku: string; name: string; unitCost: string; salesPrice: string; onHand: string; reorderPoint: string; bomComponentCount: number }>;
+}> {
   const id = Number(itemId);
   if (!Number.isInteger(id) || id <= 0) throw new AccountingError(400, 'Invalid inventory item id', 'INVALID_ITEM_ID');
   const itemRes = await tx.query<{ id: number; item_type: string; sku: string }>(
@@ -926,35 +1034,200 @@ export async function replaceItemVariants(
     [companyId, id]
   );
   if (!itemRes.rows.length) throw new AccountingError(404, 'Inventory item not found', 'ITEM_NOT_FOUND');
-  if (!['stationery', 'printed_product'].includes(itemRes.rows[0].item_type)) {
+  const parentType = itemRes.rows[0].item_type;
+  if (!['stationery', 'printed_product'].includes(parentType)) {
     throw new AccountingError(400, 'Variants are only valid for stationery or printed_product items', 'VARIANTS_PARENT_TYPE_INVALID');
   }
+
+  const isPrintedProduct = parentType === 'printed_product';
+  const existingRes = await tx.query<{ id: number; sku: string; is_active: boolean }>(
+    `SELECT id, sku, is_active FROM item_variants WHERE company_id = $1 AND item_id = $2 FOR UPDATE`,
+    [companyId, id]
+  );
+  const existingById = new Map<number, { id: number; sku: string; is_active: boolean }>();
+  const existingBySku = new Map<string, { id: number; sku: string; is_active: boolean }>();
+  for (const row of existingRes.rows) {
+    existingById.set(Number(row.id), row);
+    existingBySku.set(String(row.sku).trim().toLowerCase(), row);
+  }
+
   const seen = new Set<string>();
-  const parsed = variants.map(v => {
+  const matchedExistingIds = new Set<number>();
+  const parsed: Array<{
+    existingId: number | null;
+    sku: string;
+    name: string;
+    unitCost: string;
+    salesPrice: string;
+    onHand: string;
+    reorderPoint: string;
+    hasBomInput: boolean;
+    parsedBomLines: { raw: number; qty: string; notes: string | null }[];
+  }> = [];
+
+  for (const v of variants) {
     const sku = String(v.sku || '').trim();
     if (!sku) throw new AccountingError(400, 'Variant SKU is required', 'INVALID_VARIANT_SKU');
     const key = sku.toLowerCase();
     if (seen.has(key)) throw new AccountingError(400, `Duplicate variant SKU ${sku}`, 'DUPLICATE_VARIANT_SKU');
     seen.add(key);
-    return {
+
+    const rawId = v.id != null && v.id !== '' ? Number(v.id) : null;
+    let existingId: number | null = null;
+    if (rawId != null && Number.isInteger(rawId) && rawId > 0 && existingById.has(rawId) && !matchedExistingIds.has(rawId)) {
+      existingId = rawId;
+    } else {
+      const bySku = existingBySku.get(key);
+      if (bySku && !matchedExistingIds.has(Number(bySku.id))) {
+        existingId = Number(bySku.id);
+      }
+    }
+    if (existingId != null) matchedExistingIds.add(existingId);
+
+    const hasBomInput = Array.isArray(v.bomLines);
+    if (hasBomInput && v.bomLines!.length > 0 && !isPrintedProduct) {
+      throw new AccountingError(
+        400,
+        'Variant bills of materials are only valid for printed_product items',
+        'BOM_PARENT_TYPE_INVALID'
+      );
+    }
+    const parsedBomLines = hasBomInput
+      ? await parseAndValidateBomLines(tx, companyId, id, v.bomLines!)
+      : [];
+
+    parsed.push({
+      existingId,
       sku,
       name: String(v.name || sku).trim(),
       unitCost: formatDecimal4(parseDecimal4(v.unitCost ?? 0)),
       salesPrice: formatDecimal4(parseDecimal4(v.salesPrice ?? 0)),
-      onHand: formatDecimal4(parseDecimal4(v.onHand ?? 0)),
-      reorderPoint: formatDecimal4(parseDecimal4(v.reorderPoint ?? 0)),
-    };
-  });
-  await tx.query(`DELETE FROM item_variants WHERE company_id=$1 AND item_id=$2`, [companyId, id]);
-  for (const v of parsed) {
-    await tx.query(
-      `INSERT INTO item_variants (company_id, item_id, variant_name, sku, unit_cost, sales_price, on_hand, reorder_point)
-       VALUES ($1,$2,$3,$4,$5::NUMERIC(19,6),$6::NUMERIC(19,4),$7::NUMERIC(19,6),$8::NUMERIC(19,6))`,
-      [companyId, id, v.name, v.sku, v.unitCost, v.salesPrice, v.onHand, v.reorderPoint]
-    );
+      onHand: isPrintedProduct ? '0.0000' : formatDecimal4(parseDecimal4(v.onHand ?? 0)),
+      reorderPoint: isPrintedProduct ? '0.0000' : formatDecimal4(parseDecimal4(v.reorderPoint ?? 0)),
+      hasBomInput,
+      parsedBomLines,
+    });
   }
-  await writeAuditLog(tx, { companyId, actorUserId: actor.userId, actorUsername: actor.username, action: 'ITEM_VARIANTS_UPDATED', tableName: 'item_variants', recordId: id, newValues: { itemId: id, variantCount: parsed.length } });
-  return { itemId: id, variantCount: parsed.length };
+
+  // Delete unreferenced removed variants or deactivate referenced ones BEFORE upserting to avoid SKU collisions.
+  for (const existing of existingRes.rows) {
+    const eid = Number(existing.id);
+    if (matchedExistingIds.has(eid)) continue;
+    try {
+      await tx.query('SAVEPOINT sp_del_variant');
+      await tx.query(`DELETE FROM item_variants WHERE company_id = $1 AND id = $2`, [companyId, eid]);
+      await tx.query('RELEASE SAVEPOINT sp_del_variant');
+    } catch {
+      await tx.query('ROLLBACK TO SAVEPOINT sp_del_variant');
+      await tx.query(
+        `UPDATE item_variants SET is_active = FALSE, updated_at = NOW() WHERE company_id = $1 AND id = $2`,
+        [companyId, eid]
+      );
+    }
+  }
+
+  // Avoid temporary UNIQUE (company_id, item_id, LOWER(sku)) conflicts during SKU renames
+  for (const p of parsed) {
+    if (p.existingId != null) {
+      const current = existingById.get(p.existingId);
+      if (current && current.sku.toLowerCase() !== p.sku.toLowerCase()) {
+        await tx.query(
+          `UPDATE item_variants SET sku = $3 WHERE company_id = $1 AND id = $2`,
+          [companyId, p.existingId, `__RENAME_${p.existingId}_${p.sku.slice(0, 40)}`]
+        );
+      }
+    }
+  }
+
+  const savedVariants: Array<{
+    id: number;
+    sku: string;
+    name: string;
+    unitCost: string;
+    salesPrice: string;
+    onHand: string;
+    reorderPoint: string;
+    bomComponentCount: number;
+  }> = [];
+
+  for (const v of parsed) {
+    let vid: number;
+    if (v.existingId != null) {
+      await tx.query(
+        `UPDATE item_variants
+            SET variant_name = $3,
+                sku = $4,
+                unit_cost = $5::NUMERIC(19,6),
+                sales_price = $6::NUMERIC(19,4),
+                on_hand = $7::NUMERIC(19,6),
+                reorder_point = $8::NUMERIC(19,6),
+                is_active = TRUE,
+                updated_at = NOW()
+          WHERE company_id = $1 AND id = $2 AND item_id = $9`,
+        [companyId, v.existingId, v.name, v.sku, v.unitCost, v.salesPrice, v.onHand, v.reorderPoint, id]
+      );
+      vid = v.existingId;
+    } else {
+      const ins = await tx.query<{ id: number }>(
+        `INSERT INTO item_variants (company_id, item_id, variant_name, sku, unit_cost, sales_price, on_hand, reorder_point)
+         VALUES ($1,$2,$3,$4,$5::NUMERIC(19,6),$6::NUMERIC(19,4),$7::NUMERIC(19,6),$8::NUMERIC(19,6))
+         RETURNING id`,
+        [companyId, id, v.name, v.sku, v.unitCost, v.salesPrice, v.onHand, v.reorderPoint]
+      );
+      vid = Number(ins.rows[0].id);
+    }
+
+    let finalUnitCost = v.unitCost;
+    let bomComponentCount = 0;
+
+    if (v.hasBomInput) {
+      await tx.query(
+        `DELETE FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2 AND parent_variant_id = $3`,
+        [companyId, id, vid]
+      );
+      for (const line of v.parsedBomLines) {
+        await tx.query(
+          `INSERT INTO item_bom_components (
+             company_id, parent_item_id, parent_variant_id, raw_material_item_id, quantity_per_unit, notes, created_by
+           ) VALUES ($1, $2, $3, $4, $5::NUMERIC(19,6), $6, $7)`,
+          [companyId, id, vid, line.raw, line.qty, line.notes, actor.userId]
+        );
+      }
+      bomComponentCount = v.parsedBomLines.length;
+      finalUnitCost = await syncVariantBomUnitCost(tx, companyId, id, vid);
+    } else if (isPrintedProduct) {
+      const existingBomCnt = await tx.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM item_bom_components WHERE company_id = $1 AND parent_item_id = $2 AND parent_variant_id = $3`,
+        [companyId, id, vid]
+      );
+      bomComponentCount = Number(existingBomCnt.rows[0]?.cnt || '0');
+      if (bomComponentCount > 0) {
+        finalUnitCost = await syncVariantBomUnitCost(tx, companyId, id, vid);
+      }
+    }
+
+    savedVariants.push({
+      id: vid,
+      sku: v.sku,
+      name: v.name,
+      unitCost: finalUnitCost,
+      salesPrice: v.salesPrice,
+      onHand: v.onHand,
+      reorderPoint: v.reorderPoint,
+      bomComponentCount,
+    });
+  }
+
+  await writeAuditLog(tx, {
+    companyId,
+    actorUserId: actor.userId,
+    actorUsername: actor.username,
+    action: 'ITEM_VARIANTS_UPDATED',
+    tableName: 'item_variants',
+    recordId: id,
+    newValues: { itemId: id, variantCount: savedVariants.length },
+  });
+  return { itemId: id, variantCount: savedVariants.length, variants: savedVariants };
 }
 
 export async function updateInventoryLot(

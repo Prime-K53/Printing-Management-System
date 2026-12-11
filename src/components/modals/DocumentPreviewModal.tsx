@@ -26,11 +26,17 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
+function normalizeDocCurrencyLabel(code?: string | null): string {
+  const raw = String(code || 'K').trim();
+  return raw.toUpperCase() === 'MWK' ? 'K' : raw;
+}
+
 function buildPrintableHtmlDocument(
   doc: NonNullable<ReturnType<typeof useAccounting>['previewDocument']>,
   qrDataUrl?: string | null
 ): string {
-  const currency = doc.company.currency || doc.currencyCode || 'K';
+  const currency = normalizeDocCurrencyLabel(doc.company.currency || doc.currencyCode || 'K');
+  const isVendorDoc = doc.kind === 'bill' || doc.kind === 'purchase_order';
   const isNonDemandDoc =
     doc.kind === 'estimate' || doc.kind === 'quote' || doc.kind === 'purchase_order';
   const rawTaxRate = Number(doc.totals.taxRate || 0);
@@ -82,13 +88,13 @@ function buildPrintableHtmlDocument(
   </div>
   <div style="margin-bottom:16px;">
     <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:bold;">${escapeHtml(doc.counterparty.roleLabel)}</div>
-    ${doc.counterparty.parentSchoolName && doc.counterparty.parentSchoolName.toLowerCase() !== doc.counterparty.name.toLowerCase() ? `<div style="font-size:11px;color:#475569;font-weight:600;margin-top:2px;">Institution: ${escapeHtml(doc.counterparty.parentSchoolName)}</div>` : ''}
+    ${isVendorDoc && doc.counterparty.parentSchoolName && doc.counterparty.parentSchoolName.toLowerCase() !== doc.counterparty.name.toLowerCase() ? `<div style="font-size:11px;color:#475569;font-weight:600;margin-top:2px;">Institution: ${escapeHtml(doc.counterparty.parentSchoolName)}</div>` : ''}
     <div style="font-size:14px;font-weight:bold;margin-top:2px;">${escapeHtml(doc.counterparty.name)}</div>
-    ${doc.counterparty.departmentName ? `<div style="font-size:11px;color:#1e3a8a;font-weight:600;">Department / Account: ${escapeHtml(doc.counterparty.departmentName)}${doc.counterparty.departmentCode ? ` (${escapeHtml(doc.counterparty.departmentCode)})` : ''}</div>` : ''}
-    ${doc.counterparty.accountCode ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Account #: ${escapeHtml(doc.counterparty.accountCode)}</div>` : ''}
+    ${isVendorDoc && doc.counterparty.departmentName ? `<div style="font-size:11px;color:#1e3a8a;font-weight:600;">Department / Account: ${escapeHtml(doc.counterparty.departmentName)}${doc.counterparty.departmentCode ? ` (${escapeHtml(doc.counterparty.departmentCode)})` : ''}</div>` : ''}
+    ${isVendorDoc && doc.counterparty.accountCode ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Account #: ${escapeHtml(doc.counterparty.accountCode)}</div>` : ''}
     ${doc.counterparty.address ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.address)}</div>` : ''}
-    ${doc.counterparty.email || doc.counterparty.phone ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.email || '')} ${escapeHtml(doc.counterparty.phone || '')}</div>` : ''}
-    ${doc.counterparty.taxId ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Tax ID / TPIN: ${escapeHtml(doc.counterparty.taxId)}</div>` : ''}
+    ${isVendorDoc ? (doc.counterparty.email || doc.counterparty.phone ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.email || '')} ${escapeHtml(doc.counterparty.phone || '')}</div>` : '') : (doc.counterparty.phone ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.phone)}</div>` : '')}
+    ${isVendorDoc && doc.counterparty.taxId ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Tax ID / TPIN: ${escapeHtml(doc.counterparty.taxId)}</div>` : ''}
   </div>
   <table>
     <thead>
@@ -266,7 +272,8 @@ export const DocumentPreviewModal: React.FC = () => {
 
   if (!previewDocument) return null;
 
-  const currency = previewDocument.company.currency || companyProfile.currency || 'K';
+  const currency = normalizeDocCurrencyLabel(previewDocument.company.currency || companyProfile.currency || 'K');
+  const isVendorDoc = previewDocument.kind === 'bill' || previewDocument.kind === 'purchase_order';
   const companyDisplayName =
     activeCompany?.name || previewDocument.company.name || companyProfile.name;
 
@@ -788,7 +795,8 @@ export const DocumentPreviewModal: React.FC = () => {
               <div className="text-2xs font-bold uppercase tracking-wider text-slate-400">
                 {previewDocument.counterparty.roleLabel}
               </div>
-              {previewDocument.counterparty.parentSchoolName &&
+              {isVendorDoc &&
+                previewDocument.counterparty.parentSchoolName &&
                 previewDocument.counterparty.parentSchoolName.toLowerCase() !==
                   previewDocument.counterparty.name.toLowerCase() && (
                   <div className="text-2xs font-semibold text-slate-600 mt-0.5">
@@ -798,7 +806,7 @@ export const DocumentPreviewModal: React.FC = () => {
               <div className="font-bold text-body text-slate-900 mt-0.5">
                 {previewDocument.counterparty.name}
               </div>
-              {previewDocument.counterparty.departmentName && (
+              {isVendorDoc && previewDocument.counterparty.departmentName && (
                 <div className="text-2xs font-semibold text-brand-800 mt-0.5">
                   Department / Account: {previewDocument.counterparty.departmentName}
                   {previewDocument.counterparty.departmentCode
@@ -806,7 +814,7 @@ export const DocumentPreviewModal: React.FC = () => {
                     : ''}
                 </div>
               )}
-              {previewDocument.counterparty.accountCode && (
+              {isVendorDoc && previewDocument.counterparty.accountCode && (
                 <div className="text-2xs font-mono text-slate-500 mt-0.5">
                   Account #: {previewDocument.counterparty.accountCode}
                 </div>
@@ -814,16 +822,18 @@ export const DocumentPreviewModal: React.FC = () => {
               {previewDocument.counterparty.address && (
                 <div className="text-slate-600 mt-0.5">{previewDocument.counterparty.address}</div>
               )}
-              {(previewDocument.counterparty.email || previewDocument.counterparty.phone) && (
+              {(isVendorDoc
+                ? Boolean(previewDocument.counterparty.email || previewDocument.counterparty.phone)
+                : Boolean(previewDocument.counterparty.phone)) && (
                 <div className="text-slate-500 mt-0.5">
-                  {previewDocument.counterparty.email}
-                  {previewDocument.counterparty.email && previewDocument.counterparty.phone
+                  {isVendorDoc ? previewDocument.counterparty.email : ''}
+                  {isVendorDoc && previewDocument.counterparty.email && previewDocument.counterparty.phone
                     ? ' · '
                     : ''}
                   {previewDocument.counterparty.phone}
                 </div>
               )}
-              {previewDocument.counterparty.taxId && (
+              {isVendorDoc && previewDocument.counterparty.taxId && (
                 <div className="text-2xs font-mono text-slate-500 mt-0.5">
                   Tax ID / TPIN: {previewDocument.counterparty.taxId}
                 </div>
@@ -844,7 +854,7 @@ export const DocumentPreviewModal: React.FC = () => {
                   Currency:
                 </span>
                 <span className="font-mono font-semibold text-slate-800">
-                  {previewDocument.currencyCode}
+                  {normalizeDocCurrencyLabel(previewDocument.currencyCode)}
                 </span>
               </div>
             </div>

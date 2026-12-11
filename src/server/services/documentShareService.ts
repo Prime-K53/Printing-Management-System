@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { Transaction } from '@electric-sql/pglite';
 import { writeAuditLog } from '../audit.ts';
-import { hasPermission } from '../permissions.ts';
-import { AccountingError, ActorContext, CompanyRole } from './accountingEngine.ts';
+import { CompanyRole, hasPermission } from '../permissions.ts';
+import { AccountingError, ActorContext } from './accountingEngine.ts';
 import { getDocumentPreviewPayload, UnifiedDocumentKind } from './documentsService.ts';
 
 export const SHAREABLE_DOCUMENT_KINDS: readonly UnifiedDocumentKind[] = [
