@@ -28,6 +28,8 @@ import {
   type TabOption,
 } from '../common/ui';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   docStatusTone,
   fmtDate,
@@ -42,6 +44,7 @@ import {
   WorkspaceRelatedTree,
   WorkspaceSpecRow,
 } from './DocumentWorkspaceParts';
+import { SendDocumentModal } from '../modals/SendDocumentModal';
 
 export interface DeliveryNoteWorkspaceProps {
   noteId: number;
@@ -69,6 +72,7 @@ export const DeliveryNoteDetailsWorkspace: React.FC<DeliveryNoteWorkspaceProps> 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<DnTabId>('items');
+  const [sendOpen, setSendOpen] = useState(false);
 
   const fmtMoney = useCallback(
     (v: string | number | null | undefined) => formatCurrency(Number(v ?? 0), currency),
@@ -206,9 +210,25 @@ export const DeliveryNoteDetailsWorkspace: React.FC<DeliveryNoteWorkspaceProps> 
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('delivery_note', dn.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified delivery note print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print Delivery Note / POD
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setSendOpen(true)}>
+            <Send className="h-3.5 w-3.5" />
+            Send
           </Button>
           {permissions.canDispatch && (
             <Button
@@ -582,6 +602,31 @@ export const DeliveryNoteDetailsWorkspace: React.FC<DeliveryNoteWorkspaceProps> 
           </div>
         </div>
       </div>
+      <SendDocumentModal
+        open={sendOpen}
+        onClose={() => setSendOpen(false)}
+        document={{
+          documentType: 'Delivery Note',
+          documentNumber: dn.deliveryNumber,
+          documentKind: 'delivery_note',
+          documentId: dn.id,
+          customerId: customer?.id,
+          sourceModule: 'delivery_note_workspace',
+          recipientName: customer?.name || dn.recipientName || undefined,
+          recipientEmail: customer?.email || undefined,
+          recipientPhone: customer?.phone || undefined,
+          dateLabel: fmtDate(dn.dispatchDate),
+          statusLabel: humanizeStatus(dn.status),
+          summaryText: [
+            `Delivery Note: ${dn.deliveryNumber}`,
+            customer?.name ? `Customer: ${customer.name}` : null,
+            dn.invoiceNumber ? `Linked Invoice: ${dn.invoiceNumber}` : null,
+            `Dispatch Date: ${fmtDate(dn.dispatchDate)} · Items: ${lines.length}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        }}
+      />
     </div>
   );
 };

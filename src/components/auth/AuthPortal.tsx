@@ -174,8 +174,7 @@ export const AuthPortal: React.FC = () => {
 
             <div className="space-y-3">
               <h1
-                className="text-2xl font-bold leading-snug tracking-tight text-white"
-                style={{ textWrap: 'balance' }}
+                className="text-balance text-2xl font-bold leading-snug tracking-tight text-white"
               >
                 Multi-Company Bookkeeping &amp; Print Production Control
               </h1>

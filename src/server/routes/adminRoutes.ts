@@ -7,6 +7,7 @@ import { Transaction } from '@electric-sql/pglite';
 import * as adminService from '../services/adminService.ts';
 import { getBackupStatus } from '../services/backupService.ts';
 import { writeAuditLog } from '../audit.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 import path from 'node:path';
 
 function defaultBackupDir(): string {
@@ -17,7 +18,7 @@ function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   const msg = (err as any)?.message || 'Admin service error';
   console.error('[Admin Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createAdminRoutes(db: ServerDatabase): Router {
@@ -88,6 +89,7 @@ export function createAdminRoutes(db: ServerDatabase): Router {
   router.post('/admin/integrations/:id/rotate-secret', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const integrationId = parsePositiveIntParam(req.params.id, 'integration id');
       if (!req.body?.secret) {
         return res.status(400).json({ error: 'secret is required' });
       }
@@ -95,7 +97,7 @@ export function createAdminRoutes(db: ServerDatabase): Router {
         adminService.rotateIntegrationSecret(
           tx,
           auth.companyId,
-          Number(req.params.id),
+          integrationId,
           String(req.body.secret)
         )
       );
@@ -106,8 +108,8 @@ export function createAdminRoutes(db: ServerDatabase): Router {
           actorUsername: auth.username,
           action: 'INTEGRATION_SECRET_ROTATED',
           tableName: 'integrations',
-          recordId: Number(req.params.id),
-          newValues: { integrationId: Number(req.params.id) },
+          recordId: integrationId,
+          newValues: { integrationId },
         })
       );
       return res.json({ integration });

@@ -1547,6 +1547,7 @@ export async function listBillPayments(tx: Transaction, companyId: number, vendo
   const res = await tx.query<any>(
     `SELECT bp.id, bp.payment_number, bp.vendor_id, v.company_name AS vendor_name,
             bp.payment_date::text, bp.amount::text, bp.bank_account_id, a.name AS bank_account_name,
+            bp.payment_method, bp.reference_number,
             bp.check_number, bp.currency_code, bp.exchange_rate::text, bp.foreign_amount::text,
             bp.is_voided, bp.journal_txn_id, bp.memo,
             COALESCE(bp.withholding_tax_amount, 0)::text AS withholding_tax_amount
@@ -1588,6 +1589,8 @@ export async function listBillPayments(tx: Transaction, companyId: number, vendo
     amount: toMoneyNumber(parseDecimal4(r.amount)),
     bankAccountId: Number(r.bank_account_id),
     bankAccountName: r.bank_account_name,
+    paymentMethod: r.payment_method || (r.check_number ? 'Check' : 'Bank Transfer'),
+    referenceNumber: r.reference_number || r.check_number || '',
     checkNumber: r.check_number || '',
     currencyCode: r.currency_code || 'MWK',
     exchangeRate: Number(r.exchange_rate || 1),
@@ -1600,6 +1603,25 @@ export async function listBillPayments(tx: Transaction, companyId: number, vendo
   }));
 }
 
+const VALID_BILL_PAYMENT_METHODS = [
+  'Bank Transfer',
+  'Cash',
+  'Mobile Money',
+  'Check',
+  'ACH / Wire',
+  'Credit Card',
+] as const;
+
+function normalizeBillPaymentMethod(raw?: string | null, hasCheck?: boolean): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return hasCheck ? 'Check' : 'Bank Transfer';
+  const found = VALID_BILL_PAYMENT_METHODS.find(m => m.toLowerCase() === cleaned.toLowerCase());
+  if (found) return found;
+  if (cleaned.toLowerCase() === 'ach') return 'ACH / Wire';
+  if (cleaned.toLowerCase() === 'bank' || cleaned.toLowerCase() === 'bank / eft') return 'Bank Transfer';
+  return hasCheck ? 'Check' : 'Bank Transfer';
+}
+
 export async function recordBillPayment(
   tx: Transaction,
   companyId: number,
@@ -1607,6 +1629,8 @@ export async function recordBillPayment(
   input: {
     vendorId: number;
     paymentDate?: string;
+    paymentMethod?: string | null;
+    referenceNumber?: string | null;
     bankAccountId?: number;
     checkNumber?: string | null;
     printLater?: boolean;
@@ -1649,6 +1673,16 @@ export async function recordBillPayment(
 
   const paymentDate = input.paymentDate ? assertIsoDate(input.paymentDate, 'paymentDate') : todayIsoDate();
   const bankAccountId = input.bankAccountId ? Number(input.bankAccountId) : ctx.bank1010;
+  const acctRes = await tx.query<{ id: number; account_type: string }>(
+    `SELECT id, account_type FROM accounts WHERE company_id = $1 AND id = $2 AND is_active = TRUE`,
+    [companyId, bankAccountId]
+  );
+  if (
+    acctRes.rows.length === 0 ||
+    !['Bank', 'OtherCurrentAsset', 'CreditCard'].includes(acctRes.rows[0].account_type)
+  ) {
+    throw new AccountingError(400, 'Payment account must be an active Bank, Cash/Asset, or Credit Card account');
+  }
   const fx = await resolveExchangeRate6(
     tx,
     companyId,
@@ -1758,21 +1792,25 @@ export async function recordBillPayment(
     `SELECT id, next_check_number FROM bank_accounts WHERE company_id = $1 AND gl_account_id = $2 FOR UPDATE`,
     [companyId, bankAccountId]
   );
-  let checkNumber = input.checkNumber?.trim() || null;
-  if (!checkNumber && input.printLater && baRes.rows.length > 0) {
+  const rawCheck = input.checkNumber?.trim() || null;
+  const rawRef = input.referenceNumber?.trim() || null;
+  const paymentMethod = normalizeBillPaymentMethod(input.paymentMethod, Boolean(rawCheck || input.printLater));
+  let checkNumber = rawCheck || (paymentMethod === 'Check' ? rawRef : null);
+  if (!checkNumber && (input.printLater || (paymentMethod === 'Check' && !rawRef)) && baRes.rows.length > 0 && paymentMethod === 'Check' && input.printLater) {
     checkNumber = String(baRes.rows[0].next_check_number);
     await tx.query(
       `UPDATE bank_accounts SET next_check_number = next_check_number + 1 WHERE company_id = $1 AND id = $2`,
       [companyId, baRes.rows[0].id]
     );
   }
+  const referenceNumber = rawRef || checkNumber || null;
 
   const ins = await tx.query<{ id: number }>(
     `INSERT INTO bill_payments (
        company_id, payment_number, vendor_id, payment_date, amount, bank_account_id,
-       check_number, currency_code, exchange_rate, foreign_amount, memo,
+       payment_method, reference_number, check_number, currency_code, exchange_rate, foreign_amount, memo,
        withholding_tax_amount
-     ) VALUES ($1, $2, $3, $4::DATE, $5::NUMERIC(19,4), $6, $7, $8, $9::NUMERIC(19,6), $10::NUMERIC(19,4), $11, $12::NUMERIC(19,4))
+     ) VALUES ($1, $2, $3, $4::DATE, $5::NUMERIC(19,4), $6, $7, $8, $9, $10, $11::NUMERIC(19,6), $12::NUMERIC(19,4), $13, $14::NUMERIC(19,4))
      RETURNING id`,
     [
       companyId,
@@ -1781,6 +1819,8 @@ export async function recordBillPayment(
       paymentDate,
       formatDecimal4(cashPaidBase4),
       bankAccountId,
+      paymentMethod,
+      referenceNumber,
       checkNumber,
       fx.currencyCode,
       fx.rateStr,
@@ -1836,7 +1876,7 @@ export async function recordBillPayment(
       accountId: bankAccountId,
       debit: '0.0000',
       credit: formatDecimal4(cashPaidBase4),
-      description: `Cash Disbursed — ${paymentNumber}`,
+      description: `${paymentMethod} Disbursed — ${paymentNumber}`,
       partyType: 'vendor',
       partyId: vendorId,
     },
@@ -1861,8 +1901,8 @@ export async function recordBillPayment(
 
   const postedJe = await postJournalEntry(tx, companyId, actor, {
     txnDate: paymentDate,
-    description: `Bill Payment ${paymentNumber} — ${vendor.company_name}`,
-    reference: checkNumber || paymentNumber,
+    description: `Bill Payment ${paymentNumber} (${paymentMethod}) — ${vendor.company_name}`,
+    reference: referenceNumber || paymentNumber,
     sourceType: 'bill_payment',
     sourceId: bpId,
     idempotencyKey: `bp-je-${companyId}-${bpId}`,
@@ -1890,8 +1930,8 @@ export async function recordBillPayment(
       baRes.rows[0] ? Number(baRes.rows[0].id) : null,
       paymentDate,
       vendor.company_name,
-      checkNumber || paymentNumber,
-      input.memo?.trim() || `Bill Payment ${paymentNumber}`,
+      referenceNumber || paymentNumber,
+      input.memo?.trim() || `Bill Payment ${paymentNumber} (${paymentMethod})`,
       formatDecimal4(-cashPaidBase4),
       ctx.ap2000,
       postedJe.transaction.id,
@@ -1918,6 +1958,8 @@ export async function recordBillPayment(
     recordId: bpId,
     newValues: {
       paymentNumber,
+      paymentMethod,
+      referenceNumber,
       vendorId,
       amount: formatDecimal4(cashPaidBase4),
       fxDiff: formatDecimal4(fxDiff4),

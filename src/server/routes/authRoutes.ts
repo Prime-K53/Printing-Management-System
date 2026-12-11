@@ -16,6 +16,7 @@ import {
 import { recordLoginAttempt, writeAuditLog } from '../audit.ts';
 import { getTwoFactorStatus, verifyTwoFactorLogin } from '../services/twoFactorService.ts';
 import { SqlExecutor } from '../../../db/migrator.ts';
+import { logger } from '../logger.ts';
 
 /** In-memory failed-login tracker for a lightweight per-account lockout. */
 const failedLogins = new Map<string, { count: number; first: number }>();
@@ -253,7 +254,8 @@ export function createAuthRouter(db: ServerDatabase): Router {
         companies: created.companies,
       });
     } catch (err: any) {
-      return res.status(500).json({ error: err?.message || 'Registration failed' });
+      logger.error('auth_register_failed', { error: err?.message || String(err) });
+      return res.status(500).json({ error: 'Registration failed' });
     }
   });
 

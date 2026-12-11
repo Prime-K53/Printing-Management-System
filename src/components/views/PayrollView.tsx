@@ -5,6 +5,7 @@ import { PayrollItem, PayrollRun } from '../../types/accounting';
 import { payrollApi } from '../../services/payrollApi';
 import { calculatePayrollItem } from '../../services/taxCalculation';
 import { formatCurrency } from '../../utils/currency';
+import { printVerifiedBackendDocument, printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 import { FinancialDataNotice } from '../common/FinancialDataNotice';
 import { financialFigureSourceFromDomains, resolveFinancialFigureState } from '../common/financialDataState';
 import { AdvancedActionsMenu } from '../actions/AdvancedActionsMenu';
@@ -813,7 +814,28 @@ export const PayrollView: React.FC = () => {
           <Button variant="secondary" onClick={() => setSelectedStubRun(null)}>
             Close
           </Button>
-          <Button variant="primary" onClick={() => window.print()} icon={<Printer className="w-3.5 h-3.5" />}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              if (!selectedStubRun) return;
+              const runId = Number(selectedStubRun.run.id);
+              const empId = Number(selectedStubRun.item.employeeId);
+              const empRecord = employees.find(e => e.id === selectedStubRun.item.employeeId);
+              const empLabel = empRecord ? `${empRecord.firstName} ${empRecord.lastName}`.trim() : `#${selectedStubRun.item.employeeId}`;
+              const action =
+                Number.isInteger(runId) && runId > 0 && Number.isInteger(empId) && empId > 0
+                  ? printVerifiedBackendDocument(`/api/payroll/runs/${runId}/payslips/${empId}/print`)
+                  : printWorkspaceWithVerifiedQr({
+                      documentKind: 'payslip',
+                      documentNumber: `${selectedStubRun.run.runNumber}-${selectedStubRun.item.employeeId}`,
+                      title: `Payslip · ${empLabel}`,
+                    });
+              void action.catch(err =>
+                triggerShortcutNotice(err?.message || 'Unable to print verified pay stub.', 'error')
+              );
+            }}
+            icon={<Printer className="w-3.5 h-3.5" />}
+          >
             Print Pay Stub
           </Button>
         </div>

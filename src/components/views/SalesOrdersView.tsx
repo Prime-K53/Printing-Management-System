@@ -21,6 +21,7 @@ import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
 import { formatCurrency } from '../../utils/currency';
 import { appDialog, StatusBadge } from '../../design-system';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
 
 function prettyStatus(status: string): string {
   return String(status || 'draft').replace(/_/g, ' ');
@@ -221,6 +222,10 @@ export const SalesOrdersView: React.FC = () => {
     return {
       documentType: 'Sales Order',
       documentNumber: order.sales_order_number || `SO-${order.id}`,
+      documentKind: 'sales_order',
+      documentId: Number(order.id),
+      customerId: order.customer_id ?? cust?.id,
+      sourceModule: 'sales_orders_list',
       recipientName: order.customer_name || cust?.companyName || `Customer #${order.customer_id}`,
       recipientEmail: cust?.email || order.customer_email || '',
       recipientPhone: cust?.phone || order.customer_phone || '',
@@ -261,7 +266,9 @@ export const SalesOrdersView: React.FC = () => {
         label: 'Print',
         icon: <Printer className="h-3.5 w-3.5" />,
         onClick: () => {
-          void openOrder(Number(r.id)).then(() => window.setTimeout(() => window.print(), 250));
+          void printVerifiedBackendDocument('sales_order', Number(r.id)).catch(err =>
+            triggerShortcutNotice(err?.message || 'Unable to print verified sales order.', 'error')
+          );
         },
       },
     ];
@@ -341,7 +348,11 @@ export const SalesOrdersView: React.FC = () => {
           onCreateInvoice={() =>
             setCompleteInvoiceTarget({ id: soOpenId, workspace: soWorkspace })
           }
-          onPrint={() => window.print()}
+          onPrint={() =>
+            void printVerifiedBackendDocument('sales_order', soOpenId).catch(err =>
+              triggerShortcutNotice(err?.message || 'Unable to print verified sales order.', 'error')
+            )
+          }
         />
       ) : (
         <>

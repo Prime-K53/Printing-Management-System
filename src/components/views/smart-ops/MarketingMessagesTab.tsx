@@ -19,6 +19,8 @@ import {
 import { useAccounting } from '../../../context/AccountingContext';
 import { formatCurrency } from '../../../utils/currency';
 import { EmptyState, FormField, InlineAlert, Panel, StatCard } from '../../common/ui';
+import { normalizePhoneToInternational } from '../../../shared/whatsapp';
+import { openWhatsAppConversation, resolveCountryContextFromProfile } from '../../../services/whatsappDelivery';
 
 interface MarketingMessagesTabProps {
   onDataChanged?: () => void;
@@ -264,17 +266,25 @@ export const MarketingMessagesTab: React.FC<MarketingMessagesTabProps> = ({ onDa
       triggerShortcutNotice('Recipient phone number and message text are required', 'warning');
       return;
     }
+    const phoneCheck = normalizePhoneToInternational(
+      directPhone,
+      resolveCountryContextFromProfile(companyProfile)
+    );
+    if (!phoneCheck.ok) {
+      triggerShortcutNotice(phoneCheck.reason, 'warning');
+      return;
+    }
     setBusyKey('send-direct');
     try {
       await smartOpsApi.sendDirectMessage({
         customerId: directCustomerId ? Number(directCustomerId) : undefined,
         recipientName: directName.trim() || 'Customer',
-        recipientPhone: directPhone.trim(),
+        recipientPhone: phoneCheck.e164,
         channel: 'whatsapp',
         messageBody: directBody.trim(),
       });
       setDirectBody('');
-      triggerShortcutNotice('Customer WhatsApp message logged & link ready', 'success');
+      triggerShortcutNotice('Customer WhatsApp message prepared — open WhatsApp to review & send', 'success');
       await loadWorkspace();
       onDataChanged?.();
     } catch (err: any) {
@@ -888,16 +898,34 @@ export const MarketingMessagesTab: React.FC<MarketingMessagesTabProps> = ({ onDa
                         </td>
                         <td className="text-right">
                           {m.whatsappUrl ? (
-                            <a
-                              href={m.whatsappUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={() => handleMarkStatus(m.id, 'sent')}
-                              className="btn btn-emerald py-1.5 text-xs"
+                            <button
+                              type="button"
+                              disabled={busyKey === `wa-${m.id}`}
+                              onClick={async () => {
+                                if (busyKey === `wa-${m.id}`) return;
+                                setBusyKey(`wa-${m.id}`);
+                                try {
+                                  const launched = openWhatsAppConversation(m.whatsappUrl!);
+                                  if (launched.opened) {
+                                    if (m.status !== 'sent' && m.status !== 'delivered') {
+                                      await handleMarkStatus(m.id, 'clicked');
+                                    }
+                                    triggerShortcutNotice('WhatsApp opened — confirm sent once message is dispatched', 'info');
+                                  } else {
+                                    triggerShortcutNotice(
+                                      launched.unavailableReason || 'Unable to open WhatsApp automatically.',
+                                      'warning'
+                                    );
+                                  }
+                                } finally {
+                                  setBusyKey(null);
+                                }
+                              }}
+                              className="btn btn-emerald py-1.5 text-xs disabled:opacity-50"
                             >
                               <ExternalLink className="h-3 w-3" />
                               Open WhatsApp
-                            </a>
+                            </button>
                           ) : (
                             <span className="text-2xs text-slate-400">No phone</span>
                           )}

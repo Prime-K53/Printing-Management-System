@@ -3,6 +3,7 @@ import { pdf, Document as RDocument, Page, Text, Font } from '@react-pdf/rendere
 import { PrimeDocument } from './PrimeDocument';
 import { initializePrimePdfFonts } from './templateSettings';
 import { validateDocumentData, sanitizePdfPayload } from './documentValidation';
+import { ensureBackendDocumentSecurity } from './documentSecurity';
 import type { DocType } from './stubs/stores/documentStore';
 import type { PrimeDocData } from './schemas';
 
@@ -195,11 +196,14 @@ const generate = async (req: Request): Promise<Result> => {
       return { success: false, error: validation.error || 'Document data validation failed' };
     }
 
-    // 2. Serialization safety with optional diagnostics
+    // 2. Serialization safety + mandatory QR verification preparation
     const originalForDiff = isDebugMode() ? req.data : null;
-    const safeData = sanitizePdfPayload(req.data) as PrimeDocData;
-    if (originalForDiff) logSanitizationDiff(originalForDiff, safeData, req.type);
-    workerLog('payload-sanitized', { type: req.type, keys: Object.keys(safeData).length });
+    const sanitized = sanitizePdfPayload(req.data) as Record<string, any>;
+    if (originalForDiff) logSanitizationDiff(originalForDiff, sanitized, req.type);
+    const safeData = (await ensureBackendDocumentSecurity(req.type, sanitized, {
+      allowOfflinePreview: false,
+    })) as PrimeDocData;
+    workerLog('payload-sanitized', { type: req.type, keys: Object.keys(safeData as object).length });
 
     // 3. Render PDF
     await initializePrimePdfFonts();

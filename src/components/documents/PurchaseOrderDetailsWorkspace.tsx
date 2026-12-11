@@ -693,6 +693,10 @@ export const PurchaseOrderDetailsWorkspace: React.FC<PurchaseOrderDetailsWorkspa
         document={{
           documentType: 'Purchase Order',
           documentNumber: po.poNumber,
+          documentKind: 'purchase_order',
+          documentId: po.id,
+          vendorId: vendor?.id,
+          sourceModule: 'purchase_order_workspace',
           recipientName: vendor.name,
           recipientEmail: vendor.email || undefined,
           recipientPhone: vendor.phone || undefined,

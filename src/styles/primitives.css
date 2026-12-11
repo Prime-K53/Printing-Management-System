@@ -476,19 +476,6 @@ textarea.app-input {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .skeleton {
-    animation: none !important;
-  }
-
-  .surface,
-  .btn,
-  .app-input,
-  .data-table tbody tr {
-    transition: none !important;
-  }
-}
-
 @media (pointer: coarse) {
   .btn,
   .app-input,

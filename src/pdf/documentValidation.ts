@@ -94,6 +94,9 @@ export const validateDocumentData = (
     "SUBSCRIPTION",
     "QUOTATION",
     "EXAMINATION_INVOICE",
+    "BILL",
+    "CREDIT_MEMO",
+    "SALES_RECEIPT",
   ];
 
   if (type === "RECEIPT") {
@@ -104,6 +107,9 @@ export const validateDocumentData = (
       ["Receipt number", "Customer name", "Payment method"],
     );
     if (r1) return { valid: false, error: r1 };
+    if (!String(data.date || data.paymentDate || "").trim()) {
+      return { valid: false, error: "Receipt is missing required field: Date" };
+    }
     const amt =
       data.amountReceived ??
       data.amount_received ??
@@ -128,6 +134,9 @@ export const validateDocumentData = (
       ["Receipt number", "Cashier name", "Payment method"],
     );
     if (r1) return { valid: false, error: r1 };
+    if (!String(data.date || "").trim()) {
+      return { valid: false, error: "POS Receipt is missing required field: Date" };
+    }
     if (resolveAmount(data) === undefined)
       return { valid: false, error: "POS Receipt is missing a total amount" };
     const r2 = checkArray(data, "items", "POS Receipt", "line items");
@@ -334,6 +343,9 @@ export const validateDocumentData = (
         valid: false,
         error: "Purchase Order is missing a document number",
       };
+    if (!String(data.date || data.poDate || "").trim()) {
+      return { valid: false, error: "Purchase Order is missing a document date" };
+    }
     if (resolveAmount(data) === undefined)
       return {
         valid: false,
@@ -344,7 +356,7 @@ export const validateDocumentData = (
     return { valid: true };
   }
 
-  // INVOICE, ORDER, SALES_ORDER, QUOTATION, SUBSCRIPTION, EXAMINATION_INVOICE — generic financial
+  // INVOICE, ORDER, SALES_ORDER, QUOTATION, SUBSCRIPTION, EXAMINATION_INVOICE, BILL, CREDIT_MEMO, SALES_RECEIPT
   if (ANY_INVOICE.includes(type)) {
     const label =
       type === "QUOTATION"
@@ -353,11 +365,28 @@ export const validateDocumentData = (
           ? "Subscription"
           : type === "EXAMINATION_INVOICE"
             ? "Examination Invoice"
-            : type === "ORDER"
-              ? "Order"
-              : "Invoice";
+            : type === "BILL"
+              ? "Vendor Bill"
+              : type === "CREDIT_MEMO"
+                ? "Credit Memo"
+                : type === "SALES_RECEIPT"
+                  ? "Sales Receipt"
+                  : type === "ORDER"
+                    ? "Order"
+                    : "Invoice";
     if (!resolveDocumentNumber(data))
       return { valid: false, error: `${label} is missing a document number` };
+    if (!String(data.date || data.documentDate || data.billDate || data.creditDate || "").trim())
+      return { valid: false, error: `${label} is missing a document date` };
+    const partyName =
+      type === "BILL"
+        ? data.supplierName || data.vendorName || data.clientName || data.customerName
+        : data.clientName || data.customerName || data.schoolName;
+    if (!String(partyName || "").trim())
+      return {
+        valid: false,
+        error: `${label} is missing required field: ${type === "BILL" ? "Vendor name" : "Customer name"}`,
+      };
     if (resolveAmount(data) === undefined)
       return {
         valid: false,
@@ -365,7 +394,6 @@ export const validateDocumentData = (
       };
     const r2 = checkArray(data, "items", label, "line items");
     if (r2) return { valid: false, error: r2 };
-    // Check at least one item has content. Consider common field names used across payloads.
     const items: any[] = data.items || [];
     const itemHasText = (it: any) => {
       if (!it) return false;

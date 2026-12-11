@@ -6,6 +6,8 @@ import { AccountingError, ActorContext } from '../services/accountingEngine.ts';
 import { parseDecimal4 } from '../../shared/decimal.ts';
 import { rateLimit } from '../rateLimiter.ts';
 import { hasPermission, type Permission } from '../permissions.ts';
+import { notifyTenantScheduler } from '../scheduler.ts';
+import { syncContractAssessmentReminders } from '../services/notificationEngineService.ts';
 import {
   approveJobBudget,
   cancelPrintingJob,
@@ -733,12 +735,18 @@ export function createPrintingRouter(db: ServerDatabase): Router {
         if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
         const idempotencyKey =
           (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
-        const funding = await db.withCompanyDb(req.auth!.companyId, tx =>
-          fundContractFromWallet(tx, req.auth!.companyId, toActor(req), id, {
+        const funding = await db.withCompanyDb(req.auth!.companyId, async tx => {
+          const out = await fundContractFromWallet(tx, req.auth!.companyId, toActor(req), id, {
             idempotencyKey,
             notes: req.body?.notes ?? null,
-          })
-        );
+          });
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+            actor: toActor(req),
+            createdNow: true,
+          }).catch(err => console.error('[Notifications] contract fund sync error:', err));
+          return out;
+        });
+        notifyTenantScheduler(req.auth!.companyId);
         return res.status(201).json({ funding });
       } catch (err) {
         return handlePrintingError(res, err);
@@ -879,15 +887,18 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        amendPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await amendPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
           title: req.body?.title,
           academicYear: req.body?.academicYear,
           startDate: req.body?.startDate,
           endDate: req.body?.endDate,
           notes: req.body?.notes,
-        })
-      );
+        });
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, { actor: toActor(req) }).catch(() => {});
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -898,9 +909,15 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        setPrintingContractStatus(tx, req.auth!.companyId, toActor(req), id, 'activate')
-      );
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await setPrintingContractStatus(tx, req.auth!.companyId, toActor(req), id, 'activate');
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+          actor: toActor(req),
+          createdNow: true,
+        }).catch(() => {});
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -911,13 +928,15 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        setPrintingContractStatus(tx, req.auth!.companyId, toActor(req), id, 'cancel', req.body?.reason ?? null, {
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await setPrintingContractStatus(tx, req.auth!.companyId, toActor(req), id, 'cancel', req.body?.reason ?? null, {
           settlementMode: req.body?.settlementMode ?? null,
           refundBankAccountId:
             req.body?.refundBankAccountId != null ? Number(req.body.refundBankAccountId) : null,
-        })
-      );
+        });
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, { actor: toActor(req) }).catch(() => {});
+        return out;
+      });
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -928,11 +947,13 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        voidPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await voidPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
           reason: req.body?.reason ?? '',
-        })
-      );
+        });
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, { actor: toActor(req) }).catch(() => {});
+        return out;
+      });
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -945,12 +966,20 @@ export function createPrintingRouter(db: ServerDatabase): Router {
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
       const idempotencyKey =
         (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
-      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
-        renewPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
+      const result = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await renewPrintingContract(tx, req.auth!.companyId, toActor(req), id, {
           ...(req.body ?? {}),
           idempotencyKey,
-        })
-      );
+        });
+        if (out?.id) {
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, Number(out.id), {
+            actor: toActor(req),
+            createdNow: true,
+          }).catch(() => {});
+        }
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.status(result.idempotentReplay ? 200 : 201).json({ contract: result });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -961,9 +990,11 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        suspendContract(tx, req.auth!.companyId, toActor(req), id, String(req.body?.reason || ''))
-      );
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await suspendContract(tx, req.auth!.companyId, toActor(req), id, String(req.body?.reason || ''));
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, { actor: toActor(req) }).catch(() => {});
+        return out;
+      });
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -974,9 +1005,12 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        resumeContract(tx, req.auth!.companyId, toActor(req), id)
-      );
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await resumeContract(tx, req.auth!.companyId, toActor(req), id);
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, { actor: toActor(req) }).catch(() => {});
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -1101,15 +1135,23 @@ export function createPrintingRouter(db: ServerDatabase): Router {
       if (!Number.isInteger(amendmentId) || amendmentId <= 0) {
         return res.status(400).json({ error: 'Invalid amendment id' });
       }
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        approveContractAmendment(
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await approveContractAmendment(
           tx,
           req.auth!.companyId,
           toActor(req),
           amendmentId,
           req.body?.approvalRequestId != null ? Number(req.body.approvalRequestId) : null
-        )
-      );
+        );
+        const contractId = Number(req.params.id || out?.id);
+        if (Number.isInteger(contractId) && contractId > 0) {
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, contractId, {
+            actor: toActor(req),
+          }).catch(() => {});
+        }
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -1153,8 +1195,8 @@ export function createPrintingRouter(db: ServerDatabase): Router {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid contract id' });
-      const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-        addContractAssessment(tx, req.auth!.companyId, toActor(req), id, {
+      const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+        const out = await addContractAssessment(tx, req.auth!.companyId, toActor(req), id, {
           assessmentNumber: Number(req.body?.assessmentNumber),
           label: req.body?.label,
           scheduledDate: req.body?.scheduledDate,
@@ -1166,8 +1208,14 @@ export function createPrintingRouter(db: ServerDatabase): Router {
           paperCost: req.body?.paperCost ?? null,
           tonerCost: req.body?.tonerCost ?? null,
           examBatchNote: req.body?.examBatchNote ?? null,
-        })
-      );
+        });
+        await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+          actor: toActor(req),
+          createdNow: true,
+        }).catch(() => {});
+        return out;
+      });
+      notifyTenantScheduler(req.auth!.companyId);
       return res.status(201).json({ contract });
     } catch (err) {
       return handlePrintingError(res, err);
@@ -1185,8 +1233,8 @@ export function createPrintingRouter(db: ServerDatabase): Router {
         if (!Number.isInteger(assessmentNumber) || assessmentNumber <= 0) {
           return res.status(400).json({ error: 'Invalid assessment number' });
         }
-        const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-          updateContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber, {
+        const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+          const out = await updateContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber, {
             assessmentNumber,
             label: req.body?.label,
             scheduledDate: req.body?.scheduledDate,
@@ -1197,8 +1245,21 @@ export function createPrintingRouter(db: ServerDatabase): Router {
             estimatedImpressions: req.body?.estimatedImpressions,
             paperCost: req.body?.paperCost,
             tonerCost: req.body?.tonerCost,
-          })
-        );
+          });
+          if (req.body?.scheduledDate) {
+            await tx.query(
+              `UPDATE contract_assessment_milestones
+                  SET schedule_version = schedule_version + 1
+                WHERE company_id = $1 AND contract_id = $2 AND assessment_number = $3`,
+              [req.auth!.companyId, id, assessmentNumber]
+            );
+          }
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+            actor: toActor(req),
+          }).catch(() => {});
+          return out;
+        });
+        notifyTenantScheduler(req.auth!.companyId);
         return res.json({ contract });
       } catch (err) {
         return handlePrintingError(res, err);
@@ -1217,9 +1278,13 @@ export function createPrintingRouter(db: ServerDatabase): Router {
         if (!Number.isInteger(assessmentNumber) || assessmentNumber <= 0) {
           return res.status(400).json({ error: 'Invalid assessment number' });
         }
-        const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-          removeContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber)
-        );
+        const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+          const out = await removeContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber);
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+            actor: toActor(req),
+          }).catch(() => {});
+          return out;
+        });
         return res.json({ contract });
       } catch (err) {
         return handlePrintingError(res, err);
@@ -1238,12 +1303,16 @@ export function createPrintingRouter(db: ServerDatabase): Router {
         if (!Number.isInteger(assessmentNumber) || assessmentNumber <= 0) {
           return res.status(400).json({ error: 'Invalid assessment number' });
         }
-        const contract = await db.withCompanyDb(req.auth!.companyId, tx =>
-          completeContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber, {
+        const contract = await db.withCompanyDb(req.auth!.companyId, async tx => {
+          const out = await completeContractAssessment(tx, req.auth!.companyId, toActor(req), id, assessmentNumber, {
             examBatchNote: req.body?.examBatchNote ?? null,
             linkedInvoiceId: req.body?.linkedInvoiceId != null ? Number(req.body.linkedInvoiceId) : null,
-          })
-        );
+          });
+          await syncContractAssessmentReminders(tx, req.auth!.companyId, id, {
+            actor: toActor(req),
+          }).catch(() => {});
+          return out;
+        });
         return res.json({ contract });
       } catch (err) {
         return handlePrintingError(res, err);

@@ -5,7 +5,7 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { AccountingError, ActorContext } from '../services/accountingEngine.ts';
 import { createReportExportSnapshot, listReportExportSnapshots } from '../services/reportingControlsService.ts';
 function toActor(req: Request): ActorContext { const a=req.auth!; return { userId:a.userId, username:a.username, role:a.role }; }
-function handle(res: Response, err: unknown){ if(err instanceof AccountingError) return res.status(err.statusCode).json({error:err.message,code:err.code}); return res.status(500).json({error:(err as any)?.message||'Reporting controls failed'}); }
+function handle(res: Response, err: unknown){ if(err instanceof AccountingError) return res.status(err.statusCode).json({error:err.message,code:err.code}); console.error('[ReportingControls Route Error]', err); return res.status(500).json({error:'Internal server error'}); }
 export function createReportingControlsRouter(db: ServerDatabase): Router {
   const router = Router(); const { requireAuth, rejectCrossCompanyParams, requirePermission } = createAuthMiddleware(db);
   router.use(requireAuth, csrfProtection, rejectCrossCompanyParams);

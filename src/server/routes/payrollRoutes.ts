@@ -18,6 +18,8 @@ import {
   createEmployeeDeduction,
 } from '../services/payrollService.ts';
 import { Transaction } from '@electric-sql/pglite';
+import { parsePositiveIntParam } from '../lib/params.ts';
+import * as documentQrService from '../services/documentQrService.ts';
 
 function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) {
@@ -25,7 +27,7 @@ function handleError(res: Response, err: unknown): Response {
   }
   const msg = (err as any)?.message || 'Payroll service error';
   console.error('[Payroll Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createPayrollRoutes(db: ServerDatabase): Router {
@@ -283,8 +285,9 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
   router.delete('/payroll/paye-bands/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const bandId = parsePositiveIntParam(req.params.id, 'PAYE band id');
       const deleted = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
-        malawiPayroll.deletePayeBand(tx, auth.companyId, Number(req.params.id))
+        malawiPayroll.deletePayeBand(tx, auth.companyId, bandId)
       );
       return res.json({ deleted });
     } catch (err) {
@@ -307,8 +310,9 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
   router.delete('/payroll/statutory-rates/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const rateId = parsePositiveIntParam(req.params.id, 'statutory rate id');
       const deleted = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
-        malawiPayroll.deleteStatutoryRate(tx, auth.companyId, Number(req.params.id))
+        malawiPayroll.deleteStatutoryRate(tx, auth.companyId, rateId)
       );
       return res.json({ deleted });
     } catch (err) {
@@ -320,10 +324,7 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
   router.get('/payroll/runs/:id/payslips', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const runId = Number(req.params.id);
-      if (!Number.isInteger(runId) || runId <= 0) {
-        return res.status(400).json({ error: 'Invalid run id' });
-      }
+      const runId = parsePositiveIntParam(req.params.id, 'run id');
       const payslips = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         listPayslips(tx, auth.companyId, runId)
       );
@@ -336,11 +337,8 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
   router.get('/payroll/runs/:id/payslips/:employeeId', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const runId = Number(req.params.id);
-      const employeeId = Number(req.params.employeeId);
-      if (!Number.isInteger(runId) || !Number.isInteger(employeeId)) {
-        return res.status(400).json({ error: 'Invalid run or employee id' });
-      }
+      const runId = parsePositiveIntParam(req.params.id, 'run id');
+      const employeeId = parsePositiveIntParam(req.params.employeeId, 'employee id');
       const payslip = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         getPayslip(tx, auth.companyId, runId, employeeId)
       );
@@ -356,50 +354,117 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
-        const runId = Number(req.params.id);
-        const employeeId = Number(req.params.employeeId);
-        const { payslip, company } = await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
+        const runId = parsePositiveIntParam(req.params.id, 'run id');
+        const employeeId = parsePositiveIntParam(req.params.employeeId, 'employee id');
+        const { payslip, company, employee, qr } = await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
           const payslip = await getPayslip(tx, auth.companyId, runId, employeeId);
+          if (!payslip) {
+            return { payslip: null, company: null, employee: null, qr: null };
+          }
           const c = await tx.query<{
             name: string;
+            legal_name: string | null;
+            tax_id_ein: string | null;
+            currency_symbol: string | null;
             address: string | null;
             city_state_zip: string | null;
             phone: string | null;
             email: string | null;
           }>(
-            `SELECT name, address, city_state_zip, phone, email FROM companies WHERE id = $1 LIMIT 1`,
+            `SELECT name, legal_name, tax_id_ein, currency_symbol, address, city_state_zip, phone, email
+               FROM companies WHERE id = $1 LIMIT 1`,
             [auth.companyId]
           );
-          return { payslip, company: c.rows[0] || null };
+          const empRes = await tx.query<{
+            department: string | null;
+            job_title: string | null;
+            email: string | null;
+          }>(
+            `SELECT department, job_title, email FROM employees WHERE company_id = $1 AND id = $2 LIMIT 1`,
+            [auth.companyId, employeeId]
+          );
+          const compositeId = runId * 100000 + employeeId;
+          const qrData = await documentQrService.ensureQrToken(
+            tx,
+            auth.companyId,
+            'payslip',
+            compositeId,
+            {
+              version: 1,
+              docType: 'PAYSLIP',
+              documentNumber: payslip.runNumber,
+              issueDate: payslip.payDate ? String(payslip.payDate).slice(0, 10) : undefined,
+              baseUrl: `${req.protocol}://${req.get('host') || ''}`,
+            }
+          );
+          return {
+            payslip,
+            company: c.rows[0] || null,
+            employee: empRes.rows[0] || null,
+            qr: qrData,
+          };
         });
         if (!payslip) return res.status(404).json({ error: 'Payslip not found' });
+        if (!qr?.qrDataUrl) {
+          return res.status(503).json({
+            error: 'Verification QR preparation failed; payslip PDF blocked.',
+            code: 'VERIFICATION_UNAVAILABLE',
+          });
+        }
+        const cur = company?.currency_symbol || 'K';
         const esc = (v: unknown) =>
           String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-        const money = (n: number) => n.toFixed(2);
+        const money = (n: number) =>
+          `${cur} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
         const rows: Array<[string, number]> = [
           ['Gross Pay', payslip.grossPay],
-          ['PAYE', payslip.paye],
+          ['PAYE Tax', payslip.paye],
           ['Pension (Employee)', payslip.pensionEmployee],
           ['Other Deductions', payslip.otherDeductions],
           ['Net Pay', payslip.netPay],
         ];
-        const html = `<!doctype html><html><head><meta charset="utf-8"><title>Payslip ${esc(payslip.runNumber)}</title>
-<style>body{font-family:Arial,sans-serif;margin:40px;color:#111}h1{font-size:20px}table{border-collapse:collapse;margin-top:16px}td{padding:6px 12px;border-bottom:1px solid #ddd}td:last-child{text-align:right;font-variant-numeric:tabular-nums}.total td{font-weight:bold;border-top:2px solid #111}@media print{button{display:none}}</style></head>
+        const html = `<!doctype html><html><head><meta charset="utf-8"><title>Payslip ${esc(payslip.runNumber)} — ${esc(payslip.employeeName)}</title>
+<style>
+  @page { size: A4; margin: 18mm 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9px; color: #64748b; } }
+  body{font-family:Arial,Helvetica,sans-serif;margin:36px;color:#0f172a;font-size:12px;line-height:1.45}
+  h1{font-size:18px;margin:0 0 6px 0}
+  table{border-collapse:collapse;width:100%;margin-top:16px}
+  td{padding:7px 12px;border-bottom:1px solid #e2e8f0}
+  td:last-child{text-align:right;font-family:monospace;font-variant-numeric:tabular-nums}
+  .total td{font-weight:bold;border-top:2px solid #0f172a;font-size:13px}
+  .footer{margin-top:24px;padding-top:10px;border-top:1px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#64748b}
+  @media print{body{margin:0}button{display:none}}
+</style></head>
 <body>
-<button onclick="window.print()">Print</button>
-<div style="border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:18px">
-  <div style="font-size:18px;font-weight:700">${esc(company?.name || 'Company')}</div>
-  <div style="color:#555;font-size:12px">${esc([company?.address, company?.city_state_zip].filter(Boolean).join(', '))}</div>
-  <div style="color:#555;font-size:12px">${esc([company?.phone, company?.email].filter(Boolean).join(' · '))}</div>
+<button onclick="window.print()">Print / Save PDF</button>
+<div style="border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:18px">
+  <div style="font-size:18px;font-weight:700;text-transform:uppercase">${esc(company?.name || 'Company')}</div>
+  ${company?.legal_name && company.legal_name !== company.name ? `<div style="color:#475569;font-size:11px">${esc(company.legal_name)}</div>` : ''}
+  <div style="color:#475569;font-size:11px">${esc([company?.address, company?.city_state_zip].filter(Boolean).join(', '))}</div>
+  <div style="color:#475569;font-size:11px">${esc([company?.phone, company?.email].filter(Boolean).join(' · '))}</div>
+  ${company?.tax_id_ein ? `<div style="color:#475569;font-size:11px;font-family:monospace">Tax ID / TPIN: ${esc(company.tax_id_ein)}</div>` : ''}
 </div>
-<h1>Payslip — ${esc(payslip.employeeName)}</h1>
-<p>${esc(payslip.runNumber)} · ${esc(payslip.payPeriodStart)} to ${esc(payslip.payPeriodEnd)} · Pay date ${esc(payslip.payDate)}</p>
-<table>${rows.map(([label, value], i) => `<tr class="${i === rows.length - 1 ? 'total' : ''}"><td>${esc(label)}</td><td>${money(value)}</td></tr>`).join('')}</table>
-<p>Employer pension: ${money(payslip.pensionEmployer)}</p>
+<h1>Employee Payslip — ${esc(payslip.employeeName)}</h1>
+<div style="color:#475569;font-size:11px">
+  <div><strong>Pay Run:</strong> ${esc(payslip.runNumber)} · <strong>Period:</strong> ${esc(payslip.payPeriodStart)} to ${esc(payslip.payPeriodEnd)} · <strong>Pay Date:</strong> ${esc(payslip.payDate)}</div>
+  ${employee?.job_title || employee?.department ? `<div><strong>Role:</strong> ${esc([employee.job_title, employee.department].filter(Boolean).join(' · '))}</div>` : ''}
+</div>
+<table>${rows.map(([label, value], i) => `<tr class="${i === rows.length - 1 ? 'total' : ''}"><td>${esc(label)}</td><td>${esc(money(value))}</td></tr>`).join('')}</table>
+<p style="margin-top:12px;color:#475569;font-size:11px">Employer pension contribution: <strong>${esc(money(payslip.pensionEmployer))}</strong></p>
+<div class="footer">
+  <div>
+    <div><strong>${esc(company?.name || '')}</strong> · Official digitally generated payslip (${esc(payslip.runNumber)}-#${esc(employeeId)})</div>
+    <div>Generated ${esc(new Date().toISOString())}</div>
+  </div>
+  <div style="text-align:right"><img src="${esc(qr.qrDataUrl)}" alt="QR verification code" width="96" height="96" /><div style="font-size:9px;margin-top:2px">Scan to verify</div></div>
+</div>
 </body></html>`;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.send(html);
       } catch (err) {
+        if (err instanceof documentQrService.VerificationUnavailableError) {
+          return res.status(503).json({ error: err.message, code: err.code });
+        }
         return handleError(res, err);
       }
     }
@@ -468,8 +533,9 @@ export function createPayrollRoutes(db: ServerDatabase): Router {
   router.delete('/payroll/salary-structures/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const structureId = parsePositiveIntParam(req.params.id, 'salary structure id');
       const deleted = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
-        deleteSalaryStructure(tx, auth.companyId, Number(req.params.id))
+        deleteSalaryStructure(tx, auth.companyId, structureId)
       );
       return res.json({ deleted });
     } catch (err) {

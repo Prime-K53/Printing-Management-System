@@ -54,8 +54,13 @@ export function loadServerConfig(): ServerConfig {
     }
   }
 
+  const explicitPort =
+    process.env.PMS_PORT ||
+    process.env.DEFAULT_APP_PORT ||
+    (process.env.PORT && process.env.PORT !== process.env.NGINX_PORT ? process.env.PORT : '');
+
   return {
-    port: parsePositiveInt(process.env.PMS_PORT || process.env.PORT, 3000),
+    port: parsePositiveInt(explicitPort, 3000),
     nodeEnv,
     appUrl: (process.env.APP_URL || 'http://localhost:3000').trim(),
     dbDataDir: (process.env.PMS_PG_DATA_DIR || path.resolve(process.cwd(), '.data', 'pms-pg')).trim(),

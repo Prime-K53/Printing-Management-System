@@ -1030,7 +1030,7 @@ export async function getPurchaseOrderWorkspace(
   if (billIds.length > 0) {
     const bpRes = await tx.query<any>(
       `SELECT bp.id, bp.payment_number, bp.payment_date::text AS payment_date,
-              CASE WHEN bp.check_number IS NOT NULL AND bp.check_number <> '' THEN 'Check ' || bp.check_number ELSE 'Bank / EFT' END AS payment_method,
+              COALESCE(NULLIF(bp.payment_method, ''), CASE WHEN bp.check_number IS NOT NULL AND bp.check_number <> '' THEN 'Check ' || bp.check_number ELSE 'Bank Transfer' END) AS payment_method,
               bp.is_voided, bpa.bill_id, b.bill_number,
               bpa.amount::text AS allocated_amount
          FROM bill_payment_allocations bpa

@@ -141,6 +141,12 @@ export interface DocumentPreviewModel {
     email?: string;
     phone?: string;
     address?: string;
+    accountRole?: string;
+    departmentName?: string;
+    departmentCode?: string;
+    parentSchoolName?: string;
+    taxId?: string;
+    accountCode?: string;
   };
   lines: Array<{
     description: string;
@@ -304,10 +310,16 @@ export function mapApiPreviewToModel(raw: any, fallbackCurrency = 'K'): Document
     counterparty: {
       roleLabel: raw.counterparty?.roleLabel || 'Counterparty',
       id: raw.counterparty?.id,
-      name: raw.counterparty?.name || 'Customer',
+      name: raw.counterparty?.name || '',
       email: raw.counterparty?.email,
       phone: raw.counterparty?.phone,
       address: raw.counterparty?.address,
+      accountRole: raw.counterparty?.accountRole,
+      departmentName: raw.counterparty?.departmentName,
+      departmentCode: raw.counterparty?.departmentCode,
+      parentSchoolName: raw.counterparty?.parentSchoolName,
+      taxId: raw.counterparty?.taxId,
+      accountCode: raw.counterparty?.accountCode,
     },
     lines: Array.isArray(raw.lines) ? raw.lines : [],
     totals: {
@@ -651,9 +663,8 @@ export function mapExamBatchToPreviewModel(params: {
     const rate = first.pricePerLearner;
     const amount = Math.round(learners * rate * 100) / 100;
     const matCost = group.reduce((s, p) => s + (p.materialCost || 0), 0);
-    const subjectList = group.map(p => `${p.subjectName} (${p.pages}pp)`).join(', ');
     return {
-      description: `${first.className} (${first.assessmentName}) — ${learners} learners · Subjects: ${subjectList}`,
+      description: first.className,
       quantity: learners,
       rate,
       amount,

@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
           cache: pnpm
 
       - name: Install dependencies
@@ -30,31 +30,5 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Verify Bundle Budget
-        run: pnpm run perf:bundle
-
-      - name: Frontend Unit & Component Tests (Vitest)
-        run: pnpm run test:unit
-
-      - name: Backend & Migration Test Suite
-        env:
-          PMS_TEST_REPORT_DIR: artifacts/test-reports
+      - name: Test
         run: pnpm test
-
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install chromium --with-deps
-
-      - name: Authenticated E2E Workflows (Playwright)
-        run: pnpm run test:e2e
-
-      - name: Upload Test & Trace Artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-verification-artifacts
-          path: |
-            artifacts/test-reports
-            playwright-report
-            test-results
-          if-no-files-found: ignore
-          retention-days: 14

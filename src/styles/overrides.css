@@ -1,5 +1,5 @@
 /* ---------------------------------------------------------------------------
-   Legacy overrides â€” restyles the bespoke inline-Tailwind patterns the views
+   Legacy overrides — restyles the bespoke inline-Tailwind patterns the views
    were written with, so every screen adopts the new modern-refined look
    without rewriting each view. Placed last so these win the cascade; each
    rule uses on the property it overrides so local one-off
@@ -213,3 +213,76 @@
   box-shadow: 0 20px 40px -10px rgba(0,0,0,0.12);
 }
 .dark .modal-themed { background: #0f172a; }
+
+/* Keyboard focus fallback for controls that use outline-none */
+.outline-none:focus-visible,
+.focus\:outline-none:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-modal-enter,
+  .animate-toast-enter,
+  .animate-pop-enter,
+  .flow-connector-animated,
+  .skeleton,
+  .animate-pulse,
+  .hdr-company-loading .hdr-company-name,
+  .hdr-menu-panel {
+    animation: none;
+  }
+
+  .surface,
+  .surface-hover,
+  .btn,
+  .app-input,
+  .data-table tbody tr,
+  .ribbon-btn,
+  .ribbon-cta,
+  .ribbon-cta-emerald,
+  .nav-item,
+  .hdr-nav-trigger,
+  .hdr-quick-btn {
+    transition: none;
+    transform: none;
+  }
+}
+
+@media print {
+  html,
+  body,
+  html.dark body {
+    background: #ffffff;
+    background-image: none;
+    color: #000000;
+  }
+
+  .no-print,
+  .app-topbar.no-print,
+  .app-sidebar.no-print,
+  .statusbar.no-print {
+    display: none;
+  }
+
+  .document-preview-backdrop.fixed {
+    position: static;
+    background: transparent;
+    padding: 0;
+    backdrop-filter: none;
+  }
+
+  .modal-themed.document-preview-shell {
+    max-width: 100%;
+    max-height: none;
+    box-shadow: none;
+    border: none;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .document-print-sheet {
+    overflow: visible;
+    padding: 0;
+  }
+}

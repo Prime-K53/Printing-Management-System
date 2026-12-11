@@ -12,6 +12,7 @@ import { PrimaryNavigation } from './header/PrimaryNavigation';
 import { QuickActionsBar } from './header/QuickActionsBar';
 import { UserProfileMenu } from './header/UserProfileMenu';
 import { appDialog } from '../../design-system';
+import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 
 /**
  * Application top bar.
@@ -78,7 +79,17 @@ export const AppHeader: React.FC = () => {
   };
 
   const handlePrint = () => {
-    window.print();
+    void printWorkspaceWithVerifiedQr({
+      documentKind: 'fiscal_report',
+      documentNumber: `VIEW-${String(currentView || 'app').toUpperCase()}-${new Date().toISOString().slice(0, 10)}`,
+      title: `Workspace Print (${currentView})`,
+    }).catch(err => {
+      void appDialog.alert({
+        title: 'Verification QR Required',
+        message: err?.message || 'Unable to prepare a verified QR printout right now.',
+        tone: 'amber',
+      });
+    });
   };
 
   const handleNavigationToggle = () => {

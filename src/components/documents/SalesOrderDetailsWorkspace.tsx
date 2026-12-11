@@ -26,6 +26,8 @@ import {
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   Button,
   EmptyState,
@@ -292,7 +294,13 @@ export const SalesOrderDetailsWorkspace: React.FC<SalesOrderDetailsWorkspaceProp
     if (onPrint) {
       onPrint();
     } else {
-      window.print();
+      void printVerifiedBackendDocument('sales_order', so.id).catch(err =>
+        void appDialog.alert({
+          title: 'Verification QR Required',
+          message: err?.message || 'Unable to prepare verified sales order print',
+          tone: 'amber',
+        })
+      );
     }
   };
 
@@ -1037,6 +1045,10 @@ export const SalesOrderDetailsWorkspace: React.FC<SalesOrderDetailsWorkspaceProp
           documentType: 'Sales Order',
           documentNumber: so.salesOrderNumber,
           title: `Sales Order ${so.salesOrderNumber}`,
+          documentKind: 'sales_order',
+          documentId: so.id,
+          customerId: customer?.id,
+          sourceModule: 'sales_order_workspace',
           recipientName: customer?.name || undefined,
           recipientEmail: customer?.email || undefined,
           recipientPhone: customer?.phone || undefined,

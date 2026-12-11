@@ -19,6 +19,8 @@ import { formatCurrency } from '../../utils/currency';
 import { navigateByRecordReference } from '../../services/recordNavigation';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   Button,
   InlineAlert,
@@ -235,7 +237,19 @@ export const ExpenseDetailsWorkspace: React.FC<ExpenseDetailsWorkspaceProps> = (
             <Send className="h-3.5 w-3.5" />
             Share
           </Button>
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('expense_claim', expense.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified expense voucher print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>

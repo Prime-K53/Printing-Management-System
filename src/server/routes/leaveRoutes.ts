@@ -5,12 +5,13 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { AccountingError } from '../services/accountingEngine.ts';
 import { Transaction } from '@electric-sql/pglite';
 import * as leaveService from '../services/leaveService.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   const msg = (err as any)?.message || 'Leave service error';
   console.error('[Leave Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createLeaveRoutes(db: ServerDatabase): Router {
@@ -46,8 +47,7 @@ export function createLeaveRoutes(db: ServerDatabase): Router {
   router.get('/leave/balances/:employeeId', requireReadOrWrite('payroll:read', 'payroll:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const employeeId = Number(req.params.employeeId);
-      if (!employeeId) return res.status(400).json({ error: 'Invalid employeeId' });
+      const employeeId = parsePositiveIntParam(req.params.employeeId, 'employee id');
       const year = req.query.year ? Number(req.query.year) : undefined;
       return res.json({
         balances: await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
@@ -97,8 +97,7 @@ export function createLeaveRoutes(db: ServerDatabase): Router {
   router.post('/leave/requests/:id/approve', requirePermission('payroll:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const id = Number(req.params.id);
-      if (!id) return res.status(400).json({ error: 'Invalid id' });
+      const id = parsePositiveIntParam(req.params.id, 'leave request id');
       return res.json({
         request: await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
           leaveService.approveLeaveRequest(tx, auth.companyId, id, auth.userId)
@@ -110,8 +109,7 @@ export function createLeaveRoutes(db: ServerDatabase): Router {
   router.post('/leave/requests/:id/reject', requirePermission('payroll:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const id = Number(req.params.id);
-      if (!id) return res.status(400).json({ error: 'Invalid id' });
+      const id = parsePositiveIntParam(req.params.id, 'leave request id');
       const reason = req.body?.rejectionReason || 'Rejected';
       return res.json({
         request: await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
@@ -124,8 +122,7 @@ export function createLeaveRoutes(db: ServerDatabase): Router {
   router.post('/leave/requests/:id/cancel', requireReadOrWrite('payroll:read', 'payroll:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const id = Number(req.params.id);
-      if (!id) return res.status(400).json({ error: 'Invalid id' });
+      const id = parsePositiveIntParam(req.params.id, 'leave request id');
       return res.json({
         request: await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
           leaveService.cancelLeaveRequest(tx, auth.companyId, id)

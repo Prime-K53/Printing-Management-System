@@ -65,7 +65,7 @@ export const DocumentsAutomationPanels: React.FC<SettingsPanelProps> = ({
     const launchSamplePdf = () => {
       syncMasterSettingsToBrowserCaches({ ...s, pdfTemplates: pdfForm });
       openPrimePreview(
-        'invoice',
+        'INVOICE',
         {
           invoiceNumber: formatUnifiedDocumentNumber(
             docForm.invoicePrefix || 'INV',
@@ -83,6 +83,7 @@ export const DocumentsAutomationPanels: React.FC<SettingsPanelProps> = ({
           taxRate: Number(s.discountsTax.salesTaxRate || 0) / 100,
           taxAmount: 250000 * (Number(s.discountsTax.salesTaxRate || 0) / 100),
           total: 250000 * (1 + Number(s.discountsTax.salesTaxRate || 0) / 100),
+          totalAmount: 250000 * (1 + Number(s.discountsTax.salesTaxRate || 0) / 100),
           amountPaid: 0,
           balanceDue: 250000 * (1 + Number(s.discountsTax.salesTaxRate || 0) / 100),
           currency: s.currencies.baseCurrency,

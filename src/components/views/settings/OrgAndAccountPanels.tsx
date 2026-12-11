@@ -37,6 +37,7 @@ export const OrgAndAccountPanels: React.FC<SettingsPanelProps> = ({
   const [orgForm, setOrgForm] = useState(s.organization);
   const [appForm, setAppForm] = useState(s.appearance);
   const [opsForm, setOpsForm] = useState(s.operations);
+  const [imageError, setImageError] = useState('');
 
   const logoInputRef = useRef<HTMLInputElement>(null);
   const signatureInputRef = useRef<HTMLInputElement>(null);
@@ -77,7 +78,15 @@ export const OrgAndAccountPanels: React.FC<SettingsPanelProps> = ({
     field: 'logoBase64' | 'signatureBase64'
   ) => {
     if (!file) return;
-    if (file.size > 500_000) return;
+    if (file.size > 500_000) {
+      setImageError(
+        `${field === 'logoBase64' ? 'Logo' : 'Signature'} image is ${Math.round(
+          file.size / 1024
+        )} KB — please choose an image of 500 KB or smaller.`
+      );
+      return;
+    }
+    setImageError('');
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -371,6 +380,7 @@ export const OrgAndAccountPanels: React.FC<SettingsPanelProps> = ({
           title="Logo & Authorised Signature Assets"
           subtitle="Embedded directly into official PDF invoices, quotations, statements, and contracts (max 500 KB)."
         >
+          {imageError && <InlineAlert tone="error">{imageError}</InlineAlert>}
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-white/10">
               <div className="flex items-center justify-between">

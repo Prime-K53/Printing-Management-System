@@ -17,7 +17,7 @@ function handleError(res: Response, err: unknown): Response {
   }
   const msg = (err as any)?.message || '2FA service error';
   console.error('[2FA Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createTwoFactorRoutes(db: ServerDatabase): Router {

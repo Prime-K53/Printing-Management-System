@@ -8,16 +8,15 @@ import * as biService from '../services/biService.ts';
 
 function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
-  const msg = (err as any)?.message || 'BI service error';
   console.error('[BI Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createBiRoutes(db: ServerDatabase): Router {
   const router = Router();
   const { requireAuth, requireReadOrWrite } = createAuthMiddleware(db);
   router.use('/bi', requireAuth, csrfProtection);
-  router.use('/bi', requireReadOrWrite('bi:read', 'bi:read'));
+  router.use('/bi', requireReadOrWrite('bi:read', 'bi:write'));
 
   router.get('/bi/sales-trends', async (req: Request, res: Response) => {
     try {

@@ -12,6 +12,8 @@ import {
 import { ApiPriceCardWorkspace, smartOpsApi } from '../../../services/smartOpsApi';
 import { useAccounting } from '../../../context/AccountingContext';
 import { FormField, InlineAlert, Panel } from '../../common/ui';
+import { buildWhatsAppConversationUrl } from '../../../shared/whatsapp';
+import { canShareFileNatively, openWhatsAppConversation } from '../../../services/whatsappDelivery';
 
 type CardThemeId = 'emerald' | 'midnight' | 'slate';
 
@@ -396,7 +398,9 @@ export const PriceCardsTab: React.FC<{ onDataChanged?: () => void | Promise<void
   }, [workspace, categoryFilter]);
 
   const curr = workspace?.company.currency_symbol || 'K';
-  const whatsappShareText = useMemo(() => {
+  const [sharingList, setSharingList] = useState(false);
+
+  const whatsappShareMessage = useMemo(() => {
     const lines = [
       `*${workspace?.company.name || 'Print House'} — ${title}*`,
       headline,
@@ -410,8 +414,53 @@ export const PriceCardsTab: React.FC<{ onDataChanged?: () => void | Promise<void
       '',
       whatsappNumber ? `Order on WhatsApp: ${whatsappNumber}` : '',
     ].filter(Boolean);
-    return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+    return lines.join('\n');
   }, [workspace, title, headline, activePromo, displayRows, curr, whatsappNumber]);
+
+  const whatsappShareUrl = useMemo(() => {
+    const res = buildWhatsAppConversationUrl('', whatsappShareMessage, { allowUnspecifiedRecipient: true });
+    return res.ok ? res.url : '';
+  }, [whatsappShareMessage]);
+
+  const handleSharePriceList = async () => {
+    if (sharingList) return;
+    setSharingList(true);
+    try {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        if (blob) {
+          const pngFile = new File([blob], `whatsapp-price-card-${new Date().toISOString().slice(0, 10)}.png`, {
+            type: 'image/png',
+          });
+          if (canShareFileNatively(pngFile)) {
+            try {
+              await navigator.share({
+                title: `${workspace?.company.name || 'Print House'} Price List`,
+                text: whatsappShareMessage,
+                files: [pngFile],
+              });
+              triggerShortcutNotice('Share sheet opened with Price List PNG', 'info');
+              return;
+            } catch (err: any) {
+              if (err?.name === 'AbortError') {
+                triggerShortcutNotice('Share cancelled', 'info');
+                return;
+              }
+            }
+          }
+        }
+      }
+      const launched = openWhatsAppConversation(whatsappShareUrl);
+      if (launched.opened) {
+        triggerShortcutNotice('WhatsApp opened with Price List summary', 'info');
+      } else {
+        triggerShortcutNotice(launched.unavailableReason || 'Unable to open WhatsApp automatically.', 'warning');
+      }
+    } finally {
+      setSharingList(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -598,15 +647,15 @@ export const PriceCardsTab: React.FC<{ onDataChanged?: () => void | Promise<void
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied ? 'Copied Image' : 'Copy PNG'}
               </button>
-              <a
-                href={whatsappShareText}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-secondary"
+              <button
+                type="button"
+                onClick={handleSharePriceList}
+                disabled={sharingList}
+                className="btn btn-secondary disabled:opacity-50"
               >
                 <ExternalLink className="h-3.5 w-3.5 text-emerald-600" />
                 Share Price List
-              </a>
+              </button>
               <button type="button" onClick={handleDownloadPng} className="btn btn-emerald">
                 <Download className="h-3.5 w-3.5" />
                 Download PNG

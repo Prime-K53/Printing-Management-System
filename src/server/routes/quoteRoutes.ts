@@ -3,6 +3,7 @@ import { ServerDatabase } from '../db.ts';
 import { createAuthMiddleware } from '../middleware/auth.ts';
 import { csrfProtection } from '../middleware/csrf.ts';
 import { AccountingError, ActorContext } from '../services/accountingEngine.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 import { hasPermission } from '../permissions.ts';
 import { Transaction } from '@electric-sql/pglite';
 import { parseDecimal4 } from '../lib/decimal.ts';
@@ -63,11 +64,12 @@ export function createQuoteRouter(db: ServerDatabase): Router {
 
   router.get('/quotes/:id', requirePermission('estimates:read'), async (req: Request, res: Response) => {
     try {
+      const id = parsePositiveIntParam(req.params.id, 'quote id');
       const includeCosts = hasPermission(req.auth!.role, 'estimates:read_costs');
       // Internal notes are stripped server-side without estimates:write.
       const includeInternal = hasPermission(req.auth!.role, 'estimates:write');
       const quote = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
-        quoteService.getQuote(tx, req.auth!.companyId, Number(req.params.id), includeCosts, includeInternal)
+        quoteService.getQuote(tx, req.auth!.companyId, id, includeCosts, includeInternal)
       );
       return res.json({ ...quote, costDetailsIncluded: includeCosts });
     } catch (err) {
@@ -88,8 +90,9 @@ export function createQuoteRouter(db: ServerDatabase): Router {
 
   router.post('/quotes/:id/versions', requirePermission('estimates:write'), async (req: Request, res: Response) => {
     try {
+      const id = parsePositiveIntParam(req.params.id, 'quote id');
       const quote = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
-        quoteService.addQuoteVersion(tx, req.auth!.companyId, toActor(req), Number(req.params.id), req.body || {})
+        quoteService.addQuoteVersion(tx, req.auth!.companyId, toActor(req), id, req.body || {})
       );
       return res.status(201).json(quote);
     } catch (err) {
@@ -99,8 +102,9 @@ export function createQuoteRouter(db: ServerDatabase): Router {
 
   router.post('/quotes/:id/status', requirePermission('estimates:write'), async (req: Request, res: Response) => {
     try {
+      const id = parsePositiveIntParam(req.params.id, 'quote id');
       const quote = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
-        quoteService.setQuoteStatus(tx, req.auth!.companyId, toActor(req), Number(req.params.id), req.body?.status)
+        quoteService.setQuoteStatus(tx, req.auth!.companyId, toActor(req), id, req.body?.status)
       );
       return res.json(quote);
     } catch (err) {
@@ -146,7 +150,7 @@ export function createQuoteRouter(db: ServerDatabase): Router {
 
   router.post('/quotes/:id/convert', requirePermission('invoices:write'), async (req: Request, res: Response) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntParam(req.params.id, 'quote id');
       const key = (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
       const auth = req.auth!;
       const outcome = await db.withCompanyDb(auth.companyId, async tx => {

@@ -12,6 +12,7 @@ import {
 } from '../../types/documents';
 import { formatCurrency, getCurrencySymbol } from '../../utils/currency';
 import { appDialog } from '../../design-system';
+import { printVerifiedBackendDocument, printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 import { AdvancedActionsMenu } from '../actions/AdvancedActionsMenu';
 import { ExamGroupWorkflowModal } from './ExamGroupWorkflowModal';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
@@ -52,7 +53,12 @@ import {
   ShieldCheck,
   Package,
   Sparkles,
+  Download,
+  Upload,
+  Loader2,
 } from 'lucide-react';
+import { excelApi } from '../../services/excelApi';
+import { ExcelImportModal } from '../modals/ExcelImportModal';
 const DEFAULT_CLASS_PACK_SUBJECT = 'All Subjects (Class Pack)';
 
 interface DraftBatchRow {
@@ -92,6 +98,25 @@ export const ExaminationView: React.FC = () => {
   } = useAccounting();
   const { activeCompany, hasPermission, authenticated, permissions } = useAuth();
   const canReadCosts = hasPermission('exams:view_confidential');
+  const canCreateExam = hasPermission('exams:create');
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = async () => {
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('exams');
+      triggerShortcutNotice('Exported examination schedules to Excel (.xlsx).', 'success');
+    } catch (err) {
+      triggerShortcutNotice(
+        err instanceof Error ? err.message : 'Failed to export examinations to Excel.',
+        'error'
+      );
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const currency = companyProfile.currency || 'K';
   const currencySymbol = getCurrencySymbol(currency);
 
@@ -883,6 +908,10 @@ export const ExaminationView: React.FC = () => {
         sendPayload: {
           documentType: 'Invoice',
           documentNumber: createdInv.invoiceNumber,
+          documentKind: 'invoice',
+          documentId: createdInv.backendInvoiceId || undefined,
+          customerId: createdInv.customerId,
+          sourceModule: 'exam_consolidated_invoice',
           recipientName: customer?.companyName || undefined,
           recipientEmail: customer?.email || undefined,
           recipientPhone: customer?.phone || undefined,
@@ -1248,10 +1277,29 @@ export const ExaminationView: React.FC = () => {
                 Invoice {selectedClassBillingGroups.length} class{selectedClassBillingGroups.length === 1 ? '' : 'es'} · {formatCurrency(consolidatedSubtotal, currency)}
               </button>
             )}
-            <button onClick={openExamReconciliation} className="btn btn-secondary btn-sm">
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+              className="btn btn-secondary btn-sm disabled:opacity-50"
+            >
+              {exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              Export Excel
+            </button>
+            {canCreateExam && (
+              <button
+                type="button"
+                onClick={() => setImportExcelOpen(true)}
+                className="btn btn-secondary btn-sm"
+              >
+                <Upload className="h-3.5 w-3.5" /> Import Excel
+              </button>
+            )}
+            <button type="button" onClick={openExamReconciliation} className="btn btn-secondary btn-sm">
               <ShieldCheck className="h-3.5 w-3.5" /> Reconciliation
             </button>
             <button
+              type="button"
               onClick={() => {
                 setBatchSubmissionId(`exam-sub-${Date.now()}-${Math.random().toString(36).slice(2)}`);
                 setIsAddModalOpen(true);
@@ -1288,6 +1336,7 @@ export const ExaminationView: React.FC = () => {
             </select>
           </label>
           <button
+            type="button"
             onClick={() => { if (resolvedGroup) setWorkflowGroupId(resolvedGroup.examBatchGroupId); }}
             disabled={!resolvedGroup}
             title={
@@ -1315,7 +1364,7 @@ export const ExaminationView: React.FC = () => {
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>Multiple schools selected. Consolidated invoicing works for one school at a time.</span>
             </div>
-            <button onClick={() => setSelectedPaperIds([])} className="text-xs font-semibold underline underline-offset-2">Clear selection</button>
+            <button type="button" onClick={() => setSelectedPaperIds([])} className="text-xs font-semibold underline underline-offset-2">Clear selection</button>
           </div>
         )}
 
@@ -1332,14 +1381,14 @@ export const ExaminationView: React.FC = () => {
                   {customers.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
                 </select>
                 {selectedSchoolFilter !== 'all' && (
-                  <button onClick={() => handleSelectReadyForSchool(selectedSchoolFilter)} className="btn btn-secondary btn-sm">Select ready papers</button>
+                  <button type="button" onClick={() => handleSelectReadyForSchool(selectedSchoolFilter)} className="btn btn-secondary btn-sm">Select ready papers</button>
                 )}
               </div>
               <div className="text-2xs text-slate-500 dark:text-slate-400">{filteredPapers.length} paper{filteredPapers.length === 1 ? '' : 's'} · {classSummaries.length} class group{classSummaries.length === 1 ? '' : 's'}</div>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {statusTabs.map(tab => (
-                <button key={tab.id} onClick={() => setStatusFilter(tab.id)} className={`rounded-md px-2.5 py-1 text-2xs font-medium transition ${statusFilter === tab.id ? 'bg-slate-900 text-white dark:bg-brand-500 dark:text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.05] dark:text-slate-300'}`}>
+                <button type="button" key={tab.id} onClick={() => setStatusFilter(tab.id)} className={`rounded-md px-2.5 py-1 text-2xs font-medium transition ${statusFilter === tab.id ? 'bg-slate-900 text-white dark:bg-brand-500 dark:text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.05] dark:text-slate-300'}`}>
                   {tab.label}
                 </button>
               ))}
@@ -1805,6 +1854,9 @@ export const ExaminationView: React.FC = () => {
                 documentType: 'Examination Batch',
                 documentNumber: selectedSchoolBatch.assessmentName,
                 title: `${selectedSchoolBatch.schoolName} — ${selectedSchoolBatch.assessmentName}`,
+                documentKind: 'exam_batch',
+                customerId: batchSchool?.id,
+                sourceModule: 'exam_batch_summary',
                 recipientName: batchSchool?.companyName || selectedSchoolBatch.schoolName,
                 recipientEmail: batchSchool?.email || '',
                 recipientPhone: batchSchool?.phone || '',
@@ -2452,7 +2504,18 @@ export const ExaminationView: React.FC = () => {
                 if ((detailPaper as any).linkedInvoiceId) {
                   void openLinkedInvoicePreview(detailPaper);
                 } else {
-                  window.print();
+                  const batchId = Number(detailPaper.id);
+                  const action =
+                    Number.isInteger(batchId) && batchId > 0
+                      ? printVerifiedBackendDocument('exam_batch', batchId)
+                      : printWorkspaceWithVerifiedQr({
+                          documentKind: 'exam_batch',
+                          documentNumber: detailPaper.jobNumber || 'EXAM-BATCH',
+                          title: `${detailPaper.assessmentName} · ${detailPaper.className}`,
+                        });
+                  void action.catch(err =>
+                    triggerShortcutNotice(err?.message || 'Unable to print verified exam batch.', 'error')
+                  );
                 }
               }
             : undefined
@@ -2466,6 +2529,10 @@ export const ExaminationView: React.FC = () => {
                   documentType: 'Examination Batch',
                   documentNumber: detailPaper.jobNumber,
                   title: `${detailPaper.assessmentName} — ${detailPaper.className} ${detailPaper.subjectName}`,
+                  documentKind: 'exam_batch',
+                  documentId: Number.isFinite(Number(detailPaper.id)) && Number(detailPaper.id) > 0 ? Number(detailPaper.id) : undefined,
+                  customerId: detailPaper.schoolCustomerId,
+                  sourceModule: 'exam_paper_drawer',
                   recipientName: school?.companyName || undefined,
                   recipientEmail: school?.email || '',
                   recipientPhone: school?.phone || '',
@@ -2520,6 +2587,13 @@ export const ExaminationView: React.FC = () => {
               ]
             : []
         }
+      />
+
+      <ExcelImportModal
+        open={importExcelOpen}
+        onClose={() => setImportExcelOpen(false)}
+        entity="exams"
+        onImported={() => triggerShortcutNotice('Examination schedules imported from Excel.', 'success')}
       />
     </PageShell>
   );

@@ -1,6 +1,12 @@
 export interface CompanyConfig {
   companyName?: string;
+  legalName?: string;
+  ein?: string;
+  taxId?: string;
+  tax_id_ein?: string;
+  address?: string;
   addressLine1?: string;
+  cityStateZip?: string;
   city?: string;
   country?: string;
   phone?: string;
@@ -14,6 +20,7 @@ export interface CompanyConfig {
   footer?: string;
   receiptFooter?: string;
   currencySymbol?: string;
+  baseCurrency?: string;
   invoiceTemplates?: InvoiceTemplatesConfig;
   transactionSettings?: {
     defaultPaymentTermsDays?: number;

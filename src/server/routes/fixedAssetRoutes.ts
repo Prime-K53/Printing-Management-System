@@ -5,6 +5,7 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { AccountingError, ActorContext } from '../services/accountingEngine.ts';
 import { Transaction } from '@electric-sql/pglite';
 import * as fixedAssetService from '../services/fixedAssetService.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function toActor(req: Request): ActorContext {
   const auth = req.auth!;
@@ -80,8 +81,9 @@ export function createFixedAssetRouter(db: ServerDatabase): Router {
 
   router.get('/fixed-assets/:id', requirePermission('accounts:read'), async (req: Request, res: Response) => {
     try {
+      const assetId = parsePositiveIntParam(req.params.id, 'fixed asset id');
       const asset = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
-        fixedAssetService.getFixedAsset(tx, req.auth!.companyId, Number(req.params.id))
+        fixedAssetService.getFixedAsset(tx, req.auth!.companyId, assetId)
       );
       return res.json({ asset });
     } catch (err) {
@@ -122,8 +124,9 @@ export function createFixedAssetRouter(db: ServerDatabase): Router {
 
   router.post('/fixed-assets/:id/dispose', requirePermission('accounts:write'), async (req: Request, res: Response) => {
     try {
+      const assetId = parsePositiveIntParam(req.params.id, 'fixed asset id');
       const result = await db.withCompanyDb(req.auth!.companyId, (tx: Transaction) =>
-        fixedAssetService.disposeFixedAsset(tx, req.auth!.companyId, toActor(req), Number(req.params.id), req.body || {})
+        fixedAssetService.disposeFixedAsset(tx, req.auth!.companyId, toActor(req), assetId, req.body || {})
       );
       return res.status(201).json({ disposal: result });
     } catch (err) {

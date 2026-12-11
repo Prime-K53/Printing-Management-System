@@ -378,12 +378,12 @@ export const AiDocumentOcrModal: React.FC = () => {
               ))}
             </div>
             <input ref={fileRef} type="file" accept="image/png,image/jpeg" onChange={handleFile} className="hidden" />
-            <button onClick={() => fileRef.current?.click()} disabled={scanning} className="btn btn-secondary modal-btn-secondary">
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={scanning} className="btn btn-secondary modal-btn-secondary">
               {scanning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
               {scanning ? 'Scanning…' : 'Upload document'}
             </button>
             {!cameraOn && (
-              <button onClick={startCamera} disabled={scanning} className="btn btn-secondary modal-btn-secondary">
+              <button type="button" onClick={startCamera} disabled={scanning} className="btn btn-secondary modal-btn-secondary">
                 <Camera className="w-4 h-4" /> Use camera
               </button>
             )}
@@ -395,10 +395,10 @@ export const AiDocumentOcrModal: React.FC = () => {
             <div className="space-y-2">
               <video ref={videoRef} className="max-h-64 w-full rounded-lg bg-black object-contain" playsInline muted />
               <div className="flex gap-2">
-                <button onClick={capturePhoto} disabled={scanning} className="btn modal-btn-primary">
+                <button type="button" onClick={capturePhoto} disabled={scanning} className="btn modal-btn-primary">
                   <Camera className="w-4 h-4" /> Capture &amp; scan
                 </button>
-                <button onClick={stopCamera} className="btn btn-secondary modal-btn-secondary">Stop camera</button>
+                <button type="button" onClick={stopCamera} className="btn btn-secondary modal-btn-secondary">Stop camera</button>
               </div>
             </div>
           )}
@@ -498,7 +498,7 @@ export const AiDocumentOcrModal: React.FC = () => {
           </span>
           <div className="flex items-center gap-2.5">
             <button type="button" onClick={close} className="btn btn-secondary modal-btn-secondary">Cancel</button>
-            <button onClick={handleConfirm} disabled={posting || !result} className="btn modal-btn-primary disabled:opacity-50">
+            <button type="button" onClick={handleConfirm} disabled={posting || !result} className="btn modal-btn-primary disabled:opacity-50">
               {posting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
               {posting ? 'Posting…' : kind === 'receipt' || kind === 'supplier_bill' ? 'Post Document' : `Create ${KIND_LABELS[kind]}`}
             </button>

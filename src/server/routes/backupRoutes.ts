@@ -23,7 +23,7 @@ export function createBackupRouter(db: ServerDatabase): Router {
       return res.status(201).json(result);
     } catch (err: any) {
       logger.error('backup_failed', { error: err?.message || String(err) });
-      return res.status(500).json({ error: err?.message || 'Backup failed' });
+      return res.status(500).json({ error: 'Backup failed' });
     }
   });
 

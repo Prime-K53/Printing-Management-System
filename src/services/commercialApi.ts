@@ -222,6 +222,8 @@ export interface ApiBill {
   purchaseOrderId: number | null;
   currencyCode: string;
   exchangeRate: number;
+  foreignTotal?: number;
+  foreignBalanceDue?: number;
   journalTxnId: number | null;
   paymentHold?: boolean;
   matchStatus?: 'unmatched' | 'matched' | 'variance_held' | 'approved_override';

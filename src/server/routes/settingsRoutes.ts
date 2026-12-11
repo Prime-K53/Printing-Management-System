@@ -14,6 +14,7 @@ import {
   updateSettingsSection,
 } from '../services/settingsService.ts';
 import { MasterSettingsSectionKey } from '../../shared/settingsSchema.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function toActor(req: Request): ActorContext {
   const auth = req.auth!;
@@ -30,7 +31,7 @@ function handleError(res: Response, err: unknown): Response {
   if (pgCode === '23503') return res.status(409).json({ error: 'Referenced record does not exist or is in use', code: 'FK_CONSTRAINT' });
   if (pgCode === '23514') return res.status(400).json({ error: msg, code: 'CHECK_CONSTRAINT' });
   console.error('[Settings Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 function readAppVersion(): string {
@@ -170,7 +171,7 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
-        const id = Number(req.params.id);
+        const id = parsePositiveIntParam(req.params.id, 'payment account id');
         const b = req.body ?? {};
         const row = await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
           if (b.isDefault === true) {
@@ -225,7 +226,7 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
-        const id = Number(req.params.id);
+        const id = parsePositiveIntParam(req.params.id, 'payment account id');
         await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
           await tx.query(`DELETE FROM payment_accounts_config WHERE company_id = $1 AND id = $2`, [auth.companyId, id]);
         });
@@ -286,7 +287,7 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
-        const id = Number(req.params.id);
+        const id = parsePositiveIntParam(req.params.id, 'warehouse id');
         const b = req.body ?? {};
         const row = await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
           if (b.isDefault === true) {
@@ -373,8 +374,9 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
+        const id = parsePositiveIntParam(req.params.id, 'UOM id');
         await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
-          await tx.query(`DELETE FROM units_of_measure WHERE company_id = $1 AND id = $2`, [auth.companyId, Number(req.params.id)]);
+          await tx.query(`DELETE FROM units_of_measure WHERE company_id = $1 AND id = $2`, [auth.companyId, id]);
         });
         return res.json({ deleted: true });
       } catch (err) {
@@ -434,7 +436,7 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
-        const id = Number(req.params.id);
+        const id = parsePositiveIntParam(req.params.id, 'finishing option id');
         const b = req.body ?? {};
         const row = await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
           const r = await tx.query<any>(
@@ -521,8 +523,9 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
+        const id = parsePositiveIntParam(req.params.id, 'markup rule id');
         await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
-          await tx.query(`DELETE FROM profit_markup_rules WHERE company_id = $1 AND id = $2`, [auth.companyId, Number(req.params.id)]);
+          await tx.query(`DELETE FROM profit_markup_rules WHERE company_id = $1 AND id = $2`, [auth.companyId, id]);
         });
         return res.json({ deleted: true });
       } catch (err) {
@@ -587,8 +590,9 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
+        const id = parsePositiveIntParam(req.params.id, 'pricing rule id');
         await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
-          await tx.query(`DELETE FROM pricing_rules WHERE company_id = $1 AND id = $2`, [auth.companyId, Number(req.params.id)]);
+          await tx.query(`DELETE FROM pricing_rules WHERE company_id = $1 AND id = $2`, [auth.companyId, id]);
         });
         return res.json({ deleted: true });
       } catch (err) {
@@ -645,8 +649,9 @@ export function createSettingsRouter(db: ServerDatabase): Router {
     async (req: Request, res: Response) => {
       try {
         const auth = req.auth!;
+        const id = parsePositiveIntParam(req.params.id, 'transport rate id');
         await db.withCompanyDb(auth.companyId, async (tx: Transaction) => {
-          await tx.query(`DELETE FROM transport_cost_rates WHERE company_id = $1 AND id = $2`, [auth.companyId, Number(req.params.id)]);
+          await tx.query(`DELETE FROM transport_cost_rates WHERE company_id = $1 AND id = $2`, [auth.companyId, id]);
         });
         return res.json({ deleted: true });
       } catch (err) {

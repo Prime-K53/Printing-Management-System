@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   MessageSquare,
   Send,
@@ -7,6 +7,9 @@ import {
   RefreshCw,
   Coins,
   Plus,
+  Check,
+  X,
+  ExternalLink,
 } from 'lucide-react';
 import {
   commsApi,
@@ -18,6 +21,12 @@ import {
 import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
 import { InlineAlert, Panel, StatCard, StatusBadge } from '../common/ui';
+import { normalizePhoneToInternational } from '../../shared/whatsapp';
+import {
+  deliverViaWhatsApp,
+  openWhatsAppConversation,
+  resolveCountryContextFromProfile,
+} from '../../services/whatsappDelivery';
 
 type Tab = 'inbox' | 'templates' | 'suppressions';
 
@@ -40,10 +49,25 @@ export const InboxView: React.FC = () => {
   const [costs, setCosts] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  const [sendForm, setSendForm] = useState({ channel: 'sms', recipient: '', body: '' });
-  const [templateForm, setTemplateForm] = useState({ name: '', channel: 'sms', body: '' });
-  const [suppForm, setSuppForm] = useState({ channel: 'sms', recipient: '', reason: '' });
+  const [sendForm, setSendForm] = useState({ channel: 'whatsapp', recipient: '', body: '' });
+  const [templateForm, setTemplateForm] = useState({ name: '', channel: 'whatsapp', body: '' });
+  const [suppForm, setSuppForm] = useState({ channel: 'whatsapp', recipient: '', reason: '' });
   const [sending, setSending] = useState(false);
+  const [rowBusyId, setRowBusyId] = useState<number | null>(null);
+  const [lastLaunchFallback, setLastLaunchFallback] = useState<{
+    url: string;
+    reason: string;
+  } | null>(null);
+
+  const countryContext = useMemo(
+    () => resolveCountryContextFromProfile(companyProfile),
+    [companyProfile]
+  );
+
+  const phonePreview = useMemo(() => {
+    if (sendForm.channel === 'email') return null;
+    return normalizePhoneToInternational(sendForm.recipient, countryContext);
+  }, [sendForm.channel, sendForm.recipient, countryContext]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -77,7 +101,33 @@ export const InboxView: React.FC = () => {
       return;
     }
     setSending(true);
+    setLastLaunchFallback(null);
     try {
+      if (sendForm.channel === 'whatsapp' || sendForm.channel === 'sms') {
+        const result = await deliverViaWhatsApp({
+          sourceModule: 'communications_inbox',
+          recipientPhone: sendForm.recipient.trim(),
+          countryContext,
+          message: sendForm.body.trim(),
+          syncCommunicationsInbox: true,
+        });
+        if (!result.ok) {
+          if (result.whatsappUnavailable && result.whatsappUrl) {
+            setLastLaunchFallback({
+              url: result.whatsappUrl,
+              reason: result.errorMessage || 'Unable to open WhatsApp automatically.',
+            });
+          }
+          triggerShortcutNotice(result.errorMessage || 'Message not sent', 'error');
+          await load();
+          return;
+        }
+        triggerShortcutNotice('Conversation opened — confirm once message is sent.');
+        setSendForm({ ...sendForm, recipient: '', body: '' });
+        await load();
+        return;
+      }
+
       const res = await commsApi.send({
         channel: sendForm.channel,
         recipient: sendForm.recipient.trim(),
@@ -95,6 +145,25 @@ export const InboxView: React.FC = () => {
       triggerShortcutNotice(err?.message || 'Send failed', 'error');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRowState = async (
+    id: number,
+    status: 'sent' | 'cancelled' | 'whatsapp_opened',
+    failureReason?: string
+  ) => {
+    setRowBusyId(id);
+    try {
+      await commsApi.updateMessageStatus(id, { status, failureReason });
+      triggerShortcutNotice(
+        status === 'sent' ? 'Confirmed sent' : status === 'cancelled' ? 'Marked cancelled' : 'Status updated'
+      );
+      await load();
+    } catch (err: any) {
+      triggerShortcutNotice(err?.message || 'Unable to update message state', 'error');
+    } finally {
+      setRowBusyId(null);
     }
   };
 
@@ -133,7 +202,7 @@ export const InboxView: React.FC = () => {
       ? 'success'
       : status === 'failed'
       ? 'danger'
-      : status === 'queued'
+      : status === 'queued' || status === 'whatsapp_opened'
       ? 'warning'
       : 'neutral';
 
@@ -220,9 +289,18 @@ export const InboxView: React.FC = () => {
               <input
                 value={sendForm.recipient}
                 onChange={e => setSendForm({ ...sendForm, recipient: e.target.value })}
-                placeholder="+265…"
+                placeholder={`+${countryContext.callingCode || '265'}…`}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
               />
+              {phonePreview && sendForm.recipient.trim() && (
+                <span
+                  className={`mt-1 block text-2xs ${
+                    phonePreview.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {phonePreview.ok ? `International: ${phonePreview.e164}` : phonePreview.reason}
+                </span>
+              )}
             </label>
             <label className="block text-xs sm:col-span-2">
               <span className="font-semibold text-slate-700 dark:text-slate-300">Message</span>
@@ -233,6 +311,19 @@ export const InboxView: React.FC = () => {
               />
             </label>
           </div>
+          {lastLaunchFallback && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+              <span>{lastLaunchFallback.reason}</span>
+              <button
+                type="button"
+                onClick={() => openWhatsAppConversation(lastLaunchFallback.url)}
+                className="btn btn-secondary py-1 text-xs"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Conversation Link
+              </button>
+            </div>
+          )}
           <div className="mt-3 flex justify-end">
             <button type="button" onClick={send} disabled={sending} className="btn btn-primary">
               <Send className="h-3.5 w-3.5" />
@@ -252,7 +343,7 @@ export const InboxView: React.FC = () => {
                       <th>Recipient</th>
                       <th>Message</th>
                       <th>Status</th>
-                      <th className="text-right">When</th>
+                      <th className="text-right">When &amp; Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -264,13 +355,39 @@ export const InboxView: React.FC = () => {
                         <td className="font-mono text-xs">{m.recipient}</td>
                         <td className="max-w-[320px] truncate text-xs">{m.body}</td>
                         <td>
-                          <StatusBadge tone={statusTone(m.status)}>{m.status}</StatusBadge>
+                          <StatusBadge tone={statusTone(m.status)}>
+                            {m.status === 'whatsapp_opened' ? 'WhatsApp opened' : m.status}
+                          </StatusBadge>
                           {m.error && (
                             <div className="text-2xs text-rose-500">{m.error}</div>
                           )}
                         </td>
                         <td className="whitespace-nowrap text-right text-xs text-slate-500">
-                          {m.sentAt ? new Date(m.sentAt).toLocaleString() : '—'}
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <span>{m.sentAt ? new Date(m.sentAt).toLocaleString() : '—'}</span>
+                            {(m.status === 'whatsapp_opened' || m.status === 'queued') && m.channel === 'whatsapp' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={rowBusyId === m.id}
+                                  onClick={() => void handleRowState(m.id, 'sent')}
+                                  className="btn btn-primary py-1 px-2 text-2xs"
+                                >
+                                  <Check className="h-3 w-3" />
+                                  Confirm Sent
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={rowBusyId === m.id}
+                                  onClick={() => void handleRowState(m.id, 'cancelled', 'User cancelled')}
+                                  className="btn btn-secondary py-1 px-2 text-2xs"
+                                >
+                                  <X className="h-3 w-3" />
+                                  Cancel
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}

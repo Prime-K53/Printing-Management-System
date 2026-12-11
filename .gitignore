@@ -13,3 +13,4 @@ playwright/.cache/
 /data/
 .aistudio/
 .stage1b-backups/
+.freebuff/

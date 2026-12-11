@@ -55,7 +55,7 @@ import {
 } from '../shared/printingWorkflows';
 import type { TonerMachineSpec } from '../shared/tonerCalc';
 import type { DocumentPreviewModel, GenerateWorkflowInvoicePayload } from '../types/documents';
-import type { ToastNotice, ToastTone } from '../types/toast';
+import type { ToastNotice, ToastNoticeOptions, ToastTone } from '../types/toast';
 import { documentsApi } from '../services/documentsApi';
 import { commercialApi, type ApiInvoice, type ApiVendor, type ApiBill, type ApiBankTransaction } from '../services/commercialApi';
 import { printingApi } from '../services/printingApi';
@@ -741,8 +741,8 @@ interface AccountingContextType {
   setIsNewInvoiceOpen: (open: boolean) => void;
   isReceivePaymentOpen: boolean;
   setIsReceivePaymentOpen: (open: boolean) => void;
-  newInvoiceMode: 'invoice' | 'sales_receipt' | 'estimate';
-  setNewInvoiceMode: (mode: 'invoice' | 'sales_receipt' | 'estimate') => void;
+  newInvoiceMode: 'invoice' | 'sales_receipt' | 'estimate' | 'quote';
+  setNewInvoiceMode: (mode: 'invoice' | 'sales_receipt' | 'estimate' | 'quote') => void;
   isEnterBillOpen: boolean;
   setIsEnterBillOpen: (open: boolean) => void;
   isPayBillsOpen: boolean;
@@ -797,7 +797,7 @@ interface AccountingContextType {
 
   // Keyboard shortcut banner / Toast
   activeShortcutNotice: ToastNotice | null;
-  triggerShortcutNotice: (text: string, tone?: ToastTone) => void;
+  triggerShortcutNotice: (text: string, tone?: ToastTone, options?: ToastNoticeOptions) => void;
   dismissShortcutNotice: () => void;
 
   // Financial data trust state
@@ -1723,7 +1723,7 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
   }, []);
   const [isNewInvoiceOpen, setIsNewInvoiceOpen] = useState(false);
   const [isReceivePaymentOpen, setIsReceivePaymentOpen] = useState(false);
-  const [newInvoiceMode, setNewInvoiceMode] = useState<'invoice' | 'sales_receipt' | 'estimate'>('invoice');
+  const [newInvoiceMode, setNewInvoiceMode] = useState<'invoice' | 'sales_receipt' | 'estimate' | 'quote'>('invoice');
   const [isEnterBillOpen, setIsEnterBillOpen] = useState(false);
   const [isPayBillsOpen, setIsPayBillsOpen] = useState(false);
   const [isWriteCheckOpen, setIsWriteCheckOpen] = useState(false);
@@ -1752,16 +1752,22 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
   const [activeShortcutNotice, setActiveShortcutNotice] = useState<ToastNotice | null>(null);
   const noticeTimerRef = React.useRef<number | null>(null);
   // Keeps the global key handler stable while always calling the latest notice fn.
-  const triggerShortcutNoticeRef = React.useRef<(text: string, tone?: ToastTone) => void>(() => {});
+  const triggerShortcutNoticeRef = React.useRef<(text: string, tone?: ToastTone, options?: ToastNoticeOptions) => void>(() => {});
 
-  const triggerShortcutNotice = (text: string, tone: ToastTone = 'success') => {
-    setActiveShortcutNotice({ text, tone });
+  const triggerShortcutNotice = (text: string, tone: ToastTone = 'success', options?: ToastNoticeOptions) => {
+    setActiveShortcutNotice({
+      text,
+      tone,
+      actionLabel: options?.actionLabel,
+      onAction: options?.onAction,
+    });
     if (noticeTimerRef.current) {
       window.clearTimeout(noticeTimerRef.current);
     }
+    const timeoutMs = options?.durationMs ?? (options?.onAction ? 8000 : 3400);
     noticeTimerRef.current = window.setTimeout(() => {
       setActiveShortcutNotice(null);
-    }, 3400);
+    }, timeoutMs);
   };
 
   triggerShortcutNoticeRef.current = triggerShortcutNotice;
@@ -2969,12 +2975,11 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       // exact WIP→COGS relief from the linked production jobs. Keeping a
       // material cost on the line would double-count COGS and gross profit.
       const unitCostPerLearner = useBackend || learners <= 0 ? 0 : round4(classMaterialCost / learners);
-      const subjectSummary = group.map(p => `${p.subjectName} (${p.pages}pp)`).join(', ');
       return {
         id: `exl-${Date.now()}-${idx}`,
         // Leave itemId undefined so addInvoice does not apply generic BOM double-deduction
         // (paper + toner usage is tracked & deducted cleanly via ExamPaper production)
-        description: `${lead.className} (${lead.assessmentName}) — ${learners} learners · Subjects: ${subjectSummary}`,
+        description: lead.className,
         quantity: learners,
         rate: ratePerLearner,
         amount: classAmount,

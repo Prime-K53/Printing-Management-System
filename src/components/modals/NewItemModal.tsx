@@ -351,17 +351,18 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-body">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="app-label">Item category</label>
+              <label className="app-label" htmlFor="item-category">Item category</label>
               <select
+                id="item-category"
                 value={type}
                 onChange={e => setType(e.target.value as ItemType)}
                 className="app-input"
                 disabled={isEdit}
               >
-                <option value="raw_material">Raw material (unit conversion Â· internal only)</option>
-                <option value="printed_product">Printed product (no stock Â· BOM and variants)</option>
-                <option value="stationery">Stationery item (stocked Â· variants supported)</option>
-                <option value="printing_service">Printing service (BOM costing Â· manual price)</option>
+                <option value="raw_material">Raw material (unit conversion · internal only)</option>
+                <option value="printed_product">Printed product (no stock · BOM and variants)</option>
+                <option value="stationery">Stationery item (stocked · variants supported)</option>
+                <option value="printing_service">Printing service (BOM costing · manual price)</option>
               </select>
             </div>
 
@@ -424,8 +425,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="app-label">Item name</label>
+              <label className="app-label" htmlFor="item-name">Item name</label>
               <input
+                id="item-name"
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
@@ -435,8 +437,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               />
             </div>
             <div className="space-y-1">
-              <label className="app-label">Description</label>
+              <label className="app-label" htmlFor="item-description">Description</label>
               <input
+                id="item-description"
                 type="text"
                 value={description}
                 onChange={e => setDescription(e.target.value)}
@@ -452,8 +455,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               <div className="modal-section-title"><span>Unit conversion</span></div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="space-y-1">
-                  <label className="app-label">Purchase unit</label>
+                  <label className="app-label" htmlFor="item-purchase-unit">Purchase unit</label>
                   <input
+                    id="item-purchase-unit"
                     type="text"
                     value={purchaseUnit}
                     onChange={e => setPurchaseUnit(e.target.value)}
@@ -463,8 +467,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="app-label">Usage unit</label>
+                  <label className="app-label" htmlFor="item-usage-unit">Usage unit</label>
                   <input
+                    id="item-usage-unit"
                     type="text"
                     value={usageUnit}
                     onChange={e => setUsageUnit(e.target.value)}
@@ -474,10 +479,11 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="app-label">
+                  <label className="app-label" htmlFor="item-conversion-factor">
                     {usageUnit || 'Usage unit'}s per {purchaseUnit || 'purchase unit'}
                   </label>
                   <input
+                    id="item-conversion-factor"
                     type="number"
                     min="0.0001"
                     step="0.0001"
@@ -498,7 +504,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           {/* Cost & Manual Selling Price */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="space-y-1">
-              <label className="app-label">
+              <label className="app-label" htmlFor="item-unit-cost">
                 {supportsBom && bomLines.length > 0
                   ? `Driven BOM cost (${currencySymbol})`
                   : type === 'raw_material'
@@ -506,6 +512,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                   : `Unit cost (${currencySymbol})`}
               </label>
               <input
+                id="item-unit-cost"
                 type="number"
                 step="0.01"
                 min="0"
@@ -522,10 +529,11 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             {isInvoiceable ? (
               <>
                 <div className="space-y-1">
-                  <label className="app-label">
+                  <label className="app-label" htmlFor="item-selling-price">
                     Manual selling price ({currencySymbol})
                   </label>
                   <input
+                    id="item-selling-price"
                     type="number"
                     step="0.01"
                     min="0"
@@ -546,7 +554,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                     }`}
                   >
                     <span>{formatCurrency(unitProfit, currency)}</span>
-                    <span className="text-2xs">{unitMarginPct.toFixed(2)}%</span>
+                    <span className="text-2xs">{Math.round(unitMarginPct) || 0}%</span>
                   </div>
                 </div>
               </>
@@ -554,7 +562,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               <div className="sm:col-span-2 space-y-1">
                 <span className="app-label">Customer invoicing</span>
                 <div className="flex h-8 items-center rounded-[9px] border border-slate-200 bg-slate-50 px-2.5 text-2xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-500">
-                  Disabled â€” internal raw material only
+                  Disabled — internal raw material only
                 </div>
               </div>
             )}
@@ -564,10 +572,11 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
           {isStocked && (
             <div className="grid grid-cols-2 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/[0.03]">
               <div className="space-y-1">
-                <label className="app-label">
+                <label className="app-label" htmlFor="item-initial-on-hand">
                   Initial on hand ({type === 'raw_material' ? `${purchaseUnit || 'unit'}s` : 'units'})
                 </label>
                 <input
+                  id="item-initial-on-hand"
                   type="number"
                   min="0"
                   step="0.01"
@@ -583,8 +592,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               </div>
 
               <div className="space-y-1">
-                <label className="app-label">Reorder alert point ({type === 'raw_material' ? `${usageUnit || 'unit'}s` : 'units'})</label>
+                <label className="app-label" htmlFor="item-reorder-point">Reorder alert point ({type === 'raw_material' ? `${usageUnit || 'unit'}s` : 'units'})</label>
                 <input
+                  id="item-reorder-point"
                   type="number"
                   min="0"
                   step="1"
@@ -602,7 +612,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
                   <Layers className="h-4 w-4 text-brand-700 dark:text-brand-600" />
-                  <span>Bill of materials â€” consumed in raw-material usage units</span>
+                  <span>Bill of materials — consumed in raw-material usage units</span>
                 </div>
                 <button
                   type="button"
@@ -636,7 +646,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                           >
                             {rawMaterials.map(mat => (
                               <option key={mat.id} value={mat.id}>
-                                {mat.sku} Â· {mat.name} ({currencySymbol}{getRawUsageUnitCost(mat.id).toFixed(4)}/{mat.usageUnit || 'Unit'})
+                                {mat.sku} · {mat.name} ({currencySymbol}{getRawUsageUnitCost(mat.id).toFixed(4)}/{mat.usageUnit || 'Unit'})
                               </option>
                             ))}
                           </select>
@@ -802,8 +812,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="app-label">Income account</label>
+              <label className="app-label" htmlFor="item-income-account">Income account</label>
               <select
+                id="item-income-account"
                 value={incomeAccountId}
                 onChange={e => setIncomeAccountId(e.target.value)}
                 className="app-input"
@@ -817,8 +828,9 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
             </div>
 
             <div className="space-y-1">
-              <label className="app-label">COGS account</label>
+              <label className="app-label" htmlFor="item-cogs-account">COGS account</label>
               <select
+                id="item-cogs-account"
                 value={cogsAccountId}
                 onChange={e => setCogsAccountId(e.target.value)}
                 className="app-input"
@@ -836,7 +848,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
 
           <div className="modal-foot flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-[22px] py-3.5 dark:border-white/10">
             <span className="modal-status">
-              {errorMsg ? errorMsg : `${type === 'raw_material' ? 'Raw material' : type === 'stationery' ? 'Stationery' : type === 'printing_service' ? 'Printing service' : 'Printed product'} Â· ${currency}`}
+              {errorMsg ? errorMsg : `${type === 'raw_material' ? 'Raw material' : type === 'stationery' ? 'Stationery' : type === 'printing_service' ? 'Printing service' : 'Printed product'} · ${currency}`}
             </span>
             <div className="flex items-center gap-2.5">
               <button
@@ -864,7 +876,7 @@ export const NewItemModal: React.FC<NewItemModalProps> = ({ editItem = null, onC
                 }
               >
                 {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                <span>{submitting ? 'Savingâ€¦' : isEdit ? 'Save Changes' : 'Save Item'}</span>
+                <span>{submitting ? 'Saving…' : isEdit ? 'Save Changes' : 'Save Item'}</span>
               </button>
             </div>
           </div>

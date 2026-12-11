@@ -31,7 +31,14 @@ export async function createSuppression(tx: Transaction, companyId: number, inpu
 // ─── Outbound messages & delivery receipts ─────────────────────────────
 
 export type CommunicationChannel = 'sms' | 'whatsapp' | 'email';
-export type CommunicationStatus = 'queued' | 'sent' | 'delivered' | 'failed' | 'undelivered';
+export type CommunicationStatus =
+  | 'queued'
+  | 'whatsapp_opened'
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'undelivered'
+  | 'cancelled';
 
 export interface CommunicationMessage {
   id: number;
@@ -246,7 +253,49 @@ export function normalizeProviderStatus(raw: unknown): CommunicationStatus | nul
   if (value === 'sent' || value === 'accepted') return 'sent';
   if (value === 'failed' || value === 'undelivered') return 'failed';
   if (value === 'queued') return 'queued';
+  if (value === 'whatsapp_opened') return 'whatsapp_opened';
+  if (value === 'cancelled') return 'cancelled';
   return null;
+}
+
+export async function updateMessageState(
+  tx: Transaction,
+  companyId: number,
+  messageId: number,
+  nextStatus: CommunicationStatus,
+  failureReason?: string | null
+): Promise<CommunicationMessage> {
+  const existing = await tx.query<any>(
+    `SELECT * FROM communications_messages WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+    [companyId, messageId]
+  );
+  if (existing.rows.length === 0) {
+    throw new Error(`Communication message ${messageId} not found`);
+  }
+  const current = existing.rows[0].status as CommunicationStatus;
+  if ((current === 'sent' || current === 'delivered') && nextStatus !== current && nextStatus !== 'delivered') {
+    throw new Error('Cannot revert an already sent communication message.');
+  }
+  const allowed: CommunicationStatus[] = ['queued', 'whatsapp_opened', 'sent', 'cancelled', 'failed'];
+  if (!allowed.includes(nextStatus)) {
+    throw new Error(`Invalid status transition to '${nextStatus}'`);
+  }
+  const upd = await tx.query<any>(
+    `UPDATE communications_messages
+        SET status = $3,
+            error = $4,
+            sent_at = CASE WHEN $3 = 'sent' THEN COALESCE(sent_at, NOW()) ELSE sent_at END,
+            updated_at = NOW()
+      WHERE company_id = $1 AND id = $2
+      RETURNING *`,
+    [
+      companyId,
+      messageId,
+      nextStatus,
+      nextStatus === 'cancelled' || nextStatus === 'failed' ? failureReason || null : null,
+    ]
+  );
+  return mapMessage(upd.rows[0]);
 }
 
 // ─── Templates ─────────────────────────────────────────────────────────

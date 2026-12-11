@@ -5,6 +5,7 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { hasPermission } from '../permissions.ts';
 import { AccountingError, ActorContext } from '../services/accountingEngine.ts';
 import { getExpenseClaimWorkspace } from '../services/documentWorkspaceService.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 import {
   approveExpenseClaim,
   createExpenseClaim,
@@ -24,7 +25,7 @@ function handleExpenseError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   const msg = (err as any)?.message || 'Expense operation failed';
   console.error('[Expense Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createExpenseRouter(db: ServerDatabase): Router {
@@ -76,7 +77,7 @@ export function createExpenseRouter(db: ServerDatabase): Router {
 
   router.post('/expenses/claims/:id/submit', requirePermission('expenses:write'), async (req: Request, res: Response) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntParam(req.params.id, 'claim id');
       const claim = await db.withCompanyDb(req.auth!.companyId, tx => submitExpenseClaim(tx, req.auth!.companyId, toActor(req), id));
       return res.json({ claim });
     } catch (err) { return handleExpenseError(res, err); }
@@ -84,7 +85,7 @@ export function createExpenseRouter(db: ServerDatabase): Router {
 
   router.post('/expenses/claims/:id/approve', requirePermission('expenses:write'), async (req: Request, res: Response) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntParam(req.params.id, 'claim id');
       const claim = await db.withCompanyDb(req.auth!.companyId, tx => approveExpenseClaim(tx, req.auth!.companyId, toActor(req), id, req.body || {}));
       return res.json({ claim });
     } catch (err) { return handleExpenseError(res, err); }
@@ -92,7 +93,7 @@ export function createExpenseRouter(db: ServerDatabase): Router {
 
   router.post('/expenses/claims/:id/reject', requirePermission('expenses:write'), async (req: Request, res: Response) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntParam(req.params.id, 'claim id');
       const claim = await db.withCompanyDb(req.auth!.companyId, tx => rejectExpenseClaim(tx, req.auth!.companyId, toActor(req), id, String(req.body?.reason || '')));
       return res.json({ claim });
     } catch (err) { return handleExpenseError(res, err); }
@@ -100,7 +101,7 @@ export function createExpenseRouter(db: ServerDatabase): Router {
 
   router.post('/expenses/claims/:id/reimburse', requirePermission('expenses:reimburse'), async (req: Request, res: Response) => {
     try {
-      const id = Number(req.params.id);
+      const id = parsePositiveIntParam(req.params.id, 'claim id');
       const idempotencyKey = (req.headers['idempotency-key'] as string | undefined) || req.body?.idempotencyKey || null;
       const result = await db.withCompanyDb(req.auth!.companyId, tx => reimburseExpenseClaim(tx, req.auth!.companyId, toActor(req), id, { ...(req.body || {}), idempotencyKey }));
       return res.json(result);

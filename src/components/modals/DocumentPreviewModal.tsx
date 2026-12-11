@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { commercialApi } from '../../services/commercialApi';
 import { documentsApi } from '../../services/documentsApi';
 import { documentQrApi } from '../../services/v2Api';
+import { printHtmlInHiddenIframe, printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
 import {
   mapApiPreviewToModel,
   mapLocalInvoiceToPreviewModel,
@@ -25,8 +26,16 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
-function buildPrintableHtmlDocument(doc: NonNullable<ReturnType<typeof useAccounting>['previewDocument']>): string {
+function buildPrintableHtmlDocument(
+  doc: NonNullable<ReturnType<typeof useAccounting>['previewDocument']>,
+  qrDataUrl?: string | null
+): string {
   const currency = doc.company.currency || doc.currencyCode || 'K';
+  const isNonDemandDoc =
+    doc.kind === 'estimate' || doc.kind === 'quote' || doc.kind === 'purchase_order';
+  const rawTaxRate = Number(doc.totals.taxRate || 0);
+  const taxRateLabel =
+    rawTaxRate > 0 ? ` (${(rawTaxRate > 1 ? rawTaxRate : rawTaxRate * 100).toFixed(1)}%)` : '';
   const rowsHtml = doc.lines
     .map(
       l => `
@@ -52,14 +61,17 @@ function buildPrintableHtmlDocument(doc: NonNullable<ReturnType<typeof useAccoun
   .totals { width: 280px; margin-left: auto; margin-top: 16px; font-family: monospace; }
   .totals-row { display: flex; justify-content: space-between; padding: 4px 0; }
   .grand { border-top: 2px solid #0f172a; font-weight: bold; font-size: 14px; margin-top: 6px; padding-top: 6px; }
+  .verify-footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; color: #475569; font-size: 11px; }
 </style>
 </head>
 <body>
   <div class="header">
     <div>
       <h1 style="margin:0;font-size:20px;">${escapeHtml(doc.company.name)}</h1>
+      ${doc.company.legalName && doc.company.legalName !== doc.company.name ? `<p style="margin:2px 0 0 0;color:#475569;">${escapeHtml(doc.company.legalName)}</p>` : ''}
       <p style="margin:4px 0 0 0;color:#475569;">${escapeHtml(doc.company.address || '')} ${escapeHtml(doc.company.cityStateZip || '')}</p>
       <p style="margin:2px 0 0 0;color:#475569;">${escapeHtml(doc.company.phone || '')} ${escapeHtml(doc.company.email || '')}</p>
+      ${doc.company.ein ? `<p style="margin:2px 0 0 0;color:#475569;font-family:monospace;">Tax ID / TPIN: ${escapeHtml(doc.company.ein)}</p>` : ''}
     </div>
     <div style="text-align:right;">
       <div style="font-size:20px;font-weight:800;color:#1e3a8a;">${escapeHtml(doc.title)}</div>
@@ -70,9 +82,13 @@ function buildPrintableHtmlDocument(doc: NonNullable<ReturnType<typeof useAccoun
   </div>
   <div style="margin-bottom:16px;">
     <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:bold;">${escapeHtml(doc.counterparty.roleLabel)}</div>
+    ${doc.counterparty.parentSchoolName && doc.counterparty.parentSchoolName.toLowerCase() !== doc.counterparty.name.toLowerCase() ? `<div style="font-size:11px;color:#475569;font-weight:600;margin-top:2px;">Institution: ${escapeHtml(doc.counterparty.parentSchoolName)}</div>` : ''}
     <div style="font-size:14px;font-weight:bold;margin-top:2px;">${escapeHtml(doc.counterparty.name)}</div>
+    ${doc.counterparty.departmentName ? `<div style="font-size:11px;color:#1e3a8a;font-weight:600;">Department / Account: ${escapeHtml(doc.counterparty.departmentName)}${doc.counterparty.departmentCode ? ` (${escapeHtml(doc.counterparty.departmentCode)})` : ''}</div>` : ''}
+    ${doc.counterparty.accountCode ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Account #: ${escapeHtml(doc.counterparty.accountCode)}</div>` : ''}
     ${doc.counterparty.address ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.address)}</div>` : ''}
     ${doc.counterparty.email || doc.counterparty.phone ? `<div style="color:#475569;">${escapeHtml(doc.counterparty.email || '')} ${escapeHtml(doc.counterparty.phone || '')}</div>` : ''}
+    ${doc.counterparty.taxId ? `<div style="font-size:11px;color:#475569;font-family:monospace;">Tax ID / TPIN: ${escapeHtml(doc.counterparty.taxId)}</div>` : ''}
   </div>
   <table>
     <thead>
@@ -87,12 +103,18 @@ function buildPrintableHtmlDocument(doc: NonNullable<ReturnType<typeof useAccoun
   </table>
   <div class="totals">
     <div class="totals-row"><span>Subtotal:</span><span>${escapeHtml(formatCurrency(doc.totals.subtotal, currency))}</span></div>
-    <div class="totals-row"><span>Tax:</span><span>${escapeHtml(formatCurrency(doc.totals.taxAmount, currency))}</span></div>
+    <div class="totals-row"><span>Sales Tax${escapeHtml(taxRateLabel)}:</span><span>${escapeHtml(formatCurrency(doc.totals.taxAmount, currency))}</span></div>
     <div class="totals-row grand"><span>Total:</span><span>${escapeHtml(formatCurrency(doc.totals.total, currency))}</span></div>
-    ${doc.totals.amountPaid !== undefined ? `<div class="totals-row"><span>Paid / Applied:</span><span>-${escapeHtml(formatCurrency(doc.totals.amountPaid, currency))}</span></div>` : ''}
-    ${doc.totals.balanceDue !== undefined ? `<div class="totals-row grand" style="color:#1d4ed8;"><span>Balance Due:</span><span>${escapeHtml(formatCurrency(doc.totals.balanceDue, currency))}</span></div>` : ''}
+    ${!isNonDemandDoc && doc.totals.amountPaid !== undefined ? `<div class="totals-row"><span>Paid / Applied:</span><span>-${escapeHtml(formatCurrency(doc.totals.amountPaid, currency))}</span></div>` : ''}
+    ${!isNonDemandDoc && doc.totals.balanceDue !== undefined ? `<div class="totals-row grand" style="color:#1d4ed8;"><span>Balance Due:</span><span>${escapeHtml(formatCurrency(doc.totals.balanceDue, currency))}</span></div>` : ''}
   </div>
   ${doc.notes ? `<div style="margin-top:24px;padding-top:12px;border-top:1px solid #e2e8f0;color:#475569;"><strong>Notes:</strong> ${escapeHtml(doc.notes)}</div>` : ''}
+  <div class="verify-footer">
+    <div>
+      <strong>${escapeHtml(doc.company.name)}</strong> · Digitally generated ${escapeHtml(doc.title)} (${escapeHtml(doc.documentNumber)})
+    </div>
+    ${qrDataUrl ? `<img src="${qrDataUrl}" alt="Verification QR" style="width:76px;height:76px;border:1px solid #cbd5e1;" />` : ''}
+  </div>
 </body>
 </html>`;
 }
@@ -156,7 +178,45 @@ export const DocumentPreviewModal: React.FC = () => {
   useEffect(() => {
     setQrDataUrl(null);
     setQrToken(null);
-  }, [previewDocument?.id, previewDocument?.kind]);
+    if (!previewDocument || previewDocument.kind === 'attachment') return;
+    let cancelled = false;
+    const backendId =
+      typeof previewDocument.backendId === 'number' && previewDocument.backendId > 0
+        ? previewDocument.backendId
+        : typeof previewDocument.id === 'number' && previewDocument.id > 0
+        ? previewDocument.id
+        : null;
+
+    if (!backendId && !previewDocument.documentNumber) {
+      setActionError('Mandatory verification QR requires a document number or record ID.');
+      return;
+    }
+
+    documentQrApi
+      .ensure({
+        documentKind: previewDocument.kind,
+        documentId: backendId,
+        documentNumber: previewDocument.documentNumber || undefined,
+        issueDate: previewDocument.documentDate || undefined,
+        snapshot: !backendId,
+      })
+      .then(res => {
+        if (cancelled) return;
+        setQrDataUrl(res.qrDataUrl);
+        setQrToken(res.token);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setActionError(
+          err?.message ||
+            'Verification QR service is unavailable. Printing and downloading are blocked until QR preparation succeeds.'
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [previewDocument?.id, previewDocument?.backendId, previewDocument?.kind, previewDocument?.documentNumber, previewDocument?.documentDate]);
 
   useEffect(() => {
     setActionError(null);
@@ -210,31 +270,72 @@ export const DocumentPreviewModal: React.FC = () => {
   const companyDisplayName =
     activeCompany?.name || previewDocument.company.name || companyProfile.name;
 
-  // WS-6 Q1/Q5 — generate a verification QR for this document. The QR resolves
-  // to a public page that exposes only kind/id/status/version/hash.
-  const handleGenerateQr = async () => {
-    if (previewDocument.kind === 'attachment') return;
+  // WS-6 Q1/Q5 — ensure persistent verification QR for this document.
+  const ensureCurrentQr = async (): Promise<{ token: string; qrDataUrl: string }> => {
+    if (qrDataUrl && qrToken) {
+      return { token: qrToken, qrDataUrl };
+    }
     const backendId =
       typeof previewDocument.backendId === 'number' && previewDocument.backendId > 0
         ? previewDocument.backendId
-        : typeof previewDocument.id === 'number'
+        : typeof previewDocument.id === 'number' && previewDocument.id > 0
         ? previewDocument.id
         : null;
-    if (!backendId) {
-      setActionError('This document has no persisted record to attach a QR code to yet.');
-      return;
-    }
+    const res = await documentQrApi.ensure({
+      documentKind: previewDocument.kind,
+      documentId: backendId,
+      documentNumber: previewDocument.documentNumber || undefined,
+      issueDate: previewDocument.documentDate || undefined,
+      snapshot: !backendId,
+    });
+    setQrDataUrl(res.qrDataUrl);
+    setQrToken(res.token);
+    return { token: res.token, qrDataUrl: res.qrDataUrl };
+  };
+
+  const handleGenerateQr = async () => {
+    if (previewDocument.kind === 'attachment') return;
     setBusyAction('qr');
     setActionError(null);
     try {
-      const res = await documentQrApi.generate(previewDocument.kind, backendId);
-      setQrDataUrl(res.qrDataUrl);
-      setQrToken(res.token);
-      triggerShortcutNotice(`Verification QR generated for ${previewDocument.documentNumber}`);
+      await ensureCurrentQr();
+      triggerShortcutNotice(`Verification QR ready for ${previewDocument.documentNumber}`);
     } catch (err: any) {
       setActionError(err?.message || 'QR generation failed');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handlePrintVerified = async () => {
+    setActionError(null);
+    try {
+      if (previewDocument.kind === 'attachment') {
+        if (previewDocument.fileMeta?.attachmentId) {
+          await printVerifiedBackendDocument('attachment', previewDocument.fileMeta.attachmentId);
+          return;
+        }
+        window.print();
+        return;
+      }
+      const backendId =
+        typeof previewDocument.backendId === 'number' && previewDocument.backendId > 0
+          ? previewDocument.backendId
+          : typeof previewDocument.id === 'number' && previewDocument.id > 0
+          ? previewDocument.id
+          : null;
+      if (backendId) {
+        await printVerifiedBackendDocument(previewDocument.kind, backendId);
+        return;
+      }
+      const ensured = await ensureCurrentQr();
+      const html = buildPrintableHtmlDocument(previewDocument, ensured.qrDataUrl);
+      printHtmlInHiddenIframe(html);
+    } catch (err: any) {
+      setActionError(
+        err?.message ||
+          'Verification QR preparation failed. Document cannot be printed without a verification QR code.'
+      );
     }
   };
 
@@ -249,7 +350,8 @@ export const DocumentPreviewModal: React.FC = () => {
         triggerShortcutNotice(`Downloaded ${previewDocument.fileMeta.originalName}`);
         return;
       }
-      const html = buildPrintableHtmlDocument(previewDocument);
+      const ensured = await ensureCurrentQr();
+      const html = buildPrintableHtmlDocument(previewDocument, ensured.qrDataUrl);
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -270,7 +372,7 @@ export const DocumentPreviewModal: React.FC = () => {
     setBusyAction('archive');
     setActionError(null);
     try {
-      const html = buildPrintableHtmlDocument(previewDocument);
+      const html = buildPrintableHtmlDocument(previewDocument, qrDataUrl);
       const safeName = previewDocument.documentNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
       const numericEntityId =
         typeof previewDocument.backendId === 'number' && previewDocument.backendId > 0
@@ -515,7 +617,7 @@ export const DocumentPreviewModal: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => void handlePrintVerified()}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-body transition-colors"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -540,7 +642,7 @@ export const DocumentPreviewModal: React.FC = () => {
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{actionError}</span>
             </span>
-            <button onClick={() => setActionError(null)} className="underline font-semibold">
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold">
               Dismiss
             </button>
           </div>
@@ -618,7 +720,7 @@ export const DocumentPreviewModal: React.FC = () => {
                     : 'text-rose-700 dark:text-rose-400 font-bold'
                 }
               >
-                Gross Profit: {formatCurrency(grossProfit, currency)} ({marginPct.toFixed(1)}%)
+                Gross Profit: {formatCurrency(grossProfit, currency)} ({Math.round(marginPct) || 0}%)
               </span>
             </div>
           </div>
@@ -686,9 +788,29 @@ export const DocumentPreviewModal: React.FC = () => {
               <div className="text-2xs font-bold uppercase tracking-wider text-slate-400">
                 {previewDocument.counterparty.roleLabel}
               </div>
+              {previewDocument.counterparty.parentSchoolName &&
+                previewDocument.counterparty.parentSchoolName.toLowerCase() !==
+                  previewDocument.counterparty.name.toLowerCase() && (
+                  <div className="text-2xs font-semibold text-slate-600 mt-0.5">
+                    Institution: {previewDocument.counterparty.parentSchoolName}
+                  </div>
+                )}
               <div className="font-bold text-body text-slate-900 mt-0.5">
                 {previewDocument.counterparty.name}
               </div>
+              {previewDocument.counterparty.departmentName && (
+                <div className="text-2xs font-semibold text-brand-800 mt-0.5">
+                  Department / Account: {previewDocument.counterparty.departmentName}
+                  {previewDocument.counterparty.departmentCode
+                    ? ` (${previewDocument.counterparty.departmentCode})`
+                    : ''}
+                </div>
+              )}
+              {previewDocument.counterparty.accountCode && (
+                <div className="text-2xs font-mono text-slate-500 mt-0.5">
+                  Account #: {previewDocument.counterparty.accountCode}
+                </div>
+              )}
               {previewDocument.counterparty.address && (
                 <div className="text-slate-600 mt-0.5">{previewDocument.counterparty.address}</div>
               )}
@@ -699,6 +821,11 @@ export const DocumentPreviewModal: React.FC = () => {
                     ? ' · '
                     : ''}
                   {previewDocument.counterparty.phone}
+                </div>
+              )}
+              {previewDocument.counterparty.taxId && (
+                <div className="text-2xs font-mono text-slate-500 mt-0.5">
+                  Tax ID / TPIN: {previewDocument.counterparty.taxId}
                 </div>
               )}
             </div>
@@ -1052,7 +1179,10 @@ export const DocumentPreviewModal: React.FC = () => {
                     {formatCurrency(previewDocument.totals.total, currency)}
                   </span>
                 </div>
-                {previewDocument.totals.amountPaid !== undefined && (
+                {previewDocument.kind !== 'estimate' &&
+                  previewDocument.kind !== 'quote' &&
+                  previewDocument.kind !== 'purchase_order' &&
+                  previewDocument.totals.amountPaid !== undefined && (
                   <div className="flex justify-between text-emerald-700">
                     <span className="font-sans">
                       {previewDocument.kind === 'contract' ? 'Recognized / Deducted:' : 'Paid / Applied:'}
@@ -1062,7 +1192,10 @@ export const DocumentPreviewModal: React.FC = () => {
                     </span>
                   </div>
                 )}
-                {previewDocument.totals.balanceDue !== undefined && (
+                {previewDocument.kind !== 'estimate' &&
+                  previewDocument.kind !== 'quote' &&
+                  previewDocument.kind !== 'purchase_order' &&
+                  previewDocument.totals.balanceDue !== undefined && (
                   <div className="flex justify-between font-black text-base text-brand-800 border-t-2 border-slate-900 pt-1.5">
                     <span className="font-sans">
                       {previewDocument.kind === 'contract' ? 'Remaining Retainer:' : 'Balance Due:'}
@@ -1083,6 +1216,29 @@ export const DocumentPreviewModal: React.FC = () => {
                 Notes & Terms
               </div>
               <p>{previewDocument.notes}</p>
+            </div>
+          )}
+
+          {/* Printable Security & Verification Footer */}
+          {previewDocument.kind !== 'attachment' && (
+            <div className="pt-4 border-t border-slate-200 flex items-center justify-between gap-4 text-2xs text-slate-500">
+              <div>
+                <div className="font-semibold text-slate-700">
+                  {companyDisplayName} · Digitally generated {previewDocument.title} ({previewDocument.documentNumber})
+                </div>
+                <div>
+                  {qrDataUrl
+                    ? 'Scan the QR code to verify document authenticity and current status.'
+                    : 'Click QR in the toolbar above to attach a public verification code before printing.'}
+                </div>
+              </div>
+              {qrDataUrl && (
+                <img
+                  src={qrDataUrl}
+                  alt="Document verification QR code"
+                  className="h-20 w-20 rounded border border-slate-300 shrink-0"
+                />
+              )}
             </div>
           )}
 

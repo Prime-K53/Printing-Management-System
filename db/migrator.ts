@@ -77,7 +77,7 @@ export function loadMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR): Migratio
   const files = fs.readdirSync(migrationsDir).sort();
   const upFiles = files.filter(f => f.endsWith('.up.sql'));
 
-  return upFiles.map(upFile => {
+  const migrations = upFiles.map(upFile => {
     const base = upFile.replace(/\.up\.sql$/, '');
     const match = base.match(/^(\d+)_(.+)$/);
     if (!match) {
@@ -106,6 +106,25 @@ export function loadMigrations(migrationsDir = DEFAULT_MIGRATIONS_DIR): Migratio
       checksumSha256Normalized: sha256(normalizeLineEndings(upSql)),
     };
   });
+
+  // schema_migrations is keyed by version alone, so two files sharing a
+  // version prefix corrupt the applied set (the second insert violates the
+  // primary key, or worse, an already-applied checksum is compared against
+  // the wrong file). Fail fast with both filenames instead.
+  const byVersion = new Map<string, string[]>();
+  for (const m of migrations) {
+    byVersion.set(m.version, [...(byVersion.get(m.version) ?? []), path.basename(m.upPath)]);
+  }
+  const duplicates = [...byVersion.entries()].filter(([, files]) => files.length > 1);
+  if (duplicates.length > 0) {
+    throw new Error(
+      `Duplicate migration version(s) in ${migrationsDir}: ` +
+        duplicates.map(([v, f]) => `${v} (${f.join(', ')})`).join('; ') +
+        '. Version prefixes must be unique; renumber the newer migration.'
+    );
+  }
+
+  return migrations;
 }
 
 export async function ensureSchemaMigrationsTable(db: SqlExecutor): Promise<void> {

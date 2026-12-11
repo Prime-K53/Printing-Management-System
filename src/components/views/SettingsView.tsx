@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Building2,
@@ -30,16 +30,36 @@ import {
 } from '../../shared/settingsSchema';
 import { getOwnershipMeta } from '../../shared/settingsOwnership';
 import { MasterSettingsPayload, settingsApi } from '../../services/settingsApi';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { Button, ErrorState, LoadingState, PageHeader, PageShell, StatusBadge } from '../common/ui';
-import { AiIntelligencePanels } from './settings/AiIntelligencePanels';
-import { DocumentsAutomationPanels } from './settings/DocumentsAutomationPanels';
-import { FinancialPanels } from './settings/FinancialPanels';
-import { GovernanceAndSystemPanels } from './settings/GovernanceAndSystemPanels';
-import { InventoryAndProductionPanels } from './settings/InventoryAndProductionPanels';
-import { OrgAndAccountPanels } from './settings/OrgAndAccountPanels';
-import { PricingProfitabilityPanels } from './settings/PricingProfitabilityPanels';
-import { ReferralProgramPanels } from './settings/ReferralProgramPanels';
-import { SalesAndCustomerPanels } from './settings/SalesAndCustomerPanels';
+
+const AiIntelligencePanels = lazyWithRetry(() =>
+  import('./settings/AiIntelligencePanels').then(m => ({ default: m.AiIntelligencePanels }))
+);
+const DocumentsAutomationPanels = lazyWithRetry(() =>
+  import('./settings/DocumentsAutomationPanels').then(m => ({ default: m.DocumentsAutomationPanels }))
+);
+const FinancialPanels = lazyWithRetry(() =>
+  import('./settings/FinancialPanels').then(m => ({ default: m.FinancialPanels }))
+);
+const GovernanceAndSystemPanels = lazyWithRetry(() =>
+  import('./settings/GovernanceAndSystemPanels').then(m => ({ default: m.GovernanceAndSystemPanels }))
+);
+const InventoryAndProductionPanels = lazyWithRetry(() =>
+  import('./settings/InventoryAndProductionPanels').then(m => ({ default: m.InventoryAndProductionPanels }))
+);
+const OrgAndAccountPanels = lazyWithRetry(() =>
+  import('./settings/OrgAndAccountPanels').then(m => ({ default: m.OrgAndAccountPanels }))
+);
+const PricingProfitabilityPanels = lazyWithRetry(() =>
+  import('./settings/PricingProfitabilityPanels').then(m => ({ default: m.PricingProfitabilityPanels }))
+);
+const ReferralProgramPanels = lazyWithRetry(() =>
+  import('./settings/ReferralProgramPanels').then(m => ({ default: m.ReferralProgramPanels }))
+);
+const SalesAndCustomerPanels = lazyWithRetry(() =>
+  import('./settings/SalesAndCustomerPanels').then(m => ({ default: m.SalesAndCustomerPanels }))
+);
 import {
   OwnershipMetadataBanner,
   SettingsDirtyProvider,
@@ -519,7 +539,9 @@ export const SettingsView: React.FC = () => {
 
               <OwnershipMetadataBanner destinationId={activeDestination.id} />
 
-              {renderPanel(payload)}
+              <Suspense fallback={<LoadingState label="Loading settings panel..." />}>
+                {renderPanel(payload)}
+              </Suspense>
             </main>
           </div>
         </SettingsDirtyProvider>

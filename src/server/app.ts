@@ -38,7 +38,7 @@ import { createProtectedBusinessRouter } from './routes/protectedRoutes.ts';
 import { createSmartOpsRouter } from './routes/smartOpsRoutes.ts';
 import { createAiRoutes } from './routes/aiRoutes.ts';
 import { createPayrollRoutes } from './routes/payrollRoutes.ts';
-import { createDocumentQrRoutes } from './routes/documentQrRoutes.ts';
+import { createDocumentQrRoutes, renderPublicVerifyPageHandler } from './routes/documentQrRoutes.ts';
 import { createCustomerRoutes } from './routes/customerRoutes.ts';
 import { createTwoFactorRoutes } from './routes/twoFactorRoutes.ts';
 import { createDeliveryRoutes } from './routes/deliveryRoutes.ts';
@@ -47,6 +47,9 @@ import { createCommunicationsRoutes } from './routes/communicationsRoutes.ts';
 import { createBiRoutes } from './routes/biRoutes.ts';
 import { createAdminRoutes } from './routes/adminRoutes.ts';
 import { createSettingsRouter } from './routes/settingsRoutes.ts';
+import { createWhatsAppDeliveryRoutes } from './routes/whatsappDeliveryRoutes.ts';
+import { createNotificationRoutes } from './routes/notificationRoutes.ts';
+import { createExcelMasterDataRoutes } from './routes/excelMasterDataRoutes.ts';
 import { csrfProtection, generateCsrfToken } from './middleware/csrf.ts';
 import { createAuthMiddleware } from './middleware/auth.ts';
 import { validateTwilioSignature, twilioRequestUrl } from './services/twilioSignature.ts';
@@ -101,7 +104,12 @@ export function createApiExpressApp(db: ServerDatabase): Express {
 
   // Public routes (no auth required) — registered first
 
-  // NOTE: document QR verification lives in documentQrRoutes (/api/qr-verify/:token).
+  // NOTE: document QR verification lives in documentQrRoutes (/api/qr-verify/:token) and /verify.
+  const verifyPageLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: db.config.isProduction ? 90 : 2000,
+  });
+  app.get('/verify', verifyPageLimiter, renderPublicVerifyPageHandler(db));
 
   app.post('/api/twilio-webhook', (req: Request, res: Response) => {
     const ok = validateTwilioSignature({
@@ -125,7 +133,7 @@ export function createApiExpressApp(db: ServerDatabase): Express {
       res.json({ status: 'ok', service: 'printing-management-system', database: 'ok' });
     } catch (err: any) {
       logger.error('health_db_failure', { error: err?.message || String(err) });
-      res.status(503).json({ status: 'degraded', service: 'printing-management-system', database: 'error', error: err?.message });
+      res.status(503).json({ status: 'degraded', service: 'printing-management-system', database: 'error' });
     }
   });
 
@@ -152,6 +160,9 @@ export function createApiExpressApp(db: ServerDatabase): Express {
     app.use('/api/auth', createAuthRouter(db));
   }
   app.use('/api', createCommunicationsRoutes(db));
+  app.use('/api', createWhatsAppDeliveryRoutes(db));
+  app.use('/api', createNotificationRoutes(db));
+  app.use('/api', createExcelMasterDataRoutes(db));
   app.use('/api', createDocumentQrRoutes(db));
   app.use('/api', createUserRouter(db));
   app.use('/api', createDocumentsRouter(db));

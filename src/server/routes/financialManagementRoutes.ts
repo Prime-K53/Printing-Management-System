@@ -34,7 +34,7 @@ function handleFinancialMgmtError(res: Response, err: unknown): Response {
     return res.status(409).json({ error: msg, code: pgCode });
   }
   console.error('[Financial Management Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createFinancialManagementRouter(db: ServerDatabase): Router {

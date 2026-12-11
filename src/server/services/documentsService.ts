@@ -15,14 +15,38 @@ import { linkQuickPrintJobToInvoice } from './productionService.ts';
 
 export type UnifiedDocumentKind =
   | 'invoice'
+  | 'examination_invoice'
   | 'sales_receipt'
+  | 'pos_receipt'
   | 'estimate'
   | 'quote'
+  | 'sales_order'
+  | 'delivery_note'
   | 'credit_memo'
   | 'payment_receipt'
   | 'bill'
   | 'purchase_order'
+  | 'purchase_requisition'
+  | 'goods_receipt'
+  | 'vendor_credit'
+  | 'supplier_payment'
+  | 'ap_payment_run'
+  | 'customer_statement'
+  | 'vendor_statement'
+  | 'expense_claim'
+  | 'journal_entry'
+  | 'fiscal_report'
+  | 'inventory_adjustment'
+  | 'inventory_transfer'
+  | 'stocktake'
+  | 'work_order'
+  | 'bom'
+  | 'qc_inspection'
+  | 'dispatch_schedule'
   | 'contract'
+  | 'printing_contract'
+  | 'contract_schedule'
+  | 'contract_completion_receipt'
   | 'exam_batch'
   | 'printing_job'
   | 'attachment';
@@ -863,23 +887,46 @@ export async function getDocumentPreviewPayload(
     }));
   };
 
-  if (kind === 'invoice' || kind === 'sales_receipt') {
+  if (kind === 'invoice' || kind === 'sales_receipt' || kind === 'examination_invoice') {
     const allInv = await listInvoices(tx, companyId);
     const inv = allInv.find(i => i.id === id);
     if (!inv) throw new AccountingError(404, 'Invoice not found in active company', 'NOT_FOUND');
-    const custRes = await tx.query<{ email: string | null; phone: string | null; billing_address: string | null }>(
-      `SELECT email, phone, billing_address FROM customers WHERE company_id = $1 AND id = $2 LIMIT 1`,
+    const custRes = await tx.query<{
+      email: string | null;
+      phone: string | null;
+      billing_address: string | null;
+      customer_code: string | null;
+      account_role: string | null;
+      department_code: string | null;
+      company_name: string | null;
+      parent_school_name: string | null;
+    }>(
+      `SELECT c.email, c.phone, c.billing_address, c.customer_code,
+              c.account_role, c.department_code, c.company_name,
+              p.company_name AS parent_school_name
+         FROM customers c
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
+        WHERE c.company_id = $1 AND c.id = $2 LIMIT 1`,
       [companyId, inv.customerId]
     );
     const cust = custRes.rows[0];
     const journalEntryNumber = await fetchJournalNumber(inv.journalTxnId);
     const attachments = await fetchAttachmentsFor(['invoice', 'sales_receipt'], id);
+    const isDept = cust?.account_role === 'department' || cust?.account_role === 'legacy_sub';
 
     return {
-      kind: inv.isSalesReceipt ? ('sales_receipt' as const) : ('invoice' as const),
+      kind: inv.isSalesReceipt
+        ? ('sales_receipt' as const)
+        : kind === 'examination_invoice'
+        ? ('examination_invoice' as const)
+        : ('invoice' as const),
       id: inv.id,
       documentNumber: inv.invoiceNumber,
-      title: inv.isSalesReceipt ? 'SALES RECEIPT' : 'INVOICE',
+      title: inv.isSalesReceipt
+        ? 'SALES RECEIPT'
+        : kind === 'examination_invoice'
+        ? 'EXAMINATION INVOICE'
+        : 'INVOICE',
       status: inv.status,
       documentDate: inv.date,
       dueDate: inv.due_date,
@@ -890,6 +937,11 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Bill To',
         id: inv.customerId,
         name: inv.customerName,
+        accountRole: cust?.account_role || undefined,
+        departmentName: isDept ? cust?.company_name || inv.customerName : undefined,
+        departmentCode: cust?.department_code || undefined,
+        parentSchoolName: cust?.parent_school_name || undefined,
+        accountCode: cust?.customer_code || undefined,
         email: cust?.email || '',
         phone: cust?.phone || '',
         address: cust?.billing_address || '',
@@ -920,9 +972,12 @@ export async function getDocumentPreviewPayload(
 
   if (kind === 'estimate') {
     const eRes = await tx.query<any>(
-      `SELECT e.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address
+      `SELECT e.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              p.company_name AS parent_school_name
          FROM estimates e
          JOIN customers c ON c.company_id = e.company_id AND c.id = e.customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
         WHERE e.company_id = $1 AND e.id = $2 LIMIT 1`,
       [companyId, id]
     );
@@ -935,6 +990,7 @@ export async function getDocumentPreviewPayload(
     );
     const totalCostNum = toMoneyNumber(parseDecimal4(e.total_cost || 0));
     const subtotalNum = toMoneyNumber(parseDecimal4(e.subtotal));
+    const isDept = e.account_role === 'department' || e.account_role === 'legacy_sub';
     return {
       kind: 'estimate' as const,
       id: Number(e.id),
@@ -949,6 +1005,11 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Prepared For',
         id: Number(e.customer_id),
         name: e.customer_name,
+        accountRole: e.account_role || undefined,
+        departmentName: isDept ? e.customer_name : undefined,
+        departmentCode: e.department_code || undefined,
+        parentSchoolName: e.parent_school_name || undefined,
+        accountCode: e.customer_code || undefined,
         email: e.email || '',
         phone: e.phone || '',
         address: e.billing_address || '',
@@ -976,9 +1037,12 @@ export async function getDocumentPreviewPayload(
 
   if (kind === 'quote') {
     const qRes = await tx.query<any>(
-      `SELECT q.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address
+      `SELECT q.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              p.company_name AS parent_school_name
          FROM quotes q
          JOIN customers c ON c.company_id = q.company_id AND c.id = q.customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
         WHERE q.company_id = $1 AND q.id = $2 LIMIT 1`,
       [companyId, id]
     );
@@ -994,6 +1058,7 @@ export async function getDocumentPreviewPayload(
     const rawLines = Array.isArray(v.lines) ? v.lines : [];
     const totalCostNum = toMoneyNumber(parseDecimal4(q.total_cost || 0));
     const subtotalNum = toMoneyNumber(parseDecimal4(v.subtotal || q.total));
+    const isDept = q.account_role === 'department' || q.account_role === 'legacy_sub';
     return {
       kind: 'quote' as const,
       id: Number(q.id),
@@ -1008,6 +1073,11 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Prepared For',
         id: Number(q.customer_id),
         name: q.customer_name,
+        accountRole: q.account_role || undefined,
+        departmentName: isDept ? q.customer_name : undefined,
+        departmentCode: q.department_code || undefined,
+        parentSchoolName: q.parent_school_name || undefined,
+        accountCode: q.customer_code || undefined,
         email: q.email || '',
         phone: q.phone || '',
         address: q.billing_address || '',
@@ -1038,9 +1108,12 @@ export async function getDocumentPreviewPayload(
 
   if (kind === 'credit_memo') {
     const cmRes = await tx.query<any>(
-      `SELECT cm.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address
+      `SELECT cm.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              p.company_name AS parent_school_name
          FROM credit_memos cm
          JOIN customers c ON c.company_id = cm.company_id AND c.id = cm.customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
         WHERE cm.company_id = $1 AND cm.id = $2 LIMIT 1`,
       [companyId, id]
     );
@@ -1051,6 +1124,7 @@ export async function getDocumentPreviewPayload(
          FROM credit_memo_lines WHERE company_id = $1 AND credit_memo_id = $2 ORDER BY id ASC`,
       [companyId, id]
     );
+    const isDept = cm.account_role === 'department' || cm.account_role === 'legacy_sub';
     return {
       kind: 'credit_memo' as const,
       id: Number(cm.id),
@@ -1064,6 +1138,11 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Credit To',
         id: Number(cm.customer_id),
         name: cm.customer_name,
+        accountRole: cm.account_role || undefined,
+        departmentName: isDept ? cm.customer_name : undefined,
+        departmentCode: cm.department_code || undefined,
+        parentSchoolName: cm.parent_school_name || undefined,
+        accountCode: cm.customer_code || undefined,
         email: cm.email || '',
         phone: cm.phone || '',
         address: cm.billing_address || '',
@@ -1090,9 +1169,12 @@ export async function getDocumentPreviewPayload(
   if (kind === 'payment_receipt') {
     const pRes = await tx.query<any>(
       `SELECT p.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              parent_c.company_name AS parent_school_name,
               a.name AS deposit_account_name
          FROM payments p
          JOIN customers c ON c.company_id = p.company_id AND c.id = p.customer_id
+         LEFT JOIN customers parent_c ON parent_c.company_id = c.company_id AND parent_c.id = c.school_parent_customer_id
          LEFT JOIN accounts a ON a.company_id = p.company_id AND a.id = p.deposit_to_account_id
         WHERE p.company_id = $1 AND p.id = $2 LIMIT 1`,
       [companyId, id]
@@ -1107,6 +1189,7 @@ export async function getDocumentPreviewPayload(
       [companyId, id]
     );
     const totalAmt = toMoneyNumber(parseDecimal4(p.amount));
+    const isDept = p.account_role === 'department' || p.account_role === 'legacy_sub';
     return {
       kind: 'payment_receipt' as const,
       id: Number(p.id),
@@ -1121,6 +1204,11 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Received From',
         id: Number(p.customer_id),
         name: p.customer_name,
+        accountRole: p.account_role || undefined,
+        departmentName: isDept ? p.customer_name : undefined,
+        departmentCode: p.department_code || undefined,
+        parentSchoolName: p.parent_school_name || undefined,
+        accountCode: p.customer_code || undefined,
         email: p.email || '',
         phone: p.phone || '',
         address: p.billing_address || '',
@@ -1172,7 +1260,8 @@ export async function getDocumentPreviewPayload(
       throw new AccountingError(403, 'Insufficient permissions to view vendor bills', 'FORBIDDEN');
     }
     const bRes = await tx.query<any>(
-      `SELECT b.*, v.company_name AS vendor_name, v.email, v.phone, v.address
+      `SELECT b.*, v.company_name AS vendor_name, v.email, v.phone, v.address,
+              v.vendor_code, v.ein_or_ssn
          FROM bills b
          JOIN vendors v ON v.company_id = b.company_id AND v.id = b.vendor_id
         WHERE b.company_id = $1 AND b.id = $2 LIMIT 1`,
@@ -1201,6 +1290,8 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Vendor / Supplier',
         id: Number(b.vendor_id),
         name: b.vendor_name,
+        accountCode: b.vendor_code || undefined,
+        taxId: b.ein_or_ssn || undefined,
         email: b.email || '',
         phone: b.phone || '',
         address: b.address || '',
@@ -1229,7 +1320,8 @@ export async function getDocumentPreviewPayload(
       throw new AccountingError(403, 'Insufficient permissions to view purchase orders', 'FORBIDDEN');
     }
     const pRes = await tx.query<any>(
-      `SELECT po.*, v.company_name AS vendor_name, v.email, v.phone, v.address
+      `SELECT po.*, v.company_name AS vendor_name, v.email, v.phone, v.address,
+              v.vendor_code, v.ein_or_ssn
          FROM purchase_orders po
          JOIN vendors v ON v.company_id = po.company_id AND v.id = po.vendor_id
         WHERE po.company_id = $1 AND po.id = $2 LIMIT 1`,
@@ -1257,6 +1349,8 @@ export async function getDocumentPreviewPayload(
         roleLabel: 'Supplier',
         id: Number(po.vendor_id),
         name: po.vendor_name,
+        accountCode: po.vendor_code || undefined,
+        taxId: po.ein_or_ssn || undefined,
         email: po.email || '',
         phone: po.phone || '',
         address: po.address || '',
@@ -1277,11 +1371,14 @@ export async function getDocumentPreviewPayload(
     };
   }
 
-  if (kind === 'contract') {
+  if (kind === 'contract' || kind === 'printing_contract' || kind === 'contract_schedule') {
     const cRes = await tx.query<any>(
-      `SELECT pc.*, c.company_name AS school_name, c.email, c.phone, c.billing_address
+      `SELECT pc.*, c.company_name AS school_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              p.company_name AS parent_school_name
          FROM printing_contracts pc
          JOIN customers c ON c.company_id = pc.company_id AND c.id = pc.school_customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
         WHERE pc.company_id = $1 AND pc.id = $2 LIMIT 1`,
       [companyId, id]
     );
@@ -1298,20 +1395,26 @@ export async function getDocumentPreviewPayload(
     const totalPrepaid = toMoneyNumber(parseDecimal4(ctr.total_prepaid_amount));
     const remainingBal = toMoneyNumber(parseDecimal4(ctr.remaining_balance));
     const totalCost = mRes.rows.reduce((s, m) => s + toMoneyNumber(parseDecimal4(m.total_cost)), 0);
+    const isDept = ctr.account_role === 'department' || ctr.account_role === 'legacy_sub';
     return {
-      kind: 'contract' as const,
+      kind: kind as UnifiedDocumentKind,
       id: Number(ctr.id),
       documentNumber: ctr.contract_number,
-      title: 'SCHOOL PRINTING CONTRACT',
+      title: kind === 'contract_schedule' ? 'CONTRACT ASSESSMENT SCHEDULE' : 'SCHOOL PRINTING CONTRACT',
       status: ctr.status,
       documentDate: String(ctr.start_date).slice(0, 10),
       dueDate: String(ctr.end_date).slice(0, 10),
       currencyCode: baseCurrency,
       company: companyMeta,
       counterparty: {
-        roleLabel: 'School Institution',
+        roleLabel: isDept ? 'Department / School Account' : 'School Institution',
         id: Number(ctr.school_customer_id),
         name: ctr.school_name,
+        accountRole: ctr.account_role || undefined,
+        departmentName: isDept ? ctr.school_name : undefined,
+        departmentCode: ctr.department_code || undefined,
+        parentSchoolName: ctr.parent_school_name || undefined,
+        accountCode: ctr.customer_code || undefined,
         email: ctr.email || '',
         phone: ctr.phone || '',
         address: ctr.billing_address || '',
@@ -1363,9 +1466,12 @@ export async function getDocumentPreviewPayload(
   if (kind === 'exam_batch') {
     const bRes = await tx.query<any>(
       `SELECT eb.*, c.company_name AS school_name, c.email, c.phone, c.billing_address,
+              c.customer_code, c.account_role, c.department_code,
+              p.company_name AS parent_school_name,
               inv.invoice_number
          FROM exam_assessment_batches eb
          JOIN customers c ON c.company_id = eb.company_id AND c.id = eb.school_customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
          LEFT JOIN invoices inv ON inv.company_id = eb.company_id AND inv.id = eb.invoice_id
         WHERE eb.company_id = $1 AND eb.id = $2 LIMIT 1`,
       [companyId, id]
@@ -1378,6 +1484,7 @@ export async function getDocumentPreviewPayload(
     );
     const totalRev = toMoneyNumber(parseDecimal4(batch.class_revenue));
     const totalCost = pRes.rows.reduce((s, p) => s + toMoneyNumber(parseDecimal4(p.material_cost)), 0);
+    const isDept = batch.account_role === 'department' || batch.account_role === 'legacy_sub';
     return {
       kind: 'exam_batch' as const,
       id: Number(batch.id),
@@ -1388,16 +1495,21 @@ export async function getDocumentPreviewPayload(
       currencyCode: baseCurrency,
       company: companyMeta,
       counterparty: {
-        roleLabel: 'School Institution',
+        roleLabel: isDept ? 'Department / School Account' : 'School Institution',
         id: Number(batch.school_customer_id),
         name: batch.school_name,
+        accountRole: batch.account_role || undefined,
+        departmentName: isDept ? batch.school_name : undefined,
+        departmentCode: batch.department_code || undefined,
+        parentSchoolName: batch.parent_school_name || undefined,
+        accountCode: batch.customer_code || undefined,
         email: batch.email || '',
         phone: batch.phone || '',
         address: batch.billing_address || '',
       },
       lines: [
         {
-          description: `${batch.class_name} — ${batch.assessment_name} (${batch.learners_count} learners · ${pRes.rows.length} subject papers)`,
+          description: batch.class_name,
           quantity: Number(batch.learners_count),
           rate: toMoneyNumber(parseDecimal4(batch.price_per_learner)),
           amount: totalRev,
@@ -1440,9 +1552,14 @@ export async function getDocumentPreviewPayload(
 
   if (kind === 'printing_job') {
     const jRes = await tx.query<any>(
-      `SELECT pj.*, inv.invoice_number
+      `SELECT pj.*, inv.invoice_number,
+              c.email AS cust_email, c.phone AS cust_phone, c.billing_address AS cust_address,
+              c.customer_code, c.account_role, c.department_code, c.company_name AS cust_company_name,
+              p.company_name AS parent_school_name
          FROM printing_jobs pj
          LEFT JOIN invoices inv ON inv.company_id = pj.company_id AND inv.id = pj.invoice_id
+         LEFT JOIN customers c ON c.company_id = pj.company_id AND c.id = pj.customer_id
+         LEFT JOIN customers p ON p.company_id = c.company_id AND p.id = c.school_parent_customer_id
         WHERE pj.company_id = $1 AND pj.id = $2 LIMIT 1`,
       [companyId, id]
     );
@@ -1450,6 +1567,7 @@ export async function getDocumentPreviewPayload(
     const pj = jRes.rows[0];
     const totalAmt = toMoneyNumber(parseDecimal4(pj.manual_selling_price));
     const totalCost = toMoneyNumber(parseDecimal4(pj.total_cost));
+    const isDept = pj.account_role === 'department' || pj.account_role === 'legacy_sub';
     return {
       kind: 'printing_job' as const,
       id: Number(pj.id),
@@ -1462,7 +1580,15 @@ export async function getDocumentPreviewPayload(
       counterparty: {
         roleLabel: 'Customer',
         id: pj.customer_id ? Number(pj.customer_id) : undefined,
-        name: pj.customer_name,
+        name: pj.customer_name || pj.cust_company_name || 'Walk-in Customer',
+        accountRole: pj.account_role || undefined,
+        departmentName: isDept ? pj.cust_company_name || pj.customer_name : undefined,
+        departmentCode: pj.department_code || undefined,
+        parentSchoolName: pj.parent_school_name || undefined,
+        accountCode: pj.customer_code || undefined,
+        email: pj.cust_email || '',
+        phone: pj.cust_phone || '',
+        address: pj.cust_address || '',
       },
       lines: [
         {
@@ -1549,6 +1675,738 @@ export async function getDocumentPreviewPayload(
         downloadUrl: `/api/attachments/${att.id}/download`,
       },
       notes: att.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'sales_order') {
+    const res = await tx.query<any>(
+      `SELECT so.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address, c.customer_code
+         FROM sales_orders so
+         JOIN customers c ON c.company_id = so.company_id AND c.id = so.customer_id
+        WHERE so.company_id = $1 AND so.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Sales order not found', 'NOT_FOUND');
+    const so = res.rows[0];
+    const lines = await tx.query<any>(
+      `SELECT description, quantity::text, rate::text, amount::text, taxable
+         FROM sales_order_lines WHERE company_id = $1 AND sales_order_id = $2 ORDER BY line_order ASC, id ASC`,
+      [companyId, id]
+    );
+    return {
+      kind: 'sales_order' as const,
+      id: Number(so.id),
+      documentNumber: so.sales_order_number,
+      title: 'SALES ORDER',
+      status: so.status,
+      documentDate: String(so.order_date).slice(0, 10),
+      dueDate: so.due_date ? String(so.due_date).slice(0, 10) : undefined,
+      currencyCode: so.currency_code || baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Customer',
+        id: Number(so.customer_id),
+        name: so.customer_name,
+        accountCode: so.customer_code || undefined,
+        email: so.email || '',
+        phone: so.phone || '',
+        address: so.billing_address || '',
+      },
+      lines: lines.rows.map(l => ({
+        description: l.description,
+        quantity: Number(l.quantity),
+        rate: toMoneyNumber(parseDecimal4(l.rate)),
+        amount: toMoneyNumber(parseDecimal4(l.amount)),
+        taxable: Boolean(l.taxable),
+      })),
+      totals: {
+        subtotal: toMoneyNumber(parseDecimal4(so.subtotal)),
+        taxRate: Number(so.tax_rate || 0),
+        taxAmount: toMoneyNumber(parseDecimal4(so.tax_amount)),
+        total: toMoneyNumber(parseDecimal4(so.total)),
+      },
+      notes: so.notes || '',
+      attachments: await fetchAttachmentsFor(['sales_order'], id),
+    };
+  }
+
+  if (kind === 'delivery_note') {
+    const res = await tx.query<any>(
+      `SELECT dn.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address, c.customer_code
+         FROM delivery_notes dn
+         JOIN customers c ON c.company_id = dn.company_id AND c.id = dn.customer_id
+        WHERE dn.company_id = $1 AND dn.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Delivery note not found', 'NOT_FOUND');
+    const dn = res.rows[0];
+    const lines = await tx.query<any>(
+      `SELECT description, quantity_dispatched::text AS qty
+         FROM delivery_note_lines WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY id ASC`,
+      [companyId, id]
+    );
+    return {
+      kind: 'delivery_note' as const,
+      id: Number(dn.id),
+      documentNumber: dn.delivery_number,
+      title: 'DELIVERY NOTE / POD',
+      status: dn.status,
+      documentDate: String(dn.dispatch_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Deliver To',
+        id: Number(dn.customer_id),
+        name: dn.customer_name,
+        accountCode: dn.customer_code || undefined,
+        email: dn.email || '',
+        phone: dn.phone || '',
+        address: dn.billing_address || '',
+      },
+      lines: lines.rows.map(l => ({
+        description: l.description,
+        quantity: Number(l.qty),
+        rate: 0,
+        amount: 0,
+      })),
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: dn.notes || '',
+      attachments: await fetchAttachmentsFor(['delivery_note'], id),
+    };
+  }
+
+  if (kind === 'pos_receipt') {
+    const res = await tx.query<any>(
+      `SELECT p.*, COALESCE(c.company_name, 'Walk-in POS Customer') AS customer_name, c.customer_code
+         FROM pos_orders p
+         LEFT JOIN customers c ON c.company_id = p.company_id AND c.id = p.customer_id
+        WHERE p.company_id = $1 AND p.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'POS receipt not found', 'NOT_FOUND');
+    const p = res.rows[0];
+    const lines = await tx.query<any>(
+      `SELECT description, quantity::text, rate::text, amount::text
+         FROM invoice_lines WHERE company_id = $1 AND invoice_id = $2 ORDER BY line_order ASC, id ASC`,
+      [companyId, Number(p.invoice_id)]
+    );
+    return {
+      kind: 'pos_receipt' as const,
+      id: Number(p.id),
+      documentNumber: p.receipt_number,
+      title: 'POS COUNTER RECEIPT',
+      status: p.status,
+      documentDate: String(p.order_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Customer',
+        name: p.customer_name,
+        accountCode: p.customer_code || undefined,
+      },
+      lines: lines.rows.map(l => ({
+        description: l.description,
+        quantity: Number(l.quantity),
+        rate: toMoneyNumber(parseDecimal4(l.rate)),
+        amount: toMoneyNumber(parseDecimal4(l.amount)),
+      })),
+      totals: {
+        subtotal: toMoneyNumber(parseDecimal4(p.net_subtotal)),
+        taxAmount: toMoneyNumber(parseDecimal4(p.tax_amount)),
+        total: toMoneyNumber(parseDecimal4(p.total)),
+      },
+      notes: p.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'purchase_requisition') {
+    const res = await tx.query<any>(
+      `SELECT * FROM purchase_requisitions WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Purchase requisition not found', 'NOT_FOUND');
+    const pr = res.rows[0];
+    const lines = await tx.query<any>(
+      `SELECT description, quantity::text, estimated_unit_cost::text
+         FROM purchase_requisition_lines WHERE company_id = $1 AND requisition_id = $2 ORDER BY line_order ASC, id ASC`,
+      [companyId, id]
+    );
+    return {
+      kind: 'purchase_requisition' as const,
+      id: Number(pr.id),
+      documentNumber: pr.requisition_number,
+      title: 'PURCHASE REQUISITION',
+      status: pr.status,
+      documentDate: String(pr.req_date).slice(0, 10),
+      dueDate: pr.needed_by_date ? String(pr.needed_by_date).slice(0, 10) : undefined,
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Demand Source', name: String(pr.demand_source || 'Internal') },
+      lines: lines.rows.map(l => {
+        const qty = Number(l.quantity || 0);
+        const rate = toMoneyNumber(parseDecimal4(l.estimated_unit_cost || 0));
+        return { description: l.description, quantity: qty, rate, amount: Math.round(qty * rate * 100) / 100 };
+      }),
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: pr.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'goods_receipt') {
+    if (options.canReadBills === false) {
+      throw new AccountingError(403, 'Insufficient permissions to view goods receipts', 'FORBIDDEN');
+    }
+    const res = await tx.query<any>(
+      `SELECT gr.*, v.company_name AS vendor_name, v.vendor_code, v.email, v.phone, v.address
+         FROM goods_receipts gr
+         JOIN vendors v ON v.company_id = gr.company_id AND v.id = gr.vendor_id
+        WHERE gr.company_id = $1 AND gr.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Goods receipt not found', 'NOT_FOUND');
+    const gr = res.rows[0];
+    const lines = await tx.query<any>(
+      `SELECT COALESCE(i.name, 'Item #' || l.item_id::text) AS description, l.quantity_received::text, l.unit_cost::text
+         FROM goods_receipt_lines l
+         LEFT JOIN inventory_items i ON i.company_id = l.company_id AND i.id = l.item_id
+        WHERE l.company_id = $1 AND l.goods_receipt_id = $2 ORDER BY l.id ASC`,
+      [companyId, id]
+    );
+    const mapped = lines.rows.map(l => {
+      const qty = Number(l.quantity_received || 0);
+      const rate = toMoneyNumber(parseDecimal4(l.unit_cost || 0));
+      return { description: l.description, quantity: qty, rate, amount: Math.round(qty * rate * 100) / 100 };
+    });
+    const total = mapped.reduce((s, l) => s + l.amount, 0);
+    return {
+      kind: 'goods_receipt' as const,
+      id: Number(gr.id),
+      documentNumber: gr.receipt_number,
+      title: 'GOODS RECEIVED NOTE (GRN)',
+      status: gr.status,
+      documentDate: String(gr.receipt_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Supplier',
+        id: Number(gr.vendor_id),
+        name: gr.vendor_name,
+        accountCode: gr.vendor_code || undefined,
+        email: gr.email || '',
+        phone: gr.phone || '',
+        address: gr.address || '',
+      },
+      lines: mapped,
+      totals: { subtotal: total, taxAmount: 0, total },
+      journalEntryNumber: await fetchJournalNumber(gr.journal_txn_id),
+      notes: gr.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'vendor_credit') {
+    if (options.canReadBills === false) {
+      throw new AccountingError(403, 'Insufficient permissions to view vendor credits', 'FORBIDDEN');
+    }
+    const res = await tx.query<any>(
+      `SELECT vc.*, v.company_name AS vendor_name, v.vendor_code, v.email, v.phone, v.address
+         FROM vendor_credits vc
+         JOIN vendors v ON v.company_id = vc.company_id AND v.id = vc.vendor_id
+        WHERE vc.company_id = $1 AND vc.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Vendor credit not found', 'NOT_FOUND');
+    const vc = res.rows[0];
+    const totalNum = toMoneyNumber(parseDecimal4(vc.total));
+    return {
+      kind: 'vendor_credit' as const,
+      id: Number(vc.id),
+      documentNumber: vc.credit_number,
+      title: 'SUPPLIER CREDIT / DEBIT NOTE',
+      status: vc.status,
+      documentDate: String(vc.credit_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Vendor / Supplier',
+        id: Number(vc.vendor_id),
+        name: vc.vendor_name,
+        accountCode: vc.vendor_code || undefined,
+        email: vc.email || '',
+        phone: vc.phone || '',
+        address: vc.address || '',
+      },
+      lines: [{ description: vc.memo || 'Vendor Credit', quantity: 1, rate: totalNum, amount: totalNum }],
+      totals: { subtotal: totalNum, taxAmount: 0, total: totalNum },
+      journalEntryNumber: await fetchJournalNumber(vc.journal_txn_id),
+      notes: vc.memo || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'supplier_payment') {
+    if (options.canReadBills === false) {
+      throw new AccountingError(403, 'Insufficient permissions to view supplier payments', 'FORBIDDEN');
+    }
+    const res = await tx.query<any>(
+      `SELECT bp.*, v.company_name AS vendor_name, v.vendor_code, v.email, v.phone, v.address
+         FROM bill_payments bp
+         JOIN vendors v ON v.company_id = bp.company_id AND v.id = bp.vendor_id
+        WHERE bp.company_id = $1 AND bp.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Supplier payment not found', 'NOT_FOUND');
+    const bp = res.rows[0];
+    const amt = toMoneyNumber(parseDecimal4(bp.amount));
+    return {
+      kind: 'supplier_payment' as const,
+      id: Number(bp.id),
+      documentNumber: bp.payment_number,
+      title: 'SUPPLIER PAYMENT VOUCHER',
+      status: bp.is_voided ? 'voided' : 'posted',
+      documentDate: String(bp.payment_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Paid To Supplier',
+        id: Number(bp.vendor_id),
+        name: bp.vendor_name,
+        accountCode: bp.vendor_code || undefined,
+        email: bp.email || '',
+        phone: bp.phone || '',
+        address: bp.address || '',
+      },
+      lines: [
+        {
+          description: `Supplier Payment (${bp.payment_method || 'bank'})`,
+          quantity: 1,
+          rate: amt,
+          amount: amt,
+        },
+      ],
+      totals: { subtotal: amt, taxAmount: 0, total: amt, amountPaid: amt, balanceDue: 0 },
+      journalEntryNumber: await fetchJournalNumber(bp.journal_txn_id),
+      notes: bp.memo || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'ap_payment_run') {
+    if (options.canReadBills === false) {
+      throw new AccountingError(403, 'Insufficient permissions to view payment runs', 'FORBIDDEN');
+    }
+    const res = await tx.query<any>(
+      `SELECT * FROM ap_payment_runs WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'AP payment run not found', 'NOT_FOUND');
+    const r = res.rows[0];
+    const tot = toMoneyNumber(parseDecimal4(r.total_amount));
+    return {
+      kind: 'ap_payment_run' as const,
+      id: Number(r.id),
+      documentNumber: r.run_number,
+      title: 'AP BATCH PAYMENT RUN',
+      status: r.status,
+      documentDate: String(r.payment_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Batch Reference', name: `Bank Account #${r.bank_account_id}` },
+      lines: [{ description: `AP Payment Run ${r.run_number}`, quantity: 1, rate: tot, amount: tot }],
+      totals: { subtotal: tot, taxAmount: 0, total: tot },
+      notes: '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'expense_claim') {
+    const res = await tx.query<any>(
+      `SELECT * FROM expense_claims WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Expense claim not found', 'NOT_FOUND');
+    const ex = res.rows[0];
+    const amt = toMoneyNumber(parseDecimal4(ex.amount));
+    return {
+      kind: 'expense_claim' as const,
+      id: Number(ex.id),
+      documentNumber: ex.claim_number,
+      title: 'EXPENSE CLAIM VOUCHER',
+      status: ex.status,
+      documentDate: String(ex.claim_date).slice(0, 10),
+      currencyCode: ex.currency_code || baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Claimant', name: ex.claimant_name || 'Employee' },
+      lines: [{ description: `${ex.category}: ${ex.description || 'Expense'}`, quantity: 1, rate: amt, amount: amt }],
+      totals: { subtotal: amt, taxAmount: 0, total: amt },
+      notes: ex.description || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'journal_entry') {
+    const res = await tx.query<any>(
+      `SELECT * FROM journal_transactions WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Journal entry not found', 'NOT_FOUND');
+    const jt = res.rows[0];
+    const jlines = await tx.query<any>(
+      `SELECT jl.description, jl.debit::text, jl.credit::text, a.code, a.name AS acct_name
+         FROM journal_lines jl
+         JOIN accounts a ON a.company_id = jl.company_id AND a.id = jl.account_id
+        WHERE jl.company_id = $1 AND jl.transaction_id = $2 ORDER BY jl.line_order ASC, jl.id ASC`,
+      [companyId, id]
+    );
+    const totalDebit = jlines.rows.reduce((s, l) => s + toMoneyNumber(parseDecimal4(l.debit)), 0);
+    return {
+      kind: 'journal_entry' as const,
+      id: Number(jt.id),
+      documentNumber: jt.entry_number,
+      title: 'GENERAL JOURNAL VOUCHER',
+      status: jt.reversed_by_transaction_id ? 'reversed' : jt.status,
+      documentDate: String(jt.txn_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Source', name: String(jt.source_type || 'manual') },
+      lines: jlines.rows.map(l => {
+        const d = toMoneyNumber(parseDecimal4(l.debit));
+        const c = toMoneyNumber(parseDecimal4(l.credit));
+        const amt = d > 0 ? d : c;
+        return {
+          description: `${l.code} ${l.acct_name}${l.description ? ` — ${l.description}` : ''} (${d > 0 ? 'DR' : 'CR'})`,
+          quantity: 1,
+          rate: amt,
+          amount: amt,
+        };
+      }),
+      totals: { subtotal: totalDebit, taxAmount: 0, total: totalDebit },
+      journalEntryNumber: jt.entry_number,
+      notes: jt.memo || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'inventory_adjustment') {
+    const res = await tx.query<any>(
+      `SELECT ia.*
+         FROM inventory_adjustments ia
+        WHERE ia.company_id = $1 AND ia.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Inventory adjustment not found', 'NOT_FOUND');
+    const a = res.rows[0];
+    return {
+      kind: 'inventory_adjustment' as const,
+      id: Number(a.id),
+      documentNumber: `ADJ-${a.id}`,
+      title: 'INVENTORY ADJUSTMENT DOCUMENT',
+      status: 'posted',
+      documentDate: String(a.adj_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Adjustment Ref', name: `ADJ-${a.id}` },
+      lines: [
+        {
+          description: a.memo || `Inventory Adjustment #${a.id}`,
+          quantity: 1,
+          rate: 0,
+          amount: 0,
+        },
+      ],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      journalEntryNumber: await fetchJournalNumber(a.journal_txn_id),
+      notes: a.memo || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'inventory_transfer') {
+    const res = await tx.query<any>(
+      `SELECT * FROM stock_transfers WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Stock transfer not found', 'NOT_FOUND');
+    const st = res.rows[0];
+    return {
+      kind: 'inventory_transfer' as const,
+      id: Number(st.id),
+      documentNumber: st.transfer_number,
+      title: 'INVENTORY TRANSFER DOCUMENT',
+      status: st.status,
+      documentDate: String(st.transfer_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Transfer Route', name: `${st.from_location} -> ${st.to_location}` },
+      lines: [],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: st.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'stocktake') {
+    const res = await tx.query<any>(
+      `SELECT * FROM stock_counts WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Stocktake not found', 'NOT_FOUND');
+    const sc = res.rows[0];
+    return {
+      kind: 'stocktake' as const,
+      id: Number(sc.id),
+      documentNumber: sc.count_number,
+      title: 'STOCKTAKE / CYCLE COUNT',
+      status: sc.status,
+      documentDate: String(sc.count_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Warehouse Count', name: sc.count_number },
+      lines: [],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: sc.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'work_order' || kind === 'bom') {
+    const res = await tx.query<any>(
+      `SELECT wo.*, c.company_name AS customer_name, c.customer_code
+         FROM work_orders wo
+         LEFT JOIN customers c ON c.company_id = wo.company_id AND c.id = wo.customer_id
+        WHERE wo.company_id = $1 AND wo.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Work order not found', 'NOT_FOUND');
+    const wo = res.rows[0];
+    return {
+      kind: kind as UnifiedDocumentKind,
+      id: Number(wo.id),
+      documentNumber: kind === 'bom' ? `BOM-${wo.work_order_number}` : wo.work_order_number,
+      title: kind === 'bom' ? 'BILL OF MATERIALS (BOM)' : 'PRODUCTION WORK ORDER',
+      status: wo.status,
+      documentDate: String(wo.created_at).slice(0, 10),
+      dueDate: wo.due_date ? String(wo.due_date).slice(0, 10) : undefined,
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: {
+        roleLabel: 'Customer',
+        name: wo.customer_name || `Customer #${wo.customer_id}`,
+        accountCode: wo.customer_code || undefined,
+      },
+      lines: [
+        {
+          description: `${wo.work_order_number} (${Number(wo.quantity_ordered)} units ordered)`,
+          quantity: Number(wo.quantity_ordered),
+          rate: 0,
+          amount: 0,
+        },
+      ],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: wo.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'qc_inspection') {
+    const res = await tx.query<any>(
+      `SELECT qc.*, pj.job_number, pj.title AS job_title
+         FROM quality_control_inspections qc
+         JOIN printing_jobs pj ON pj.company_id = qc.company_id AND pj.id = qc.printing_job_id
+        WHERE qc.company_id = $1 AND qc.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'QC inspection not found', 'NOT_FOUND');
+    const qc = res.rows[0];
+    return {
+      kind: 'qc_inspection' as const,
+      id: Number(qc.id),
+      documentNumber: `QC-${qc.id}`,
+      title: 'QUALITY CONTROL INSPECTION RECORD',
+      status: qc.disposition,
+      documentDate: String(qc.inspected_at).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Job Ticket', name: `${qc.job_number} — ${qc.job_title}` },
+      lines: [
+        {
+          description: `Sample size ${qc.sample_size} · Defects ${qc.defect_count} · Disposition: ${qc.disposition}`,
+          quantity: Number(qc.sample_size),
+          rate: 0,
+          amount: 0,
+        },
+      ],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: qc.notes || '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'dispatch_schedule') {
+    const res = await tx.query<any>(
+      `SELECT ds.*, dn.delivery_number
+         FROM delivery_schedules ds
+         LEFT JOIN delivery_notes dn ON dn.company_id = ds.company_id AND dn.id = ds.delivery_note_id
+        WHERE ds.company_id = $1 AND ds.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Dispatch schedule not found', 'NOT_FOUND');
+    const ds = res.rows[0];
+    return {
+      kind: 'dispatch_schedule' as const,
+      id: Number(ds.id),
+      documentNumber: `DISP-${ds.id}`,
+      title: 'DISPATCH SCHEDULE',
+      status: ds.status,
+      documentDate: String(ds.scheduled_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Delivery Note', name: ds.delivery_number || `DN #${ds.delivery_note_id}` },
+      lines: [
+        {
+          description: `Scheduled dispatch (${ds.time_window || 'Standard'})`,
+          quantity: 1,
+          rate: 0,
+          amount: 0,
+        },
+      ],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'contract_completion_receipt') {
+    const res = await tx.query<any>(
+      `SELECT m.*, pc.contract_number, pc.status AS contract_status, c.company_name AS school_name
+         FROM contract_assessment_milestones m
+         JOIN printing_contracts pc ON pc.company_id = m.company_id AND pc.id = m.contract_id
+         JOIN customers c ON c.company_id = pc.company_id AND c.id = pc.school_customer_id
+        WHERE m.company_id = $1 AND m.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Contract milestone not found', 'NOT_FOUND');
+    const m = res.rows[0];
+    const amt = toMoneyNumber(parseDecimal4(m.agreed_amount));
+    return {
+      kind: 'contract_completion_receipt' as const,
+      id: Number(m.id),
+      documentNumber: `${m.contract_number}-A${m.assessment_number}`,
+      title: 'CONTRACT COMPLETION RECORD',
+      status: m.status,
+      documentDate: String(m.completed_date || m.scheduled_date).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'School Institution', name: m.school_name },
+      lines: [{ description: `Assessment #${m.assessment_number}: ${m.label}`, quantity: 1, rate: amt, amount: amt }],
+      totals: { subtotal: amt, taxAmount: 0, total: amt },
+      notes: '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'customer_statement') {
+    const res = await tx.query<any>(
+      `SELECT cs.*, c.company_name AS customer_name, c.customer_code
+         FROM customer_statements cs
+         JOIN customers c ON c.company_id = cs.company_id AND c.id = cs.customer_id
+        WHERE cs.company_id = $1 AND cs.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Customer statement not found', 'NOT_FOUND');
+    const cs = res.rows[0];
+    return {
+      kind: 'customer_statement' as const,
+      id: Number(cs.id),
+      documentNumber: `STMT-${cs.customer_id}-${String(cs.period_end).slice(0, 10)}`,
+      title: 'CUSTOMER ACCOUNT STATEMENT',
+      status: 'issued',
+      documentDate: String(cs.statement_date).slice(0, 10),
+      currencyCode: cs.currency_code || baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Customer', name: cs.customer_name, accountCode: cs.customer_code || undefined },
+      lines: [
+        {
+          description: `Account Activity (${String(cs.period_start).slice(0, 10)} to ${String(cs.period_end).slice(0, 10)})`,
+          quantity: 1,
+          rate: toMoneyNumber(parseDecimal4(cs.closing_balance)),
+          amount: toMoneyNumber(parseDecimal4(cs.closing_balance)),
+        },
+      ],
+      totals: {
+        subtotal: toMoneyNumber(parseDecimal4(cs.opening_balance)),
+        taxAmount: 0,
+        total: toMoneyNumber(parseDecimal4(cs.closing_balance)),
+      },
+      notes: '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'vendor_statement') {
+    if (options.canReadBills === false) {
+      throw new AccountingError(403, 'Insufficient permissions to view vendor statements', 'FORBIDDEN');
+    }
+    const res = await tx.query<any>(
+      `SELECT vs.*, v.company_name AS vendor_name, v.vendor_code
+         FROM vendor_statements vs
+         JOIN vendors v ON v.company_id = vs.company_id AND v.id = vs.vendor_id
+        WHERE vs.company_id = $1 AND vs.id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Vendor statement not found', 'NOT_FOUND');
+    const vs = res.rows[0];
+    return {
+      kind: 'vendor_statement' as const,
+      id: Number(vs.id),
+      documentNumber: `STMT-VND-${vs.vendor_id}-${String(vs.period_end).slice(0, 10)}`,
+      title: 'SUPPLIER ACCOUNT STATEMENT',
+      status: 'issued',
+      documentDate: String(vs.statement_date).slice(0, 10),
+      currencyCode: vs.currency_code || baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Supplier', name: vs.vendor_name, accountCode: vs.vendor_code || undefined },
+      lines: [
+        {
+          description: `Supplier Statement (${String(vs.period_start).slice(0, 10)} to ${String(vs.period_end).slice(0, 10)})`,
+          quantity: 1,
+          rate: toMoneyNumber(parseDecimal4(vs.closing_balance)),
+          amount: toMoneyNumber(parseDecimal4(vs.closing_balance)),
+        },
+      ],
+      totals: {
+        subtotal: toMoneyNumber(parseDecimal4(vs.opening_balance)),
+        taxAmount: 0,
+        total: toMoneyNumber(parseDecimal4(vs.closing_balance)),
+      },
+      notes: '',
+      attachments: [],
+    };
+  }
+
+  if (kind === 'fiscal_report') {
+    const res = await tx.query<any>(
+      `SELECT * FROM report_export_snapshots WHERE company_id = $1 AND id = $2 LIMIT 1`,
+      [companyId, id]
+    );
+    if (res.rows.length === 0) throw new AccountingError(404, 'Report snapshot not found', 'NOT_FOUND');
+    const rs = res.rows[0];
+    return {
+      kind: 'fiscal_report' as const,
+      id: Number(rs.id),
+      documentNumber: rs.report_key,
+      title: 'FINANCIAL / TAX REPORT',
+      status: rs.status,
+      documentDate: String(rs.generated_at).slice(0, 10),
+      currencyCode: baseCurrency,
+      company: companyMeta,
+      counterparty: { roleLabel: 'Report Format', name: String(rs.format || 'PDF').toUpperCase() },
+      lines: [{ description: `Report Export: ${rs.report_key}`, quantity: 1, rate: 0, amount: 0 }],
+      totals: { subtotal: 0, taxAmount: 0, total: 0 },
+      notes: '',
       attachments: [],
     };
   }

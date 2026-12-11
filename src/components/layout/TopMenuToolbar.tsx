@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { ThemeStyle } from '../../types/accounting';
 import { appDialog } from '../../design-system';
+import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 
 export const TopMenuToolbar: React.FC = () => {
   const {
@@ -111,7 +112,17 @@ export const TopMenuToolbar: React.FC = () => {
   };
 
   const handlePrint = () => {
-    window.print();
+    void printWorkspaceWithVerifiedQr({
+      documentKind: 'fiscal_report',
+      documentNumber: `VIEW-${String(currentView || 'app').toUpperCase()}-${new Date().toISOString().slice(0, 10)}`,
+      title: `Workspace Print (${currentView})`,
+    }).catch(err => {
+      void appDialog.alert({
+        title: 'Verification QR Required',
+        message: err?.message || 'Unable to prepare a verified QR printout right now.',
+        tone: 'amber',
+      });
+    });
   };
 
   const userDisplayName = user?.displayName || user?.username || 'User';
@@ -702,8 +713,7 @@ export const TopMenuToolbar: React.FC = () => {
 
             {userMenuOpen && (
               <div
-                className="menu-pop right-0 left-auto w-72"
-                style={{ transformOrigin: 'top right' }}
+                className="menu-pop right-0 left-auto w-72 origin-top-right"
               >
                 {/* Identity header — avatar on the right */}
                 <div className="flex items-center gap-3 border-b border-slate-200/70 px-3 py-3 dark:border-white/[0.06]">

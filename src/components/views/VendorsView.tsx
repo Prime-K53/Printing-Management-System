@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import { ACCOUNTING_UPDATED_EVENT } from '../../services/accountingApi';
 import {
@@ -37,6 +38,10 @@ import {
   type Tone,
 } from '../common/ui';
 import { SecureUploadModal } from '../modals/SecureUploadModal';
+import { SendDocumentModal, type SendDocumentPayload } from '../modals/SendDocumentModal';
+import { ExcelImportModal } from '../modals/ExcelImportModal';
+import { excelApi } from '../../services/excelApi';
+import { generatePdfFileFromPrimeDoc } from '../../services/whatsappDelivery';
 import { AdvancedActionsMenu } from '../actions/AdvancedActionsMenu';
 import { resolveActions } from '../../actions/evaluateActions';
 import type { ActionEligibilityContext, AdvancedActionDefinition } from '../../actions/types';
@@ -68,6 +73,7 @@ import {
   Send,
   Shield,
   Star,
+  Upload,
   User,
 } from 'lucide-react';
 
@@ -169,12 +175,28 @@ export const VendorsView: React.FC = () => {
   const [profileLoading, setProfileLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = useCallback(async () => {
+    setErrorMsg(null);
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('vendors');
+      triggerShortcutNotice('Exported vendors to Excel (.xlsx).', 'success');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export vendors to Excel.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [triggerShortcutNotice]);
 
   // Detail state
   const [profile, setProfile] = useState<ApiVendorApProfile | null>(null);
   const [statements, setStatements] = useState<ApiVendorStatementSummary[]>([]);
   const [vendorAttachments, setVendorAttachments] = useState<AttachmentItem[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [sendStatementDoc, setSendStatementDoc] = useState<SendDocumentPayload | null>(null);
 
   const [detailTab, setDetailTab] = useState<DetailTab>('bills');
   const [billSearch, setBillSearch] = useState('');
@@ -203,11 +225,13 @@ export const VendorsView: React.FC = () => {
       setBills(bs);
       setSelectedVendorId(prev => (prev && vs.some(v => v.id === prev) ? prev : vs[0]?.id ?? null));
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to load suppliers');
+      const msg = err?.message || 'Unable to load suppliers';
+      setErrorMsg(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void loadData(); } });
     } finally {
       setLoading(false);
     }
-  }, [activeCompany?.id]);
+  }, [activeCompany?.id, triggerShortcutNotice]);
 
   const loadVendorDetail = useCallback(async (vendorId: number) => {
     setProfileLoading(true);
@@ -574,8 +598,12 @@ export const VendorsView: React.FC = () => {
         date: statementData.periodEnd,
         clientName: statementData.vendorName,
         customerName: statementData.vendorName,
-        address: statementData.remitToAddress || companyProfile.address || '',
-        phone: companyProfile.phone || '',
+        supplierName: statementData.vendorName,
+        vendorCode: statementData.vendorCode || selectedVendor?.vendorCode || '',
+        vendorTaxId: (selectedVendor as any)?.einOrSsn || (selectedVendor as any)?.taxId || '',
+        address: statementData.remitToAddress || selectedVendor?.address || '',
+        phone: selectedVendor?.phone || '',
+        email: selectedVendor?.email || '',
         openingBalance: Number(statementData.openingBalance) || 0,
         closingBalance: Number(statementData.closingBalance) || 0,
         finalBalance: Number(statementData.closingBalance) || 0,
@@ -602,11 +630,69 @@ export const VendorsView: React.FC = () => {
     setBusy(true);
     setErrorMsg(null);
     try {
-      await commercialApi.sendVendorStatement(selectedVendorId, statementParams());
-      triggerShortcutNotice('Supplier statement queued for email');
-      await loadVendorDetail(selectedVendorId);
+      const vend = selectedVendor || vendors.find(v => v.id === selectedVendorId);
+      const stmt =
+        statementData && Number(statementData.vendorId) === Number(selectedVendorId)
+          ? statementData
+          : await commercialApi.getVendorStatement(selectedVendorId, statementParams());
+      const cur = stmt.currencyCode || currency;
+      const lines = Array.isArray(stmt.lines) ? stmt.lines : [];
+      const totalDebit = lines.reduce((s: number, l: any) => s + (Number(l.charge) || 0), 0);
+      const totalCredit = lines.reduce((s: number, l: any) => s + (Number(l.credit) || 0), 0);
+      setSendStatementDoc({
+        documentType: 'Supplier Statement',
+        documentNumber: `STMT-VND-${stmt.vendorCode || selectedVendorId}`,
+        title: `${stmt.periodStart} to ${stmt.periodEnd}`,
+        documentKind: 'vendor_statement',
+        documentId: selectedVendorId,
+        vendorId: selectedVendorId,
+        periodStart: stmt.periodStart,
+        periodEnd: stmt.periodEnd,
+        sourceModule: 'vendors_statement',
+        recipientName: vend?.companyName || stmt.vendorName || undefined,
+        recipientEmail: vend?.email || undefined,
+        recipientPhone: vend?.phone || undefined,
+        amountLabel: formatCurrency(Number(stmt.closingBalance) || 0, cur),
+        dateLabel: `${stmt.periodStart} to ${stmt.periodEnd}`,
+        summaryText: `Opening AP: ${formatCurrency(Number(stmt.openingBalance) || 0, cur)}\nClosing AP: ${formatCurrency(Number(stmt.closingBalance) || 0, cur)}`,
+        resolvePdfFile: async () =>
+          generatePdfFileFromPrimeDoc({
+            type: 'ACCOUNT_STATEMENT',
+            fileName: `supplier-statement-${stmt.vendorCode || selectedVendorId}-${stmt.periodEnd}.pdf`,
+            companyName: companyProfile.name,
+            data: {
+              type: 'ACCOUNT_STATEMENT',
+              number: `STMT-VND-${stmt.vendorCode || selectedVendorId}`,
+              statementNumber: `STMT-VND-${stmt.vendorCode || selectedVendorId}`,
+              date: stmt.periodEnd,
+              clientName: stmt.vendorName || vend?.companyName || '',
+              customerName: stmt.vendorName || vend?.companyName || '',
+              address: stmt.remitToAddress || vend?.address || companyProfile.address || '',
+              phone: vend?.phone || companyProfile.phone || '',
+              openingBalance: Number(stmt.openingBalance) || 0,
+              closingBalance: Number(stmt.closingBalance) || 0,
+              finalBalance: Number(stmt.closingBalance) || 0,
+              startDate: stmt.periodStart,
+              endDate: stmt.periodEnd,
+              totalDebit,
+              totalCredit,
+              currency: cur,
+              transactions: lines.map((l: any) => ({
+                date: l.date,
+                reference: l.number,
+                description: l.type,
+                debit: Number(l.charge) || 0,
+                credit: Number(l.credit) || 0,
+                balance: Number(l.runningBalance) || 0,
+              })),
+            } as any,
+          }),
+        onCustomSend: async () => {
+          await loadVendorDetail(selectedVendorId);
+        },
+      });
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to send supplier statement');
+      setErrorMsg(err?.message || 'Failed to prepare supplier statement');
     } finally {
       setBusy(false);
     }
@@ -614,24 +700,18 @@ export const VendorsView: React.FC = () => {
 
   const handleExportCsv = () => {
     if (!selectedVendor) return;
-    const header = ['Bill #', 'Date', 'Due Date', 'Total', 'Balance Due', 'Status'].join(',');
-    const lines = activeDetailBills.map(b =>
-      [
-        `"${b.billNumber}"`,
+    downloadSafeCsv(
+      `${selectedVendor.vendorCode || 'vendor'}-bills.csv`,
+      ['Bill #', 'Date', 'Due Date', 'Total', 'Balance Due', 'Status'],
+      activeDetailBills.map(b => [
+        b.billNumber,
         b.billDate,
         b.dueDate,
         b.total.toFixed(2),
         b.balanceDue.toFixed(2),
-        `"${b.status}"`,
-      ].join(',')
+        b.status,
+      ])
     );
-    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${selectedVendor.vendorCode || 'vendor'}-bills.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
     triggerShortcutNotice(`Exported ${activeDetailBills.length} bill records`);
   };
 
@@ -733,12 +813,37 @@ export const VendorsView: React.FC = () => {
           subtitle="Select a supplier row to view their full AP profile, bills, aging, bank details, statements, and files."
           icon={loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Building2 className="h-4 w-4" />}
           actions={
-            canWrite && (
-              <Button variant="primary" size="sm" onClick={() => setIsNewVendorOpen(true)}>
-                <Plus className="h-3.5 w-3.5" />
-                Add Vendor
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleExportExcel}
+                disabled={exportingExcel}
+              >
+                {exportingExcel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                Export Excel
               </Button>
-            )
+              {canWrite && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setImportExcelOpen(true)}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Import Excel
+                </Button>
+              )}
+              {canWrite && (
+                <Button variant="primary" size="sm" onClick={() => setIsNewVendorOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Vendor
+                </Button>
+              )}
+            </>
           }
         />
 
@@ -747,41 +852,6 @@ export const VendorsView: React.FC = () => {
             {errorMsg}
           </InlineAlert>
         )}
-
-        <div className="kpi-strip grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <MetricTile
-            compact
-            tone="blue"
-            label="Total Suppliers"
-            value={vendors.length}
-            hint={`${activeCount} active accounts`}
-            icon={<Building2 className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone="emerald"
-            label="Preferred Suppliers"
-            value={preferredCount}
-            hint="Priority vendor partners"
-            icon={<Star className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone={holdCount > 0 ? 'rose' : 'neutral'}
-            label="On Hold / Blocked"
-            value={holdCount}
-            hint="Payments or POs restricted"
-            icon={<AlertTriangle className="h-4 w-4" />}
-          />
-          <MetricTile
-            compact
-            tone="amber"
-            label="Total A/P Balance"
-            value={formatCurrency(totalPayables, currency)}
-            hint="Open payables across company"
-            icon={<FileText className="h-4 w-4" />}
-          />
-        </div>
 
         <div className="register-shell">
           <div className="register-toolbar">
@@ -1032,6 +1102,12 @@ export const VendorsView: React.FC = () => {
             </div>
           </div>
         )}
+        <ExcelImportModal
+          open={importExcelOpen}
+          onClose={() => setImportExcelOpen(false)}
+          entity="vendors"
+          onImported={loadData}
+        />
       </PageShell>
     );
   }
@@ -1181,7 +1257,7 @@ export const VendorsView: React.FC = () => {
                       <FileText className="h-3.5 w-3.5 text-slate-400" />
                       Generate Supplier Statement
                     </button>
-                    {canSendStatements && selectedVendor.email && (
+                    {canSendStatements && (
                       <button
                         type="button"
                         disabled={busy}
@@ -2157,6 +2233,12 @@ export const VendorsView: React.FC = () => {
           </>
         )}
       </ModalShell>
+
+      <SendDocumentModal
+        open={Boolean(sendStatementDoc)}
+        onClose={() => setSendStatementDoc(null)}
+        document={sendStatementDoc}
+      />
     </PageShell>
   );
 };

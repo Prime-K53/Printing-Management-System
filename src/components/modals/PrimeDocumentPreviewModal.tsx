@@ -1,9 +1,10 @@
-import React, { Suspense, lazy, useMemo } from 'react';
+import React, { Suspense, useMemo } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
 import { mapPreviewModelToPrimeDoc } from '../../pdf/previewModelMapper';
+import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { DocumentPreviewModal } from './DocumentPreviewModal';
 
-const PreviewModal = lazy(() =>
+const PreviewModal = lazyWithRetry(() =>
   import('../../pdf/PreviewModal').then(m => ({ default: m.PreviewModal }))
 );
 

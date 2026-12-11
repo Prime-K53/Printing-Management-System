@@ -56,4 +56,33 @@ export const resolveReceiptPaymentBadge = (
   return { label: status, tone: TONE.outstanding };
 };
 
-export const buildReceiptAcknowledgement = (..._args: any[]) => '';
+export const buildReceiptAcknowledgement = (input?: {
+  receiptNumber?: string;
+  customerName?: string;
+  amountReceived?: number;
+  amount?: number;
+  paymentMethod?: string;
+  currency?: string;
+  currencySymbol?: string;
+  accountBalance?: number;
+  isCancelled?: boolean;
+  cancelled?: boolean;
+  status?: string;
+} | null): string => {
+  if (!input) return '';
+  const badge = resolveReceiptPaymentBadge(input);
+  if (badge.label === 'CANCELLED') {
+    return 'This payment receipt has been voided/cancelled and is no longer valid.';
+  }
+  const currency = String(input.currencySymbol || input.currency || '').trim();
+  const amount = Number(input.amountReceived ?? input.amount);
+  const amountStr = Number.isFinite(amount)
+    ? `${currency ? `${currency} ` : ''}${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : '';
+  const method = String(input.paymentMethod || '').trim();
+  const parts = ['Received with thanks'];
+  if (input.customerName) parts.push(`from ${String(input.customerName).trim()}`);
+  if (amountStr) parts.push(`the sum of ${amountStr}`);
+  if (method) parts.push(`via ${method}`);
+  return `${parts.join(' ')}.`;
+};

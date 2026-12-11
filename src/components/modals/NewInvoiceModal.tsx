@@ -3,7 +3,8 @@ import { useAccounting } from '../../context/AccountingContext';
 import { quoteApi } from '../../services/quoteApi';
 import { formatCurrency } from '../../utils/currency';
 import { commercialApi, ApiCustomer } from '../../services/commercialApi';
-import { accountingApi, ApiAccount } from '../../services/accountingApi';
+import { accountingApi, ACCOUNTING_UPDATED_EVENT, ApiAccount } from '../../services/accountingApi';
+import { openQuoteRecord } from '../../services/recordNavigation';
 import { ModalHeader, ModalShell, Button, InlineAlert } from '../common/ui';
 import { appDialog } from '../../design-system';
 import { Sparkles, Copy, FileText, X } from 'lucide-react';
@@ -181,6 +182,7 @@ export const NewInvoiceModal: React.FC<{
     isNewInvoiceOpen,
     setIsNewInvoiceOpen,
     setIsNewCustomerOpen,
+    setCurrentView,
     newInvoiceMode,
     companyProfile,
     examPapers,
@@ -189,6 +191,7 @@ export const NewInvoiceModal: React.FC<{
   } = useAccounting();
   const { baseCurrency, rateFor, loading: fxLoading } = useFxRates();
   const open = openProp !== undefined ? openProp : isNewInvoiceOpen;
+  const isQuoteMode = docMode === 'quote' || (openProp === undefined && newInvoiceMode === 'quote');
 
   const [customers, setCustomers] = useState<ApiCustomer[]>([]);
   const [items, setItems] = useState<any[]>([]);
@@ -329,7 +332,7 @@ export const NewInvoiceModal: React.FC<{
     setLoading(true);
     // Show the real next document number (read-only preview; does not consume it).
     const nextScope =
-      docMode === 'quote'
+      isQuoteMode
         ? 'quote'
         : newInvoiceMode === 'estimate'
         ? 'estimate'
@@ -620,17 +623,22 @@ export const NewInvoiceModal: React.FC<{
     setError(null);
     try {
       const payloadLines = lines
-        .filter(l => l.description.trim().length > 0)
-        .map(l => ({
-          itemId: l.itemId ? Number(l.itemId) : null,
-          description: l.description.trim() || 'Printing Service / Product',
-          quantity: String(l.quantity),
-          rate: String(l.rate),
-          taxable: !isExempt,
-          printSpec: l.printSpec || null,
-          depositPercent: l.depositPercent ?? 0,
-          preDeliveryInvoiceAllowed: Boolean(l.preDeliveryInvoiceAllowed) || Number(l.depositPercent ?? 0) > 0,
-        }));
+        .map((l, idx) => ({ l, idx }))
+        .filter(({ l }) => l.description.trim().length > 0)
+        .map(({ l, idx }) => {
+          const qty = Number(l.quantity) || 0;
+          const effectiveRate = discountAmount > 0 && qty > 0 ? allocated4[idx] / qty / SCALE : l.rate;
+          return {
+            itemId: l.itemId ? Number(l.itemId) : null,
+            description: l.description.trim() || 'Printing Service / Product',
+            quantity: String(l.quantity),
+            rate: String(Number(Math.max(0, effectiveRate).toFixed(4))),
+            taxable: !isExempt,
+            printSpec: l.printSpec || null,
+            depositPercent: l.depositPercent ?? 0,
+            preDeliveryInvoiceAllowed: Boolean(l.preDeliveryInvoiceAllowed) || Number(l.depositPercent ?? 0) > 0,
+          };
+        });
       if (otherChargesValue > 0) {
         payloadLines.push({
           itemId: null,
@@ -643,20 +651,29 @@ export const NewInvoiceModal: React.FC<{
           preDeliveryInvoiceAllowed: false,
         });
       }
+      const validUntilDate = dueDate || date;
       const q: any = await (quoteApi as any).create({
         customerId: Number(customerId),
         ...(selectedBranch ? { branchId: selectedBranch.id, branchName: selectedBranch.branchName } : {}),
         title: notes?.trim() || 'Quotation',
-        validUntil: date,
+        validUntil: validUntilDate,
         taxRate: String(Math.max(0, taxPercent)),
         notes: withBranchNote(notes, selectedBranch),
         lines: payloadLines,
       });
+      const quoteId = q?.id || q?.quote?.id || undefined;
       const quoteNum = q?.quote_number || q?.quote?.quote_number || 'Recorded';
-      triggerShortcutNotice?.(`Created Quotation ${q?.quote_number || ''}`);
+      window.dispatchEvent(new CustomEvent(ACCOUNTING_UPDATED_EVENT));
+      if (openProp === undefined) {
+        if (quoteId || (quoteNum && quoteNum !== 'Recorded')) {
+          openQuoteRecord({ recordId: quoteId, recordNumber: quoteNum !== 'Recorded' ? quoteNum : undefined });
+        }
+        setCurrentView?.('quotes');
+      }
+      triggerShortcutNotice?.(`Created Quotation ${quoteNum !== 'Recorded' ? quoteNum : ''}`.trim());
       showTransactionSuccess?.({
         title: 'Quotation Created Successfully',
-        subtitle: 'Saved and ready to send or convert to a sales order.',
+        subtitle: 'Saved to Quotations and ready to send or convert to a sales order.',
         documentType: 'Quotation',
         documentNumber: quoteNum,
         amountLabel: fmt(total),
@@ -664,7 +681,7 @@ export const NewInvoiceModal: React.FC<{
         details: [
           { label: 'Customer', value: selectedCustomer?.companyName || '—', emphasis: true },
           ...(selectedBranch ? [{ label: 'Branch', value: selectedBranch.branchName }] : []),
-          { label: 'Valid Until', value: date, mono: true },
+          { label: 'Valid Until', value: validUntilDate, mono: true },
           { label: 'Line Items', value: `${validLineCount} item${validLineCount === 1 ? '' : 's'}` },
           ...(notes.trim() ? [{ label: 'Notes', value: notes.trim() }] : []),
         ],
@@ -672,6 +689,10 @@ export const NewInvoiceModal: React.FC<{
           documentType: 'Quotation',
           documentNumber: quoteNum,
           title: notes?.trim() || 'Quotation',
+          documentKind: 'quote',
+          documentId: quoteId,
+          customerId: Number(customerId),
+          sourceModule: 'new_invoice_modal_quote',
           recipientName: selectedCustomer?.companyName,
           recipientEmail: selectedCustomer?.email || undefined,
           recipientPhone: selectedCustomer?.phone || undefined,
@@ -690,8 +711,8 @@ export const NewInvoiceModal: React.FC<{
 
   const canSave = Boolean(customerId) && validLineCount > 0 && currencyReady && !loading;
 
-  const isEstimate = newInvoiceMode === 'estimate';
-  const isReceiptDefault = newInvoiceMode === 'sales_receipt';
+  const isEstimate = !isQuoteMode && newInvoiceMode === 'estimate';
+  const isReceiptDefault = !isQuoteMode && newInvoiceMode === 'sales_receipt';
 
   const submitEstimate = async () => {
     if (!customerId || validLineCount === 0 || !currencyReady) return;
@@ -742,6 +763,10 @@ export const NewInvoiceModal: React.FC<{
         sendPayload: {
           documentType: 'Estimate',
           documentNumber: estNum,
+          documentKind: 'estimate',
+          documentId: (est as any)?.id || undefined,
+          customerId: Number(customerId),
+          sourceModule: 'new_invoice_modal_estimate',
           recipientName: selectedCustomer?.companyName,
           recipientEmail: selectedCustomer?.email || undefined,
           recipientPhone: selectedCustomer?.phone || undefined,
@@ -894,6 +919,10 @@ export const NewInvoiceModal: React.FC<{
         sendPayload: {
           documentType: isSalesReceipt ? 'Sales Receipt' : 'Invoice',
           documentNumber: inv.invoiceNumber,
+          documentKind: isSalesReceipt ? 'sales_receipt' : 'invoice',
+          documentId: inv.id,
+          customerId: Number(customerId),
+          sourceModule: 'new_invoice_modal',
           recipientName: selectedCustomer?.companyName,
           recipientEmail: selectedCustomer?.email || undefined,
           recipientPhone: selectedCustomer?.phone || undefined,
@@ -927,9 +956,9 @@ export const NewInvoiceModal: React.FC<{
       className="!max-w-[1040px]"
     >
       <ModalHeader
-        title={docMode === 'quote' ? 'New Quotation' : isReceiptDefault ? 'Create Sales Receipt' : 'Create Invoice'}
+        title={isQuoteMode ? 'New Quotation' : isReceiptDefault ? 'Create Sales Receipt' : 'Create Invoice'}
         subtitle={
-          docMode === 'quote'
+          isQuoteMode
             ? 'Quote a customer for printing products or services'
             : isReceiptDefault
               ? 'Record an instant paid customer receipt'
@@ -1037,14 +1066,16 @@ export const NewInvoiceModal: React.FC<{
 
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-2xs font-bold uppercase tracking-[0.1em] text-brand-600 dark:text-brand-400">
-              <span>Invoice details</span>
+              <span>{isQuoteMode ? 'Quotation details' : 'Invoice details'}</span>
               <span className="h-px flex-1 bg-slate-200 dark:bg-white/[0.08]" />
             </div>
             <div>
               <label className="mb-1.5 block text-2xs font-medium text-slate-600 dark:text-slate-300" htmlFor="inv-number">
-                {docMode === 'quote' || isEstimate
+                {isQuoteMode
+                  ? 'Quotation number'
+                  : isEstimate
                   ? 'Quote / Estimate number'
-                  : newInvoiceMode === 'sales_receipt'
+                  : isReceiptDefault
                   ? 'Sales receipt number'
                   : 'Invoice number'}
               </label>
@@ -1064,7 +1095,7 @@ export const NewInvoiceModal: React.FC<{
             </div>
             <div>
               <label className="mb-1.5 block text-2xs font-medium text-slate-600 dark:text-slate-300" htmlFor="inv-date">
-                Invoice date <span className="text-rose-600 dark:text-rose-400">*</span>
+                {isQuoteMode ? 'Quotation date' : 'Invoice date'} <span className="text-rose-600 dark:text-rose-400">*</span>
               </label>
               <input
                 id="inv-date"
@@ -1090,7 +1121,7 @@ export const NewInvoiceModal: React.FC<{
               </div>
               <div>
                 <label className="mb-1.5 block text-2xs font-medium text-slate-600 dark:text-slate-300" htmlFor="inv-due">
-                  Due date
+                  {isQuoteMode ? 'Valid until' : 'Due date'}
                 </label>
                 <input
                   id="inv-due"
@@ -1431,7 +1462,7 @@ export const NewInvoiceModal: React.FC<{
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">
-                      Gross Profit{costKnown && grossMarginPct != null ? ` (${grossMarginPct.toFixed(2)}%)` : ''}
+                      Gross Profit{costKnown && grossMarginPct != null ? ` (${Math.round(grossMarginPct) || 0}%)` : ''}
                     </span>
                     <span
                       className={`font-mono font-semibold tabular-nums ${
@@ -1473,7 +1504,9 @@ export const NewInvoiceModal: React.FC<{
               </div>
               <p className="flex items-start gap-1.5 pt-1 text-2xs text-slate-500 dark:text-slate-400">
                 <FileText className="mt-0.5 h-3 w-3 shrink-0" />
-                Posted directly to Accounts Receivable, Inventory &amp; General Ledger on save.
+                {isQuoteMode
+                  ? 'Saved as a draft Quotation. No ledger or inventory posting occurs until accepted and invoiced.'
+                  : 'Posted directly to Accounts Receivable, Inventory & General Ledger on save.'}
               </p>
             </div>
           </div>
@@ -1500,7 +1533,7 @@ export const NewInvoiceModal: React.FC<{
           >
             Cancel
           </button>
-          {!isEstimate && (
+          {!isEstimate && !isQuoteMode && (
             <button
               type="button"
               onClick={() => handleSave(true)}
@@ -1512,11 +1545,11 @@ export const NewInvoiceModal: React.FC<{
           )}
           <button
             type="button"
-            onClick={() => (docMode === 'quote' ? submitQuote() : isEstimate ? submitEstimate() : handleSave(false))}
+            onClick={() => (isQuoteMode ? submitQuote() : isEstimate ? submitEstimate() : handleSave(false))}
             disabled={saveDisabled}
             className="btn modal-btn-primary"
           >
-            {isEstimate ? 'Save Estimate' : isReceiptDefault ? 'Save Receipt' : 'Save & Finalise'}
+            {isQuoteMode ? 'Save Quotation' : isEstimate ? 'Save Estimate' : isReceiptDefault ? 'Save Receipt' : 'Save & Finalise'}
           </button>
         </div>
       </footer>

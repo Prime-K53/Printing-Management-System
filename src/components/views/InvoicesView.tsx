@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
+import { excelApi } from '../../services/excelApi';
 import { useAuth } from '../../context/AuthContext';
 import { ACCOUNTING_UPDATED_EVENT, accountingApi, ApiAccount } from '../../services/accountingApi';
 import { ApiCustomer, ApiInvoice, commercialApi } from '../../services/commercialApi';
@@ -20,6 +22,7 @@ import { DocumentPreviewKind, mapApiPreviewToModel } from '../../types/documents
 import { formatCurrency } from '../../utils/currency';
 import { appDialog, confirmActionModal } from '../../design-system';
 import { RecordNumberLink } from '../common/RecordNumberLink';
+import { TableSelectionBar } from '../common/TableSelectionBar';
 import {
   Button,
   FormField,
@@ -88,6 +91,7 @@ import { WriteOffBalanceModal } from '../modals/WriteOffBalanceModal';
 import { InvoiceDetailsWorkspace } from './InvoiceDetailsWorkspace';
 import { ReceiptDetailsWorkspace } from '../documents/ReceiptDetailsWorkspace';
 import { CreditNoteDetailsWorkspace } from '../documents/CreditNoteDetailsWorkspace';
+import { SendDocumentModal, type SendDocumentPayload } from '../modals/SendDocumentModal';
 
 type SalesTab = 'invoices' | 'payments' | 'creditMemos' | 'estimates' | 'recurring' | 'collections';
 
@@ -426,37 +430,30 @@ function CustomerPaymentsInner({
   const selected = payments.filter((p) => selection.isSelected(p.id));
 
   const exportSelected = () => {
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Payment', 'Customer', 'Date', 'Method', 'Amount', 'Allocated', 'Status'];
-    const lines = selected.map((p) =>
-      [p.paymentNumber, p.customerName, p.paymentDate, p.paymentMethod, p.amount, allocatedOf(p), p.isVoided ? 'Voided' : 'Posted']
-        .map(cell)
-        .join(',')
+    downloadSafeCsv(
+      'customer-payments-selection.csv',
+      ['Payment', 'Customer', 'Date', 'Method', 'Amount', 'Allocated', 'Status'],
+      selected.map((p) => [
+        p.paymentNumber,
+        p.customerName,
+        p.paymentDate,
+        p.paymentMethod,
+        p.amount,
+        allocatedOf(p),
+        p.isVoided ? 'Voided' : 'Posted',
+      ])
     );
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'customer-payments-selection.csv';
-    a.click();
-    URL.revokeObjectURL(url);
     notify(`Exported ${selected.length} payment(s)`);
   };
 
   return (
     <>
-      {selected.length > 0 && (
-        <div className="flex justify-end px-1">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={exportSelected}
-            icon={<Download className="h-3.5 w-3.5" />}
-          >
-            Export selected ({selected.length})
-          </Button>
-        </div>
-      )}
+      <TableSelectionBar
+        count={selected.length}
+        onExportCsv={exportSelected}
+        onClear={() => selection.clear()}
+        className="mx-1"
+      />
 
       <div className="surface overflow-hidden">
         <div className="surface-header">
@@ -592,6 +589,10 @@ function CustomerPaymentsInner({
             ? {
                 documentType: 'Payment Receipt',
                 documentNumber: detail.paymentNumber,
+                documentKind: 'payment_receipt',
+                documentId: detail.id,
+                customerId: detail.customerId ?? undefined,
+                sourceModule: 'payments_drawer',
                 recipientName: detail.customerName || undefined,
                 amountLabel: formatCurrency(detail.amount, currency),
                 statusLabel: detail.isVoided ? 'Voided' : 'Posted',
@@ -721,35 +722,29 @@ function InvoicesTableInner({
   const allSelected = rows.length > 0 && rows.every((r) => selection.isSelected(r.id));
 
   const exportSelected = () => {
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Document', 'Customer', 'Date', 'Due', 'Total', 'Balance Due', 'Status'];
-    const lines = selectedRows.map((r) =>
-      [r.invoiceNumber, r.customerName, r.invoiceDate, r.dueDate, r.total, r.balanceDue, r.status].map(cell).join(',')
+    downloadSafeCsv(
+      'invoices-selection.csv',
+      ['Document', 'Customer', 'Date', 'Due', 'Total', 'Balance Due', 'Status'],
+      selectedRows.map((r) => [
+        r.invoiceNumber,
+        r.customerName,
+        r.invoiceDate,
+        r.dueDate,
+        r.total,
+        r.balanceDue,
+        r.status,
+      ])
     );
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'invoices-selection.csv';
-    a.click();
-    URL.revokeObjectURL(url);
     notify(`Exported ${selectedRows.length} document(s)`);
   };
 
   return (
     <>
-      {selectedRows.length > 0 && (
-        <div className="flex justify-end">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={exportSelected}
-            icon={<Download className="h-3.5 w-3.5" />}
-          >
-            Export selected ({selectedRows.length})
-          </Button>
-        </div>
-      )}
+      <TableSelectionBar
+        count={selectedRows.length}
+        onExportCsv={exportSelected}
+        onClear={() => selection.clear()}
+      />
       <div className="surface overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -1023,6 +1018,21 @@ export const InvoicesView: React.FC = () => {
   const [recQty, setRecQty] = useState('1');
   const [recRate, setRecRate] = useState('2500');
   const [recTaxRate, setRecTaxRate] = useState('16');
+  const [sendDoc, setSendDoc] = useState<SendDocumentPayload | null>(null);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = useCallback(async () => {
+    setErrorMsg(null);
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('invoices');
+      triggerShortcutNotice('Exported invoices register to Excel (.xlsx).', 'success');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export invoices to Excel.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [triggerShortcutNotice]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -1065,11 +1075,13 @@ export const InvoicesView: React.FC = () => {
         setPmtDepositAcctId(bankAccts[0].id);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to load sales ledger');
+      const msg = err?.message || 'Failed to load sales ledger';
+      setErrorMsg(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void loadData(); } });
     } finally {
       setLoading(false);
     }
-  }, [activeCompany?.id, docCustomerId, docDepositAcctId]);
+  }, [activeCompany?.id, docCustomerId, docDepositAcctId, triggerShortcutNotice]);
 
   const openWorkspace = useCallback(async (id: number) => {
     if (openingRef.current) return;
@@ -1700,14 +1712,27 @@ export const InvoicesView: React.FC = () => {
         isVisible: () => canSendReminder,
         isEnabled: () => canSendReminder ? true : { enabled: false, reason: 'Invoice is not eligible for reminders' },
         execute: async () => {
-          try {
-            await commercialApi.sendInvoiceReminder(inv.id);
-            triggerShortcutNotice(`Logged payment reminder for ${inv.invoiceNumber}`);
-            await loadData();
-          } catch (err: any) {
-            setErrorMsg(err?.message || 'Failed to send reminder');
-            throw err;
-          }
+          const cust = customers.find((c) => c.id === inv.customerId);
+          setSendDoc({
+            documentType: inv.isSalesReceipt ? 'Sales Receipt' : 'Invoice',
+            documentNumber: inv.invoiceNumber,
+            title: 'Payment Reminder',
+            documentKind: inv.isSalesReceipt ? 'sales_receipt' : 'invoice',
+            documentId: inv.id,
+            customerId: inv.customerId,
+            sourceModule: 'invoices_reminder',
+            recipientName: cust?.companyName || inv.customerName || undefined,
+            recipientEmail: cust?.email || undefined,
+            recipientPhone: cust?.phone || undefined,
+            amountLabel: formatCurrency(inv.total, currency),
+            statusLabel: inv.status,
+            dateLabel: inv.invoiceDate,
+            summaryText: `Friendly payment reminder for ${inv.invoiceNumber}. Outstanding balance due: ${formatCurrency(inv.balanceDue, currency)} (Due ${inv.dueDate || 'on receipt'}).`,
+            onCustomSend: async () => {
+              await commercialApi.sendInvoiceReminder(inv.id).catch(() => {});
+              await loadData();
+            },
+          });
         },
       },
       {
@@ -1765,16 +1790,26 @@ export const InvoicesView: React.FC = () => {
         requiredPermission: 'invoices:read',
         execute: async () => {
           try {
+            const cust = customers.find(
+              (c) => String(c.id) === String(inv.customerId)
+            ) as any;
             const pdfData = {
-              type: 'INVOICE',
+              type: inv.isSalesReceipt ? 'SALES_RECEIPT' : 'INVOICE',
               number: inv.invoiceNumber,
               date: inv.invoiceDate,
               dueDate: inv.dueDate,
               paymentTerms: inv.terms,
               clientName: inv.customerName,
-              address: companyProfile.address,
-              phone: companyProfile.phone,
-              email: companyProfile.email,
+              customerName: inv.customerName,
+              departmentName:
+                cust?.accountRole === 'department' || cust?.accountRole === 'legacy_sub'
+                  ? cust?.companyName || cust?.name
+                  : undefined,
+              departmentCode: cust?.departmentCode || undefined,
+              parentSchoolName: cust?.parentSchoolName || undefined,
+              address: cust?.billingAddress || cust?.address || '',
+              phone: cust?.phone || '',
+              email: cust?.email || '',
               currency: inv.currencyCode,
               items: inv.lines.map((line: any) => ({
                 desc: line.description,
@@ -1784,22 +1819,32 @@ export const InvoicesView: React.FC = () => {
               })),
               subtotal: inv.subtotal,
               discount: 0,
+              taxRate: inv.taxRate,
               taxAmount: inv.taxAmount,
               totalAmount: inv.total,
               amountPaid: inv.amountPaid,
               balanceDue: inv.balanceDue,
               status: inv.status,
+              notes: inv.notes,
             };
 
             const config = {
               ...(getStoredCompanyConfig() || {}),
               companyName: companyProfile.name,
+              legalName: companyProfile.legalName,
+              ein: companyProfile.ein,
               address: companyProfile.address,
+              cityStateZip: companyProfile.cityStateZip,
               phone: companyProfile.phone,
               email: companyProfile.email,
             };
 
-            await downloadPrimeDocumentLazy('INVOICE', pdfData, config, `invoice-${inv.invoiceNumber}.pdf`);
+            await downloadPrimeDocumentLazy(
+              inv.isSalesReceipt ? 'SALES_RECEIPT' : 'INVOICE',
+              pdfData,
+              config,
+              `invoice-${inv.invoiceNumber}.pdf`
+            );
             triggerShortcutNotice(`PDF downloaded for ${inv.invoiceNumber}`);
           } catch (err: any) {
             triggerShortcutNotice(`PDF download failed: ${err?.message || 'unknown error'}`, 'error');
@@ -1815,14 +1860,26 @@ export const InvoicesView: React.FC = () => {
         requiredPermission: 'invoices:write',
         isVisible: () => inv.status !== 'voided',
         execute: async () => {
-          try {
-            await commercialApi.sendInvoiceReminder(inv.id);
-            triggerShortcutNotice(`Logged email delivery for ${inv.invoiceNumber}`);
-            await loadData();
-          } catch (err: any) {
-            setErrorMsg(err?.message || 'Failed to email invoice');
-            throw err;
-          }
+          const cust = customers.find((c) => c.id === inv.customerId);
+          setSendDoc({
+            documentType: inv.isSalesReceipt ? 'Sales Receipt' : 'Invoice',
+            documentNumber: inv.invoiceNumber,
+            documentKind: inv.isSalesReceipt ? 'sales_receipt' : 'invoice',
+            documentId: inv.id,
+            customerId: inv.customerId,
+            sourceModule: 'invoices_list_send',
+            recipientName: cust?.companyName || inv.customerName || undefined,
+            recipientEmail: cust?.email || undefined,
+            recipientPhone: cust?.phone || undefined,
+            amountLabel: formatCurrency(inv.total, currency),
+            statusLabel: inv.status,
+            dateLabel: inv.invoiceDate,
+            summaryText: `Balance due: ${formatCurrency(inv.balanceDue, currency)} (Due ${inv.dueDate || '—'})`,
+            onCustomSend: async () => {
+              await commercialApi.sendInvoiceReminder(inv.id).catch(() => {});
+              await loadData();
+            },
+          });
         },
       },
       {
@@ -1833,9 +1890,22 @@ export const InvoicesView: React.FC = () => {
         groupLabel: 'Customer communication',
         requiredPermission: 'invoices:read',
         execute: async () => {
-          const link = `${window.location.origin}/invoices/${inv.id}`;
-          await navigator.clipboard?.writeText(`${inv.invoiceNumber} ${link}`);
-          triggerShortcutNotice(`Copied share link for ${inv.invoiceNumber}`);
+          const cust = customers.find((c) => c.id === inv.customerId);
+          setSendDoc({
+            documentType: inv.isSalesReceipt ? 'Sales Receipt' : 'Invoice',
+            documentNumber: inv.invoiceNumber,
+            documentKind: inv.isSalesReceipt ? 'sales_receipt' : 'invoice',
+            documentId: inv.id,
+            customerId: inv.customerId,
+            sourceModule: 'invoices_list_share',
+            recipientName: cust?.companyName || inv.customerName || undefined,
+            recipientEmail: cust?.email || undefined,
+            recipientPhone: cust?.phone || undefined,
+            amountLabel: formatCurrency(inv.total, currency),
+            statusLabel: inv.status,
+            dateLabel: inv.invoiceDate,
+            summaryText: `Balance due: ${formatCurrency(inv.balanceDue, currency)} (Due ${inv.dueDate || '—'})`,
+          });
         },
       },
       {
@@ -2267,30 +2337,29 @@ export const InvoicesView: React.FC = () => {
     );
   }
 
-  if (workspaceData) {
-    const matchedInv = invoices.find((i) => i.id === workspaceData.invoice?.id);
-    return (
-      <PageShell>
+  return (
+    <PageShell>
+      {workspaceData ? (
         <InvoiceDetailsWorkspace
           workspace={workspaceData}
           onBack={handleWorkspaceBack}
-          actionsSlot={matchedInv ? renderInvoiceActions(matchedInv) : undefined}
+          actionsSlot={
+            (() => {
+              const matchedInv = invoices.find((i) => i.id === workspaceData.invoice?.id);
+              return matchedInv ? renderInvoiceActions(matchedInv) : undefined;
+            })()
+          }
           onCreateCreditNote={
             canWrite
               ? () => {
-                  setWorkspaceData(null);
-                  setActiveTab('creditMemos');
+                  const custId = Number(workspaceData.invoice?.customerId ?? workspaceData.customer?.id ?? 0);
+                  if (custId > 0) setCmCustomerId(custId);
+                  setIsCreditMemoOpen(true);
                 }
               : undefined
           }
         />
-      </PageShell>
-    );
-  }
-
-  if (receiptOpenId != null) {
-    return (
-      <PageShell>
+      ) : receiptOpenId != null ? (
         <ReceiptDetailsWorkspace
           workspace={receiptWorkspace}
           loading={receiptWorkspaceLoading}
@@ -2310,7 +2379,7 @@ export const InvoicesView: React.FC = () => {
               confirmLabel: 'Void Receipt',
               destructive: true,
             });
-            if (!ok) return;
+            if (!ok.confirmed) return;
             try {
               await commercialApi.voidPayment(paymentId);
               triggerShortcutNotice(`Reversed receipt ${receiptNumber}`);
@@ -2321,13 +2390,7 @@ export const InvoicesView: React.FC = () => {
             }
           }}
         />
-      </PageShell>
-    );
-  }
-
-  if (cmOpenId != null) {
-    return (
-      <PageShell>
+      ) : cmOpenId != null ? (
         <CreditNoteDetailsWorkspace
           workspace={cmWorkspace}
           loading={cmWorkspaceLoading}
@@ -2344,35 +2407,39 @@ export const InvoicesView: React.FC = () => {
             const custOpen = invoices.filter(
               (i) => i.customerId === cm.customerId && i.status !== 'voided' && i.balanceDue > 0
             );
-            setCmOpenId(null);
             setApplyCmTarget(cm);
             setApplyCmInvoiceId(custOpen[0]?.id || 0);
             setApplyCmAmount(String(Math.min(cm.remainingCredit, custOpen[0]?.balanceDue || cm.remainingCredit)));
           }}
         />
-      </PageShell>
-    );
-  }
-
-  return (
-    <PageShell>
+      ) : (
+        <>
       <PageHeader
         title="Invoices & Accounts Receivable (A/R)"
         subtitle="Live A/R ledger for sales invoices, point-of-sale receipts, customer payments, credit memos, estimates, and recurring schedules."
         icon={<FileText className="h-4 w-4" strokeWidth={1.75} />}
         actions={
           <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+              icon={exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" strokeWidth={1.75} />}
+            >
+              Export Excel
+            </Button>
             {canWriteEst && (
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => {
-                  setNewInvoiceMode('estimate');
+                  setNewInvoiceMode('quote');
                   setIsNewInvoiceOpen(true);
                 }}
                 icon={<FileText className="h-3.5 w-3.5" strokeWidth={1.75} />}
               >
-                New Quote
+                New Quotation
               </Button>
             )}
             {canWrite && (
@@ -3042,14 +3109,35 @@ export const InvoicesView: React.FC = () => {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm ml-2"
-                            onClick={async () => {
-                              try {
-                                await commercialApi.resendEmail(em.id);
-                                triggerShortcutNotice('Email re-queued for delivery');
-                                await loadData();
-                              } catch (e: any) {
-                                triggerShortcutNotice(e?.message || 'Resend failed', 'error');
-                              }
+                            onClick={() => {
+                              const matchedCust = customers.find(
+                                (c) =>
+                                  (em.customerId && c.id === em.customerId) ||
+                                  (em.recipient &&
+                                    (c.email?.toLowerCase() === String(em.recipient).toLowerCase() ||
+                                      c.phone === em.recipient))
+                              );
+                              const entityKind = em.entityType ? String(em.entityType).toLowerCase() : undefined;
+                              const supportedKind =
+                                entityKind && ['invoice', 'sales_receipt', 'estimate', 'quote', 'credit_memo', 'payment_receipt', 'customer_statement'].includes(entityKind)
+                                  ? entityKind
+                                  : undefined;
+                              setSendDoc({
+                                documentType: em.subject || 'Communication',
+                                documentNumber: em.entityId ? `#${em.entityId}` : String(em.id),
+                                documentKind: supportedKind,
+                                documentId: supportedKind && em.entityId ? Number(em.entityId) : undefined,
+                                customerId: matchedCust?.id || em.customerId || undefined,
+                                sourceModule: 'collections_resend',
+                                recipientName: matchedCust?.companyName || undefined,
+                                recipientEmail: matchedCust?.email || (String(em.recipient || '').includes('@') ? em.recipient : undefined),
+                                recipientPhone: matchedCust?.phone || (!String(em.recipient || '').includes('@') ? em.recipient : undefined),
+                                summaryText: em.subject || undefined,
+                                onCustomSend: async () => {
+                                  await commercialApi.resendEmail(em.id).catch(() => {});
+                                  await loadData();
+                                },
+                              });
                             }}
                           >
                             Resend
@@ -3063,6 +3151,8 @@ export const InvoicesView: React.FC = () => {
               </div>
             </>
           )}
+        </>
+      )}
         </>
       )}
 
@@ -3433,6 +3523,12 @@ export const InvoicesView: React.FC = () => {
             ? {
                 documentType: detailInvoice.isSalesReceipt ? 'Sales Receipt' : 'Invoice',
                 documentNumber: detailInvoice.invoiceNumber,
+                documentKind: detailInvoice.isSalesReceipt ? 'sales_receipt' : 'invoice',
+                documentId: detailInvoice.id,
+                customerId: detailInvoice.customerId,
+                recipientPhone: customers.find((c) => c.id === detailInvoice.customerId)?.phone || undefined,
+                recipientEmail: customers.find((c) => c.id === detailInvoice.customerId)?.email || undefined,
+                sourceModule: 'invoices_drawer',
                 recipientName: detailInvoice.customerName || undefined,
                 amountLabel: formatCurrency(detailInvoice.total, currency),
                 statusLabel: detailInvoice.status,
@@ -3555,6 +3651,12 @@ export const InvoicesView: React.FC = () => {
           />
         ) : null;
       })()}
+
+      <SendDocumentModal
+        open={Boolean(sendDoc)}
+        onClose={() => setSendDoc(null)}
+        document={sendDoc}
+      />
 
     </PageShell>
   );

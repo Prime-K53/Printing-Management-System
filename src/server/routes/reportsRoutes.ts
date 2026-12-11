@@ -19,7 +19,7 @@ function handleError(res: Response, err: unknown): Response {
   }
   const msg = (err as any)?.message || 'Report failed';
   console.error('[Operational Report Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 function dateOptions(req: Request) {

@@ -20,6 +20,7 @@ import {
   loadSlowBooksSourceFile,
   SlowBooksSourceBundle,
 } from '../services/slowbooksSourceAdapter.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function toActor(req: Request): ActorContext {
   const auth = req.auth!;
@@ -40,7 +41,7 @@ function handleMigrationError(res: Response, err: unknown): Response {
     return res.status(409).json({ error: msg, code: pgCode });
   }
   console.error('[Migration Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 function resolveBundleFromBody(body: any): SlowBooksSourceBundle {
@@ -133,7 +134,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('audit:read'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const details = await db.withSystemDb(tx => getMigrationBatchDetails(tx, batchId));
         return res.json(details);
       } catch (err) {
@@ -148,7 +149,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('audit:read'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const auth = req.auth!;
         const rows = await db.withCompanyDb(auth.companyId, async tx => {
           const r = await tx.query(
@@ -175,7 +176,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('companies:settings:write'),
     async (req: Request, res: Response) => {
       try {
-        const exceptionId = Number(req.params.exceptionId);
+        const exceptionId = parsePositiveIntParam(req.params.exceptionId, 'exception id');
         const auth = req.auth!;
         const status = req.body?.status === 'resolved' ? 'resolved' : 'accepted';
         const note = String(req.body?.note || '').trim();
@@ -202,7 +203,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('accounts:rebuild'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const bundle = resolveBundleFromBody(req.body);
         const auth = req.auth!;
         const reports = await db.withSystemDb(async tx => {
@@ -246,7 +247,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('companies:settings:write'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const bundle = resolveBundleFromBody(req.body);
         const result = await db.withSystemDb(tx =>
           signOffMigrationBatch(tx, toActor(req), batchId, bundle, {
@@ -267,7 +268,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('companies:settings:write'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const reason = String(req.body?.reason || 'Controlled migration rollback').trim();
         const result = await db.withSystemDb(tx =>
           rollbackMigrationBatch(tx, toActor(req), batchId, reason)
@@ -285,7 +286,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
     requirePermission('audit:read'),
     async (req: Request, res: Response) => {
       try {
-        const batchId = Number(req.params.batchId);
+        const batchId = parsePositiveIntParam(req.params.batchId, 'batch id');
         const details = await db.withSystemDb(tx => getMigrationBatchDetails(tx, batchId));
         const companyReports = (details.snapshots || []).map((s: any) => s.report_json);
         const b: any = details.batch;
@@ -325,10 +326,7 @@ export function createMigrationRouter(db: ServerDatabase): Router {
       try {
         const auth = req.auth!;
         const targetTable = String(req.params.entity);
-        const targetId = Number(req.params.targetId);
-        if (!Number.isInteger(targetId) || targetId <= 0) {
-          throw new AccountingError(400, 'targetId must be a positive integer');
-        }
+        const targetId = parsePositiveIntParam(req.params.targetId, 'target id');
         const references = await db.withCompanyDb(auth.companyId, tx =>
           lookupSourceReference(tx, auth.companyId, targetTable, targetId)
         );

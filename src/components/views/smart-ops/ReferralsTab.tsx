@@ -26,6 +26,8 @@ import { useAccounting } from '../../../context/AccountingContext';
 import { formatCurrency } from '../../../utils/currency';
 import { EmptyState, FormField, InlineAlert, Panel, StatCard } from '../../common/ui';
 import { appDialog } from '../../../design-system';
+import { buildWhatsAppConversationUrl } from '../../../shared/whatsapp';
+import { openWhatsAppConversation } from '../../../services/whatsappDelivery';
 
 interface ReferralsTabProps {
   onDataChanged?: () => void;
@@ -970,9 +972,12 @@ export const ReferralsTab: React.FC<ReferralsTabProps> = ({ onDataChanged }) => 
                   </thead>
                   <tbody>
                     {codes.map(c => {
-                      const waText = encodeURIComponent(
-                        `Hello! Use my referral code ${c.code} at ${companyProfile.name} POS counter for an instant discount!`
+                      const waRes = buildWhatsAppConversationUrl(
+                        '',
+                        `Hello! Use my referral code ${c.code} at ${companyProfile.name} POS counter for an instant discount!`,
+                        { allowUnspecifiedRecipient: true }
                       );
+                      const waUrl = waRes.ok ? waRes.url : '';
                       return (
                         <tr key={c.id}>
                           <td className="font-mono font-bold text-brand-600 dark:text-brand-400">{c.code}</td>
@@ -1001,15 +1006,25 @@ export const ReferralsTab: React.FC<ReferralsTabProps> = ({ onDataChanged }) => 
                                 <Copy className="h-3 w-3" />
                                 Copy
                               </button>
-                              <a
-                                href={`https://wa.me/?text=${waText}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const launched = openWhatsAppConversation(waUrl);
+                                  if (c.id && launched.opened) {
+                                    smartOpsApi.trackReferralClick(c.id, 'whatsapp').catch(() => {});
+                                  }
+                                  if (!launched.opened) {
+                                    triggerShortcutNotice(
+                                      launched.unavailableReason || 'Unable to open WhatsApp automatically.',
+                                      'warning'
+                                    );
+                                  }
+                                }}
                                 className="btn btn-emerald py-1 text-xs"
                               >
                                 <ExternalLink className="h-3 w-3" />
                                 WA
-                              </a>
+                              </button>
                             </div>
                           </td>
                         </tr>

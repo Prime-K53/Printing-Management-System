@@ -141,10 +141,14 @@ export type Permission =
   | 'delivery:read'
   | 'delivery:write'
   | 'bi:read'
+  | 'bi:write'
   | 'admin:read'
   | 'admin:write'
   | 'communications:read'
   | 'communications:write'
+  | 'notifications:read'
+  | 'notifications:write'
+  | 'notifications:manage_rules'
   | 'documents:qr:manage'
   | 'expenses:read'
   | 'expenses:write'
@@ -299,10 +303,14 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'delivery:read',
       'delivery:write',
       'bi:read',
+      'bi:write',
       'admin:read',
       'admin:write',
       'communications:read',
       'communications:write',
+      'notifications:read',
+      'notifications:write',
+      'notifications:manage_rules',
       'documents:qr:manage',
       'expenses:read',
       'expenses:write',
@@ -392,6 +400,8 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'bi:read',
       'communications:read',
       'communications:write',
+      'notifications:read',
+      'notifications:write',
       'delivery:read',
       'expenses:read',
       'expenses:write',
@@ -466,6 +476,9 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'referral:review_disputes',
       'referral:view_reports',
       'bi:read',
+      'bi:write',
+      'notifications:read',
+      'notifications:write',
       'expenses:read',
       'expenses:reimburse',
       'banking:rules:read',
@@ -532,6 +545,7 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'delivery:write',
       'bi:read',
       'communications:read',
+      'notifications:read',
       'expenses:read',
       'production:ops:read',
       'banking:rules:read',

@@ -2,54 +2,143 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { loadServerConfig } from './src/server/config.ts';
-import { createServerDatabase } from './src/server/db.ts';
-import { createApiExpressApp } from './src/server/app.ts';
-import { startScheduler } from './src/server/scheduler.ts';
+
+function resolveListenPort(fallbackPort: number): number {
+  const idx = process.argv.findIndex(arg => arg === '--port' || arg === '-p');
+  if (idx >= 0 && process.argv[idx + 1]) {
+    const parsed = Number.parseInt(process.argv[idx + 1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return fallbackPort;
+}
 
 async function startServer() {
   const config = loadServerConfig();
-  const db = await createServerDatabase(config, {
-    inMemory: false,
-    // Demo/seed data must never be created in production.
-    seedDemo: !config.isProduction,
+  const port = resolveListenPort(config.port);
+
+  const rootApp = express();
+  rootApp.disable('x-powered-by');
+
+  const state: {
+    app: express.Express | null;
+    initError: unknown;
+    resources: {
+      app: express.Express;
+      db: { close(): Promise<void> };
+      schedulerHandle: { stop(): void };
+      vite: { close(): Promise<void>; middlewares: any } | null;
+    } | null;
+  } = {
+    app: null,
+    initError: null,
+    resources: null,
+  };
+
+  const initPromise = (async () => {
+    const [
+      viteMod,
+      { createServerDatabase },
+      { createApiExpressApp },
+      { startScheduler },
+    ] = await Promise.all([
+      !config.isProduction ? import('vite') : Promise.resolve(null),
+      import('./src/server/db.ts'),
+      import('./src/server/app.ts'),
+      import('./src/server/scheduler.ts'),
+    ]);
+
+    const [db, vite] = await Promise.all([
+      createServerDatabase(config, {
+        inMemory: false,
+        // Demo/seed data must never be created in production.
+        seedDemo: !config.isProduction,
+      }),
+      viteMod
+        ? viteMod.createServer({
+            server: { middlewareMode: true },
+            appType: 'spa',
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const app = createApiExpressApp(db);
+    const schedulerHandle = startScheduler(db);
+
+    if (vite) {
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        const indexFile = path.join(distDir, 'index.html');
+        if (fs.existsSync(indexFile)) {
+          res.sendFile(indexFile);
+        } else {
+          res.status(404).send('Production build missing. Run npm run build first.');
+        }
+      });
+    }
+
+    state.resources = { app, db, schedulerHandle, vite };
+    state.app = app;
+    return state.resources;
+  })();
+
+  initPromise.catch(err => {
+    state.initError = err;
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
   });
 
-  const app = createApiExpressApp(db);
+  rootApp.use(async (req, res, next) => {
+    const readyApp = state.app;
+    if (readyApp) {
+      return readyApp(req, res, next);
+    }
+    if (state.initError) {
+      return res.status(503).json({ error: 'Server failed to initialize' });
+    }
+    try {
+      const initialized = await initPromise;
+      return initialized.app(req, res, next);
+    } catch {
+      return res.status(503).json({ error: 'Server failed to initialize' });
+    }
+  });
 
-  const schedulerHandle = startScheduler(db);
-
-  if (!config.isProduction) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Production build missing. Run npm run build first.');
-      }
-    });
-  }
-
-  const server = app.listen(config.port, '0.0.0.0', () => {
+  const server = rootApp.listen(port, '0.0.0.0', () => {
     console.log(
-      `[Printing Management System] Full-stack server running at http://0.0.0.0:${config.port} (${config.nodeEnv})`
+      `[Printing Management System] Full-stack server listening on http://0.0.0.0:${port} (${config.nodeEnv})`
     );
   });
 
+  await initPromise;
+  console.log(
+    `[Printing Management System] Full-stack server ready at http://0.0.0.0:${port} (${config.nodeEnv})`
+  );
+
+  let shuttingDown = false;
   const shutdown = async () => {
-    schedulerHandle.stop();
-    server.close();
-    await db.close();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(0), 5000);
+    forceTimer.unref?.();
+    try {
+      server.closeAllConnections?.();
+      server.close();
+      const res = state.resources || (await initPromise.catch(() => null));
+      if (res) {
+        res.schedulerHandle.stop();
+        await res.db.close().catch(() => undefined);
+        if (res.vite) {
+          await res.vite.close().catch(() => undefined);
+        }
+      }
+    } finally {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    }
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

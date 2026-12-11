@@ -137,4 +137,4 @@ Modified:
 
 ## Screenshots
 
-`before/` and `after/` contain matching captures at 1920, 1440, 1366, 1024, 768, 390 and 360 px. Additional interaction states: `after-user-menu-1920.png`, `after-midnight-1920.png`, `after-more-1024.png`, `after-menu-768.png`, `after-quick-actions-390.png`, `after-drawer-390.png`.
+The matching before/after PNG captures (1920, 1440, 1366, 1024, 768, 390 and 360 px, plus interaction states) were removed from the repository to keep it small; they remain recoverable from git history. The machine-readable evidence in `after/*.json` is retained above.

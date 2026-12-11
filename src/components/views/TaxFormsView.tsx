@@ -13,6 +13,7 @@ import {
 import { appDialog } from '../../design-system';
 import { validateComplianceConfig } from '../../shared/complianceValidation';
 import { Button, InlineAlert, MetricTile, PageHeader, PageShell, Tabs } from '../common/ui';
+import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 
 type TaxForm = 'salesTax' | 'payeQuarter' | 'payeAnnual' | 'p45' | 'contractor';
 
@@ -180,7 +181,13 @@ export const TaxFormsView: React.FC = () => {
           <Button
             variant="primary"
             size="sm"
-            onClick={() => window.print()}
+            onClick={() =>
+              void printWorkspaceWithVerifiedQr({
+                documentKind: 'fiscal_report',
+                documentNumber: `TAX-${activeForm.toUpperCase()}-${startDate}-${endDate}`,
+                title: `Statutory Tax Summary (${activeForm})`,
+              }).catch(err => setTaxError(err?.message || 'Unable to print verified tax summary.'))
+            }
             icon={<Printer className="w-3.5 h-3.5" />}
           >
             Print Active Summary
@@ -417,7 +424,7 @@ export const TaxFormsView: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs"><thead className="text-2xs uppercase text-slate-500"><tr><th className="py-1">Jurisdiction</th><th>Period</th><th>Status</th><th>Due</th><th className="text-right">Action</th></tr></thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">{filingPeriods.length === 0 ? <tr><td colSpan={5} className="py-3 text-slate-400">No filing periods.</td></tr> : filingPeriods.map((p: any) => (
-                  <tr key={p.id}><td className="py-1">{p.jurisdiction}</td><td className="font-mono">{p.period_start || p.periodStart} → {p.period_end || p.periodEnd}</td><td>{p.status}</td><td className="font-mono">{p.due_date || p.dueDate || '-'}</td><td className="text-right">{p.status !== 'filed' && <button className="text-2xs text-brand underline" onClick={async () => { await commercialApi.fileTaxFilingPeriod(Number(p.id), `FILE-${p.id}`); setFilingPeriods(await commercialApi.listTaxFilingPeriods().catch(() => [])); }}>Mark Filed</button>}</td></tr>
+                  <tr key={p.id}><td className="py-1">{p.jurisdiction}</td><td className="font-mono">{p.period_start || p.periodStart} → {p.period_end || p.periodEnd}</td><td>{p.status}</td><td className="font-mono">{p.due_date || p.dueDate || '-'}</td><td className="text-right">{p.status !== 'filed' && <button type="button" className="text-2xs text-brand underline" onClick={async () => { await commercialApi.fileTaxFilingPeriod(Number(p.id), `FILE-${p.id}`); setFilingPeriods(await commercialApi.listTaxFilingPeriods().catch(() => [])); }}>Mark Filed</button>}</td></tr>
                 ))}</tbody>
               </table>
             </div>

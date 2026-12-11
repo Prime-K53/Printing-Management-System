@@ -20,6 +20,7 @@ import {
 import { commercialApi } from '../../services/commercialApi';
 import { formatCurrency, getCurrencySymbol } from '../../utils/currency';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
+import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 
 /**
  * Centered detail modal for a single inventory item.
@@ -329,7 +330,13 @@ export const InventoryItemDrawer: React.FC<InventoryItemDrawerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                void printWorkspaceWithVerifiedQr({
+                  documentKind: 'fiscal_report',
+                  documentNumber: `INV-CARD-${String(item.sku || sku || itemId)}`,
+                  title: `Inventory Stock Card (${String(item.name || name || itemId)})`,
+                }).catch(err => setError(err?.message || 'Unable to print verified stock card.'))
+              }
               className="btn btn-secondary btn-sm"
             >
               <Printer className="h-3.5 w-3.5" /> Print

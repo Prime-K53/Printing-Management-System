@@ -5,6 +5,7 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { AccountingError } from '../services/accountingEngine.ts';
 import { Transaction } from '@electric-sql/pglite';
 import * as customerService from '../services/customerService.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) {
@@ -12,7 +13,7 @@ function handleError(res: Response, err: unknown): Response {
   }
   const msg = (err as any)?.message || 'Customer service error';
   console.error('[Customer Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createCustomerRoutes(db: ServerDatabase): Router {
@@ -27,7 +28,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.get('/customers/:id/contacts', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const customerId = Number(req.params.id);
+      const customerId = parsePositiveIntParam(req.params.id, 'customer id');
       const contacts = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.listContacts(tx, auth.companyId, customerId)
       );
@@ -40,7 +41,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.post('/customers/:id/contacts', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const customerId = Number(req.params.id);
+      const customerId = parsePositiveIntParam(req.params.id, 'customer id');
       const contact = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.createContact(tx, auth.companyId, customerId, req.body || {})
       );
@@ -53,7 +54,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.patch('/customers/:id/contacts/:contactId', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const contactId = Number(req.params.contactId);
+      const contactId = parsePositiveIntParam(req.params.contactId, 'contact id');
       const contact = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.updateContact(tx, auth.companyId, contactId, req.body || {})
       );
@@ -66,7 +67,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.delete('/customers/:id/contacts/:contactId', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const contactId = Number(req.params.contactId);
+      const contactId = parsePositiveIntParam(req.params.contactId, 'contact id');
       await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.deleteContact(tx, auth.companyId, contactId)
       );
@@ -81,7 +82,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.get('/customers/:id/branches', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const customerId = Number(req.params.id);
+      const customerId = parsePositiveIntParam(req.params.id, 'customer id');
       const includeInactive = String(req.query.includeInactive || '') === 'true';
       const branches = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.listBranches(tx, auth.companyId, customerId, includeInactive)
@@ -95,7 +96,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.post('/customers/:id/branches', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const customerId = Number(req.params.id);
+      const customerId = parsePositiveIntParam(req.params.id, 'customer id');
       const branch = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.createBranch(tx, auth.companyId, customerId, req.body || {})
       );
@@ -108,7 +109,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.patch('/customers/:id/branches/:branchId', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const branchId = Number(req.params.branchId);
+      const branchId = parsePositiveIntParam(req.params.branchId, 'branch id');
       const branch = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.updateBranch(tx, auth.companyId, branchId, req.body || {})
       );
@@ -121,7 +122,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.delete('/customers/:id/branches/:branchId', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const branchId = Number(req.params.branchId);
+      const branchId = parsePositiveIntParam(req.params.branchId, 'branch id');
       // Soft deactivate — the row is kept so historical documents still resolve.
       const branch = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.deactivateBranch(tx, auth.companyId, branchId)
@@ -135,7 +136,7 @@ export function createCustomerRoutes(db: ServerDatabase): Router {
   router.post('/customers/:id/branches/:branchId/reactivate', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const branchId = Number(req.params.branchId);
+      const branchId = parsePositiveIntParam(req.params.branchId, 'branch id');
       const branch = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         customerService.reactivateBranch(tx, auth.companyId, branchId)
       );

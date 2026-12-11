@@ -8,6 +8,8 @@ import { csrfProtection } from '../middleware/csrf.ts';
 import { hasPermission } from '../permissions.ts';
 import { writeAuditLog } from '../audit.ts';
 import { AccountingError, type ActorContext } from '../services/accountingEngine.ts';
+import { logger } from '../logger.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 import {
   adjustInventoryStock,
   replaceItemBom,
@@ -78,8 +80,8 @@ function handleProtectedError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) {
     return res.status(err.statusCode).json({ error: err.message, code: err.code });
   }
-  const message = err instanceof Error ? err.message : 'Unexpected server error';
-  return res.status(500).json({ error: message });
+  logger.error('protected_route_error', { error: err instanceof Error ? err.message : String(err) });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createProtectedBusinessRouter(db: ServerDatabase): Router {
@@ -406,7 +408,7 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
         return res.status(err.statusCode).json({ error: err.message, code: err.code });
       }
       if (err?.code === '23505') return res.status(409).json({ error: `SKU '${sku}' already exists` });
-      return res.status(500).json({ error: err?.message || 'Failed to create inventory item' });
+      return handleProtectedError(res, err);
     }
   });
 
@@ -460,8 +462,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
   router.put('/inventory/lots/:id', requirePermission('inventory:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const lotId = parsePositiveIntParam(req.params.id, 'lot id');
       const result = await db.withCompanyDb(auth.companyId, tx =>
-        updateInventoryLot(tx, auth.companyId, toActor(req), Number(req.params.id), req.body || {})
+        updateInventoryLot(tx, auth.companyId, toActor(req), lotId, req.body || {})
       );
       return res.json({ lot: result });
     } catch (err) {
@@ -472,8 +475,9 @@ export function createProtectedBusinessRouter(db: ServerDatabase): Router {
   router.delete('/inventory/lots/:id', requirePermission('inventory:write'), async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const lotId = parsePositiveIntParam(req.params.id, 'lot id');
       const result = await db.withCompanyDb(auth.companyId, tx =>
-        voidInventoryLot(tx, auth.companyId, toActor(req), Number(req.params.id))
+        voidInventoryLot(tx, auth.companyId, toActor(req), lotId)
       );
       return res.json(result);
     } catch (err) {

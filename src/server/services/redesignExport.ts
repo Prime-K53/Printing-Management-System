@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import type { ExamSpec } from './redesignSchema.ts';
 
 /**
@@ -8,14 +9,39 @@ import type { ExamSpec } from './redesignSchema.ts';
  * valid Office Open XML package (ZIP "store" + document.xml).
  */
 
+export interface ExamPdfSecurityOptions {
+  verificationUrl?: string;
+  documentNumber?: string;
+  verificationNote?: string;
+}
+
 const PAGE_W = 595; // A4 width in points
 const PAGE_H = 842; // A4 height in points
 const MARGIN = 56;
 const TOP = PAGE_H - MARGIN;
 const BOTTOM = MARGIN;
+const QR_BOX_SIZE = 52;
+const FOOTER_RESERVE_FIRST = 84;
+const FOOTER_RESERVE_OTHER = 24;
+
+function sanitizePdfAscii(value: string): string {
+  return String(value ?? '')
+    .replace(/\u2022/g, '-')
+    .replace(/\u00b7/g, '|')
+    .replace(/[\u2014\u2013]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00d7/g, 'x')
+    .replace(/\u00f7/g, '/')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2260/g, '!=')
+    .replace(/\u00b0/g, ' deg');
+}
 
 function escapePdfText(value: string): string {
-  return value
+  return sanitizePdfAscii(value)
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
     .replace(/\)/g, '\\)')
@@ -41,7 +67,7 @@ function metaLine(spec: ExamSpec): string {
   if (spec.grade) parts.push(`Grade: ${spec.grade}`);
   if (spec.durationMinutes) parts.push(`Time: ${spec.durationMinutes} minutes`);
   parts.push(`Total marks: ${spec.totalMarks}`);
-  return parts.join('  ·  ');
+  return parts.join('  |  ');
 }
 
 function wrapText(text: string, maxChars: number): string[] {
@@ -90,7 +116,7 @@ function buildPdfOps(spec: ExamSpec): PdfOp[] {
 
   if (spec.instructions.length > 0) {
     pushText('Instructions', 11, true);
-    for (const item of spec.instructions) pushText(`• ${item}`, 10, false, 2);
+    for (const item of spec.instructions) pushText(`- ${item}`, 10, false, 2);
   }
 
   spec.sections.forEach((section, idx) => {
@@ -128,7 +154,8 @@ function paginate(ops: PdfOp[]): PdfOp[][] {
       continue;
     }
     const h = opHeight(op);
-    if (y - h < BOTTOM && pages[pages.length - 1].length > 0) {
+    const reserve = pages.length === 1 ? FOOTER_RESERVE_FIRST : FOOTER_RESERVE_OTHER;
+    if (y - h < BOTTOM + reserve && pages[pages.length - 1].length > 0) {
       pages.push([]);
       y = TOP;
     }
@@ -138,7 +165,38 @@ function paginate(ops: PdfOp[]): PdfOp[][] {
   return pages;
 }
 
-function renderPdfPage(ops: PdfOp[]): string {
+function renderVectorQrStream(payload: string, x: number, y: number, size: number): string {
+  const qr = QRCode.create(payload, { errorCorrectionLevel: 'M' });
+  const count = qr.modules.size;
+  const quietModules = 2;
+  const cell = size / (count + quietModules * 2);
+  const offsetX = x + quietModules * cell;
+  const offsetY = y + quietModules * cell;
+
+  let stream = 'q\n1 1 1 rg\n';
+  stream += `${x.toFixed(2)} ${y.toFixed(2)} ${size.toFixed(2)} ${size.toFixed(2)} re f\n`;
+  stream += '0 0 0 rg\n';
+  for (let row = 0; row < count; row += 1) {
+    for (let col = 0; col < count; col += 1) {
+      if (qr.modules.get(row, col)) {
+        const rx = offsetX + col * cell;
+        // PDF y-axis is bottom-up; row 0 is top of QR code
+        const ry = offsetY + (count - 1 - row) * cell;
+        stream += `${rx.toFixed(2)} ${ry.toFixed(2)} ${(cell + 0.05).toFixed(2)} ${(cell + 0.05).toFixed(2)} re f\n`;
+      }
+    }
+  }
+  stream += 'Q\n';
+  return stream;
+}
+
+function renderPdfPage(
+  ops: PdfOp[],
+  pageIndex: number,
+  totalPages: number,
+  footerRef: string,
+  security?: ExamPdfSecurityOptions
+): string {
   let y = TOP;
   let out = '';
   for (const op of ops) {
@@ -155,15 +213,49 @@ function renderPdfPage(ops: PdfOp[]): string {
       y -= op.height;
     }
   }
+
+  if (pageIndex === 0) {
+    const qrX = PAGE_W - MARGIN - QR_BOX_SIZE;
+    const qrY = BOTTOM + 18;
+    const hasVerifiedUrl = Boolean(security?.verificationUrl);
+    const qrPayload =
+      security?.verificationUrl ||
+      `urn:prime-erp:unverified-exam-draft:${String(specSlug(security?.documentNumber || footerRef))}`;
+    out += renderVectorQrStream(qrPayload, qrX, qrY, QR_BOX_SIZE);
+    const refLabel = security?.documentNumber
+      ? `Verification Ref: ${security.documentNumber}`
+      : 'Document Verification';
+    const caption = hasVerifiedUrl
+      ? security?.verificationNote || 'Scan QR to verify authenticity online'
+      : 'UNVERIFIABLE DRAFT - NOT REGISTERED ONLINE';
+    out += `BT /F2 7.5 Tf ${MARGIN} ${(BOTTOM + 42).toFixed(2)} Tm (${escapePdfText(refLabel)}) Tj ET\n`;
+    out += `BT /F1 7.5 Tf ${MARGIN} ${(BOTTOM + 31).toFixed(2)} Tm (${escapePdfText(caption)}) Tj ET\n`;
+  }
+
+  const footerLineY = (BOTTOM + 12).toFixed(2);
+  const footerTextY = BOTTOM.toFixed(2);
+  const pageLabel = `Page ${pageIndex + 1} of ${totalPages}`;
+  out += `0.5 w ${MARGIN} ${footerLineY} m ${PAGE_W - MARGIN} ${footerLineY} l S\n`;
+  out += `BT /F1 8 Tf ${MARGIN} ${footerTextY} Tm (${escapePdfText(footerRef)}) Tj ET\n`;
+  out += `BT /F1 8 Tf ${(PAGE_W - MARGIN - 54).toFixed(2)} ${footerTextY} Tm (${escapePdfText(pageLabel)}) Tj ET\n`;
   return out;
 }
 
-function buildPdf(pageStreams: string[]): Buffer {
+function specSlug(input: string): string {
+  return String(input || 'draft')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'draft';
+}
+
+function buildPdf(pageStreams: string[], verificationUrl?: string): Buffer {
   const n = pageStreams.length;
   const firstPageObj = 3;
   const font1Obj = firstPageObj + n * 2;
   const font2Obj = font1Obj + 1;
-  const maxId = font2Obj;
+  const annotObj = verificationUrl ? font2Obj + 1 : null;
+  const maxId = annotObj ?? font2Obj;
 
   const objects: Record<number, string> = {};
   objects[1] = `<< /Type /Catalog /Pages 2 0 R >>`;
@@ -174,14 +266,22 @@ function buildPdf(pageStreams: string[]): Buffer {
     const pageObj = firstPageObj + i * 2;
     const contentObj = pageObj + 1;
     const stream = pageStreams[i];
+    const annotsClause = i === 0 && annotObj ? ` /Annots [${annotObj} 0 R]` : '';
     objects[pageObj] =
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] ` +
-      `/Resources << /Font << /F1 ${font1Obj} 0 R /F2 ${font2Obj} 0 R >> >> ` +
+      `/Resources << /Font << /F1 ${font1Obj} 0 R /F2 ${font2Obj} 0 R >> >>${annotsClause} ` +
       `/Contents ${contentObj} 0 R >>`;
     objects[contentObj] = `<< /Length ${Buffer.byteLength(stream, 'ascii')} >>\nstream\n${stream}endstream`;
   }
   objects[font1Obj] = `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>`;
   objects[font2Obj] = `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>`;
+  if (annotObj && verificationUrl) {
+    const qrX = PAGE_W - MARGIN - QR_BOX_SIZE;
+    const qrY = BOTTOM + 18;
+    objects[annotObj] =
+      `<< /Type /Annot /Subtype /Link /Rect [${qrX} ${qrY} ${qrX + QR_BOX_SIZE} ${qrY + QR_BOX_SIZE}] ` +
+      `/Border [0 0 0] /A << /S /URI /URI (${escapePdfText(verificationUrl)}) >> >>`;
+  }
 
   let pdf = '%PDF-1.4\n';
   const offsets: Record<number, number> = {};
@@ -198,10 +298,16 @@ function buildPdf(pageStreams: string[]): Buffer {
   return Buffer.from(pdf, 'ascii');
 }
 
-/** Render the exam spec to a print-ready A4 PDF buffer. */
-export function renderExamPdf(spec: ExamSpec): Buffer {
-  const pages = paginate(buildPdfOps(spec)).map(renderPdfPage);
-  return buildPdf(pages.length > 0 ? pages : ['']);
+/** Render the exam spec to a print-ready A4 PDF buffer with mandatory vector QR code. */
+export function renderExamPdf(spec: ExamSpec, security?: ExamPdfSecurityOptions): Buffer {
+  const paginated = paginate(buildPdfOps(spec));
+  const pages = paginated.length > 0 ? paginated : [[]];
+  const footerRef = [spec.header.institution, spec.title, spec.subject]
+    .filter(Boolean)
+    .join(' | ')
+    .slice(0, 72);
+  const streams = pages.map((ops, idx) => renderPdfPage(ops, idx, pages.length, footerRef, security));
+  return buildPdf(streams, security?.verificationUrl);
 }
 
 // ─── Minimal DOCX (Office Open XML) ──────────────────────────────────────────

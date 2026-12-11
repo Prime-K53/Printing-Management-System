@@ -28,6 +28,13 @@ import {
   serializeTerms,
 } from './referralConfigService.ts';
 import {
+  buildWhatsAppConversationUrl,
+  CountryPhoneContext,
+  maskPhoneForAudit,
+  normalizePhoneToInternational,
+} from '../../shared/whatsapp.ts';
+import { getCompanyCountryContext } from './whatsappDeliveryService.ts';
+import {
   isFirstOrderCustomer,
   recordReferralAttribution,
 } from './referralAttributionService.ts';
@@ -143,13 +150,16 @@ export async function resolveSmartOpsAccounts(
   };
 }
 
-export function buildWhatsAppUrl(phone: string | null | undefined, text: string): string | null {
-  const digits = String(phone || '').replace(/[^0-9]/g, '');
-  const encoded = encodeURIComponent(text);
-  if (digits.length >= 7) {
-    return `https://wa.me/${digits}?text=${encoded}`;
-  }
-  return `https://wa.me/?text=${encoded}`;
+export function buildWhatsAppUrl(
+  phone: string | null | undefined,
+  text: string,
+  countryContext?: CountryPhoneContext | null
+): string | null {
+  const result = buildWhatsAppConversationUrl(phone, text, {
+    countryContext,
+    allowUnspecifiedRecipient: !String(phone || '').trim(),
+  });
+  return result.ok ? result.url : null;
 }
 
 export function interpolateTemplate(
@@ -2227,17 +2237,27 @@ export async function sendDirectCustomerMessage(
   const recipientName = String(input.recipientName || '').trim() || 'Customer';
   if (!body) throw new AccountingError(400, 'Message body cannot be empty');
 
-  const waUrl = buildWhatsAppUrl(input.recipientPhone, body);
+  const countryCtx = await getCompanyCountryContext(tx, companyId);
+  let normalizedPhone = input.recipientPhone?.trim() || null;
+  if (normalizedPhone) {
+    const phoneCheck = normalizePhoneToInternational(normalizedPhone, countryCtx);
+    if (!phoneCheck.ok) {
+      throw new AccountingError(422, phoneCheck.reason, phoneCheck.code);
+    }
+    normalizedPhone = phoneCheck.e164;
+  }
+
+  const waUrl = buildWhatsAppUrl(normalizedPhone, body, countryCtx);
   const ins = await tx.query<{ id: number }>(
     `INSERT INTO marketing_messages (
        company_id, customer_id, recipient_name, recipient_phone, channel,
        rendered_body, whatsapp_url, status, pos_order_id, sent_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent', $8, NOW()) RETURNING id`,
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, NULL) RETURNING id`,
     [
       companyId,
       input.customerId ? Number(input.customerId) : null,
       recipientName,
-      input.recipientPhone?.trim() || null,
+      normalizedPhone,
       input.channel || 'whatsapp',
       body,
       waUrl,
@@ -2249,10 +2269,15 @@ export async function sendDirectCustomerMessage(
     companyId,
     actorUserId: actor.userId,
     actorUsername: actor.username,
-    action: 'CUSTOMER_MESSAGE_SENT',
+    action: 'CUSTOMER_MESSAGE_PREPARED',
     tableName: 'marketing_messages',
     recordId: Number(ins.rows[0].id),
-    newValues: { recipientName, channel: input.channel || 'whatsapp' },
+    newValues: {
+      recipientName,
+      recipientPhoneMasked: maskPhoneForAudit(normalizedPhone),
+      channel: input.channel || 'whatsapp',
+      status: 'queued',
+    },
   });
 
   const ws = await listMarketingWorkspace(tx, companyId);
@@ -2266,7 +2291,10 @@ export async function updateMarketingMessageStatus(
   status: 'queued' | 'sent' | 'delivered' | 'clicked' | 'failed'
 ) {
   await tx.query(
-    `UPDATE marketing_messages SET status = $3 WHERE company_id = $1 AND id = $2`,
+    `UPDATE marketing_messages
+        SET status = $3,
+            sent_at = CASE WHEN $3 IN ('sent', 'delivered') THEN COALESCE(sent_at, NOW()) ELSE sent_at END
+      WHERE company_id = $1 AND id = $2`,
     [companyId, messageId, status]
   );
 }

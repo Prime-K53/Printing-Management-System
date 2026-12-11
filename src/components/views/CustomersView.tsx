@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import { ACCOUNTING_UPDATED_EVENT } from '../../services/accountingApi';
 import {
@@ -20,7 +21,12 @@ import { resolveActions } from '../../actions/evaluateActions';
 import type { ActionEligibilityContext, AdvancedActionDefinition } from '../../actions/types';
 import { CustomerContactsTab } from '../customers/CustomerContactsTab';
 import { CustomerBranchesTab } from '../customers/CustomerBranchesTab';
+import { CustomerCommunicationHistoryPanel } from '../notifications/CustomerCommunicationHistoryPanel';
 import { SecureUploadModal } from '../modals/SecureUploadModal';
+import { SendDocumentModal, type SendDocumentPayload } from '../modals/SendDocumentModal';
+import { ExcelImportModal } from '../modals/ExcelImportModal';
+import { excelApi } from '../../services/excelApi';
+import { generatePdfFileFromPrimeDoc } from '../../services/whatsappDelivery';
 import {
   Button,
   EmptyState,
@@ -61,11 +67,12 @@ import {
   Search,
   ShieldCheck,
   Truck,
+  Upload,
   User,
   Users,
 } from 'lucide-react';
 
-type DetailTab = 'invoices' | 'statements' | 'open' | 'contacts_branches' | 'permits_fx';
+type DetailTab = 'invoices' | 'statements' | 'open' | 'contacts_branches' | 'communications' | 'permits_fx';
 type ListFilter = 'all' | 'active' | 'balance' | 'hold';
 
 function initialsFor(name: string): string {
@@ -130,9 +137,26 @@ export const CustomersView: React.FC = () => {
   const [hoveredCustomer, setHoveredCustomer] = useState<ApiCustomer | null>(null);
   const [hoverPos, setHoverPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const hoverTimerRef = useRef<number | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+  const hoveredCustomerIdRef = useRef<number | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = useCallback(async () => {
+    setErrorMsg(null);
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('customers');
+      triggerShortcutNotice('Exported customers to Excel (.xlsx).', 'success');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export customers to Excel.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [triggerShortcutNotice]);
 
   // Detail state
   const [detailTab, setDetailTab] = useState<DetailTab>('invoices');
@@ -170,6 +194,7 @@ export const CustomersView: React.FC = () => {
   // Live Statement Modal
   const [statementData, setStatementData] = useState<any | null>(null);
   const [statementPeriod, setStatementPeriod] = useState({ start: '', end: '' });
+  const [sendStatementDoc, setSendStatementDoc] = useState<SendDocumentPayload | null>(null);
 
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -189,11 +214,13 @@ export const CustomersView: React.FC = () => {
         prev && custs.some(c => c.id === prev) ? prev : custs[0]?.id ?? null
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to load customers');
+      const msg = err?.message || 'Unable to load customers';
+      setErrorMsg(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void loadData(); } });
     } finally {
       setLoading(false);
     }
-  }, [activeCompany?.id]);
+  }, [activeCompany?.id, triggerShortcutNotice]);
 
   useEffect(() => {
     loadData();
@@ -438,21 +465,68 @@ export const CustomersView: React.FC = () => {
     [customerBranches]
   );
 
-  const handleRowHoverStart = (cust: ApiCustomer, el: HTMLElement) => {
-    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
-    const rect = el.getBoundingClientRect();
+  // Hover card anchors to the mouse cursor (offset so it never covers the
+  // pointer), flipping to the left/above near viewport edges and clamped
+  // inside the viewport. Width matches the card's w-[348px]; height is the
+  // card's full height including the optional billing-address row.
+  const placeHoverCardAtCursor = (x: number, y: number) => {
     const cardW = 348;
-    const cardH = 264;
-    const left = Math.min(window.innerWidth - cardW - 16, Math.max(16, rect.left + 220));
-    const top = Math.min(window.innerHeight - cardH - 16, Math.max(16, rect.top - 10));
+    const cardH = 290;
+    const margin = 8;
+    const offsetX = 16;
+    const offsetY = 18;
+    let left = x + offsetX;
+    if (left + cardW > window.innerWidth - margin) left = x - cardW - offsetX;
+    let top = y + offsetY;
+    if (top + cardH > window.innerHeight - margin) top = y - cardH - offsetY;
+    return {
+      left: Math.max(margin, Math.min(left, window.innerWidth - cardW - margin)),
+      top: Math.max(margin, Math.min(top, window.innerHeight - cardH - margin)),
+    };
+  };
+
+  const handleRowHoverStart = (
+    cust: ApiCustomer,
+    el: HTMLElement,
+    clientX?: number,
+    clientY?: number
+  ) => {
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    // Mouse: appear where the cursor is. Keyboard focus (no cursor coords):
+    // anchor below the row's start instead.
+    const pos =
+      clientX !== undefined && clientY !== undefined
+        ? placeHoverCardAtCursor(clientX, clientY)
+        : (() => {
+            const rect = el.getBoundingClientRect();
+            return placeHoverCardAtCursor(rect.left, rect.bottom);
+          })();
     hoverTimerRef.current = window.setTimeout(() => {
-      setHoverPos({ top, left });
+      hoveredCustomerIdRef.current = cust.id;
+      setHoverPos(pos);
       setHoveredCustomer(cust);
     }, 110);
   };
 
+  // While the card is visible it follows the mouse across the row
+  // (rAF-throttled so mousemove does not re-render the view per event).
+  const handleRowHoverMove = (e: React.MouseEvent<HTMLElement>) => {
+    if (hoveredCustomerIdRef.current === null) return;
+    const { clientX, clientY } = e;
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      if (hoveredCustomerIdRef.current !== null) {
+        setHoverPos(placeHoverCardAtCursor(clientX, clientY));
+      }
+    });
+  };
+
   const handleRowHoverEnd = () => {
     if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    if (hoverRafRef.current !== null) window.cancelAnimationFrame(hoverRafRef.current);
+    hoverRafRef.current = null;
+    hoveredCustomerIdRef.current = null;
     setHoveredCustomer(null);
   };
 
@@ -486,19 +560,80 @@ export const CustomersView: React.FC = () => {
 
   const handleEmailStatement = async (customerId: number) => {
     if (!canSendStatements) {
-      setErrorMsg('You do not have permission to email statements.');
+      setErrorMsg('You do not have permission to send statements.');
       return;
     }
     try {
       setBusy(true);
-      const result = await commercialApi.sendCustomerStatement(customerId, {
-        periodStart: statementData?.periodStart,
-        periodEnd: statementData?.periodEnd,
+      const cust = customers.find(c => c.id === customerId) || selectedCustomer;
+      const pStart = statementData?.customerId === customerId ? statementData.periodStart : statementPeriod.start || undefined;
+      const pEnd = statementData?.customerId === customerId ? statementData.periodEnd : statementPeriod.end || undefined;
+      const stmt =
+        statementData && statementData.customerId === customerId
+          ? statementData
+          : await commercialApi.getCustomerStatement(customerId, {
+              saveSnapshot: true,
+              periodStart: pStart,
+              periodEnd: pEnd,
+            });
+      const stmtCur = stmt.currencyCode || currency;
+      const stmtLines = Array.isArray(stmt.lines) ? stmt.lines : [];
+      const totalDebit = stmtLines.reduce((s: number, l: any) => s + (Number(l.charge) || 0), 0);
+      const totalCredit = stmtLines.reduce((s: number, l: any) => s + (Number(l.credit) || 0), 0);
+      setSendStatementDoc({
+        documentType: 'Customer Statement',
+        documentNumber: `STMT-${cust?.customerCode || customerId}`,
+        title: `${stmt.periodStart} to ${stmt.periodEnd}`,
+        documentKind: 'customer_statement',
+        documentId: customerId,
+        customerId,
+        periodStart: stmt.periodStart,
+        periodEnd: stmt.periodEnd,
+        sourceModule: 'customers_statement',
+        recipientName: cust?.companyName || stmt.customerName || undefined,
+        recipientEmail: cust?.email || undefined,
+        recipientPhone: cust?.phone || undefined,
+        amountLabel: formatCurrency(Number(stmt.closingBalance) || 0, stmtCur),
+        dateLabel: `${stmt.periodStart} to ${stmt.periodEnd}`,
+        summaryText: `Opening Balance: ${formatCurrency(Number(stmt.openingBalance) || 0, stmtCur)}\nClosing Balance: ${formatCurrency(Number(stmt.closingBalance) || 0, stmtCur)}`,
+        resolvePdfFile: async () =>
+          generatePdfFileFromPrimeDoc({
+            type: 'ACCOUNT_STATEMENT',
+            fileName: `statement-${cust?.customerCode || customerId}-${stmt.periodEnd}.pdf`,
+            companyName: companyProfile.name,
+            data: {
+              type: 'ACCOUNT_STATEMENT',
+              number: `STMT-${cust?.customerCode || customerId}`,
+              statementNumber: `STMT-${cust?.customerCode || customerId}`,
+              date: stmt.periodEnd,
+              clientName: stmt.customerName || cust?.companyName || '',
+              customerName: stmt.customerName || cust?.companyName || '',
+              address: cust?.billingAddress || companyProfile.address || '',
+              phone: cust?.phone || companyProfile.phone || '',
+              openingBalance: Number(stmt.openingBalance) || 0,
+              closingBalance: Number(stmt.closingBalance) || 0,
+              finalBalance: Number(stmt.closingBalance) || 0,
+              startDate: stmt.periodStart,
+              endDate: stmt.periodEnd,
+              totalDebit,
+              totalCredit,
+              currency: stmtCur,
+              transactions: stmtLines.map((l: any) => ({
+                date: l.date,
+                reference: l.number,
+                description: l.type,
+                debit: Number(l.charge) || 0,
+                credit: Number(l.credit) || 0,
+                balance: Number(l.runningBalance) || 0,
+              })),
+            } as any,
+          }),
+        onCustomSend: async () => {
+          await loadCustomerDetail(customerId);
+        },
       });
-      triggerShortcutNotice(`Statement queued to ${result.recipient}`);
-      await loadCustomerDetail(customerId);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to email statement');
+      setErrorMsg(err?.message || 'Unable to prepare customer statement');
     } finally {
       setBusy(false);
     }
@@ -619,25 +754,19 @@ export const CustomersView: React.FC = () => {
 
   const handleExportCsv = () => {
     if (!selectedCustomer) return;
-    const header = ['Doc #', 'Date', 'Due Date', 'Total', 'Paid', 'Balance Due', 'Status'].join(',');
-    const lines = activeDetailInvoices.map(i =>
-      [
-        `"${i.invoiceNumber}"`,
+    downloadSafeCsv(
+      `${selectedCustomer.customerCode || 'customer'}-invoices.csv`,
+      ['Doc #', 'Date', 'Due Date', 'Total', 'Paid', 'Balance Due', 'Status'],
+      activeDetailInvoices.map(i => [
+        i.invoiceNumber,
         i.invoiceDate,
         i.dueDate,
         i.total.toFixed(2),
         i.amountPaid.toFixed(2),
         i.balanceDue.toFixed(2),
-        `"${i.status}"`,
-      ].join(',')
+        i.status,
+      ])
     );
-    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${selectedCustomer.customerCode || 'customer'}-invoices.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
     triggerShortcutNotice(`Exported ${activeDetailInvoices.length} invoice records`);
   };
 
@@ -817,12 +946,37 @@ export const CustomersView: React.FC = () => {
           subtitle="Select a customer row to view their full account profile, invoices, addresses, statements, and files."
           icon={loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
           actions={
-            canWrite && (
-              <Button variant="primary" size="sm" onClick={() => setIsNewCustomerOpen(true)}>
-                <Plus className="h-3.5 w-3.5" />
-                Add Customer
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleExportExcel}
+                disabled={exportingExcel}
+              >
+                {exportingExcel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                Export Excel
               </Button>
-            )
+              {canWrite && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setImportExcelOpen(true)}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Import Excel
+                </Button>
+              )}
+              {canWrite && (
+                <Button variant="primary" size="sm" onClick={() => setIsNewCustomerOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Customer
+                </Button>
+              )}
+            </>
           }
         />
 
@@ -905,7 +1059,10 @@ export const CustomersView: React.FC = () => {
                           key={cust.id}
                           tabIndex={0}
                           onClick={() => openCustomerProfile(cust.id)}
-                          onMouseEnter={e => handleRowHoverStart(cust, e.currentTarget)}
+                          onMouseEnter={e =>
+                            handleRowHoverStart(cust, e.currentTarget, e.clientX, e.clientY)
+                          }
+                          onMouseMove={handleRowHoverMove}
                           onMouseLeave={handleRowHoverEnd}
                           onFocus={e => handleRowHoverStart(cust, e.currentTarget)}
                           onBlur={handleRowHoverEnd}
@@ -1091,6 +1248,12 @@ export const CustomersView: React.FC = () => {
             </div>
           </div>
         )}
+        <ExcelImportModal
+          open={importExcelOpen}
+          onClose={() => setImportExcelOpen(false)}
+          entity="customers"
+          onImported={loadData}
+        />
       </PageShell>
     );
   }
@@ -1230,7 +1393,7 @@ export const CustomersView: React.FC = () => {
                       <FileText className="h-3.5 w-3.5 text-slate-400" />
                       Generate Statement
                     </button>
-                    {canSendStatements && selectedCustomer.email && (
+                    {canSendStatements && (
                       <button
                         type="button"
                         disabled={busy}
@@ -1750,6 +1913,7 @@ export const CustomersView: React.FC = () => {
                     { id: 'statements', label: 'Statement of Account', badge: statements.length },
                     { id: 'open', label: 'Open Invoices', badge: openInvoices.length },
                     { id: 'contacts_branches', label: 'Contacts & Addresses', badge: customerBranches.length },
+                    { id: 'communications', label: 'Communication History' },
                     { id: 'permits_fx', label: 'Permits & FX', badge: customerPermits.length },
                   ]}
                 />
@@ -1902,7 +2066,7 @@ export const CustomersView: React.FC = () => {
                       <FileText className="h-3.5 w-3.5" />
                       Generate Statement
                     </Button>
-                    {canSendStatements && selectedCustomer.email && (
+                    {canSendStatements && (
                       <Button
                         variant="primary"
                         size="sm"
@@ -2090,6 +2254,13 @@ export const CustomersView: React.FC = () => {
                 <CustomerContactsTab customerId={selectedCustomer.id} />
                 <CustomerBranchesTab customerId={selectedCustomer.id} />
               </div>
+            )}
+
+            {detailTab === 'communications' && (
+              <CustomerCommunicationHistoryPanel
+                customerId={selectedCustomer.id}
+                customerName={selectedCustomer.companyName}
+              />
             )}
 
             {detailTab === 'permits_fx' && (
@@ -2458,6 +2629,12 @@ export const CustomersView: React.FC = () => {
           </>
         )}
       </ModalShell>
+
+      <SendDocumentModal
+        open={Boolean(sendStatementDoc)}
+        onClose={() => setSendStatementDoc(null)}
+        document={sendStatementDoc}
+      />
     </PageShell>
   );
 };

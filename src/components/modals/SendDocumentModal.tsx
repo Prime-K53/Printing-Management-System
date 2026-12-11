@@ -1,17 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
+  ExternalLink,
   FileText,
-  Mail,
-  MessageSquare,
+  Paperclip,
   Send,
-  Smartphone,
+  ShieldCheck,
 } from 'lucide-react';
 import { ModalHeader, ModalShell } from '../common/ui';
-import { commsApi } from '../../services/v2Api';
 import { useAccounting } from '../../context/AccountingContext';
+import type { DocumentPreviewModel } from '../../types/documents';
+import {
+  formatDeliveryStateLabel,
+  normalizePhoneToInternational,
+  type WhatsAppDeliveryState,
+} from '../../shared/whatsapp';
+import type { ShareLinkAccessPolicy, WhatsAppDeliveryDto } from '../../services/whatsappApi';
+import {
+  confirmWhatsAppSent,
+  createClientRequestId,
+  deliverViaWhatsApp,
+  generatePdfFileFromPreviewModel,
+  markWhatsAppCancelled,
+  resolveCountryContextFromProfile,
+  resolveDocumentPdfById,
+  resolveRecipientPhoneCandidate,
+} from '../../services/whatsappDelivery';
 
 export type SendChannel = 'email' | 'whatsapp' | 'sms';
 
@@ -26,6 +43,17 @@ export interface SendDocumentPayload {
   statusLabel?: string;
   dateLabel?: string;
   summaryText?: string;
+  /** Semantic routing metadata for shared WhatsApp PDF/link delivery */
+  sourceModule?: string;
+  documentKind?: string;
+  documentId?: number;
+  customerId?: number | string;
+  vendorId?: number | string;
+  periodStart?: string;
+  periodEnd?: string;
+  pdfModel?: DocumentPreviewModel;
+  resolvePdfFile?: () => Promise<File | null>;
+  accessPolicy?: ShareLinkAccessPolicy;
   /** Optional custom server-side dispatch callback (e.g. quote status -> sent). */
   onCustomSend?: (args: {
     channel: SendChannel;
@@ -35,11 +63,25 @@ export interface SendDocumentPayload {
   }) => Promise<void>;
 }
 
-const CHANNEL_OPTIONS: { id: SendChannel; label: string; icon: React.ReactNode }[] = [
-  { id: 'email', label: 'Email', icon: <Mail className="h-3.5 w-3.5" /> },
-  { id: 'whatsapp', label: 'WhatsApp', icon: <MessageSquare className="h-3.5 w-3.5" /> },
-  { id: 'sms', label: 'SMS', icon: <Smartphone className="h-3.5 w-3.5" /> },
-];
+function inferDocumentKind(documentType: string, explicitKind?: string): string | undefined {
+  if (explicitKind) return explicitKind;
+  const t = String(documentType || '').toLowerCase();
+  if (t.includes('credit')) return 'credit_memo';
+  if (t.includes('sales receipt')) return 'sales_receipt';
+  if (t.includes('pos receipt')) return 'pos_receipt';
+  if (t.includes('receipt')) return 'payment_receipt';
+  if (t.includes('quote') || t.includes('quotation')) return 'quote';
+  if (t.includes('estimate')) return 'estimate';
+  if (t.includes('purchase order')) return 'purchase_order';
+  if (t.includes('supplier statement') || t.includes('vendor statement')) return 'vendor_statement';
+  if (t.includes('statement')) return 'customer_statement';
+  if (t.includes('delivery')) return 'delivery_note';
+  if (t.includes('contract')) return 'contract';
+  if (t.includes('exam')) return 'exam_batch';
+  if (t.includes('bill')) return 'bill';
+  if (t.includes('invoice')) return 'invoice';
+  return undefined;
+}
 
 export const SendDocumentModal: React.FC<{
   open: boolean;
@@ -47,30 +89,47 @@ export const SendDocumentModal: React.FC<{
   document: SendDocumentPayload | null;
   onSent?: (channel: SendChannel, recipient: string) => void;
 }> = ({ open, onClose, document: doc, onSent }) => {
-  const { companyProfile, triggerShortcutNotice } = useAccounting();
-  const [channel, setChannel] = useState<SendChannel>('email');
+  const { companyProfile, customers, vendors, triggerShortcutNotice } = useAccounting();
   const [recipient, setRecipient] = useState('');
-  const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
+  const [includeDocumentAttachment, setIncludeDocumentAttachment] = useState(true);
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deliveryState, setDeliveryState] = useState<WhatsAppDeliveryState>('prepared');
+  const [activeDelivery, setActiveDelivery] = useState<WhatsAppDeliveryDto | null>(null);
+  const [launchUrl, setLaunchUrl] = useState<string | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [shareHint, setShareHint] = useState<string | null>(null);
+  const [unavailableNotice, setUnavailableNotice] = useState<string | null>(null);
+  const clientReqRef = useRef<string>('');
+  const customSendRanRef = useRef(false);
+
+  const countryContext = useMemo(
+    () => resolveCountryContextFromProfile(companyProfile),
+    [companyProfile]
+  );
+
+  const resolvedParty = useMemo(() => {
+    if (!doc) return { phone: '', customerId: undefined, vendorId: undefined };
+    return resolveRecipientPhoneCandidate({
+      explicitPhone: doc.recipientPhone,
+      customerId: doc.customerId,
+      vendorId: doc.vendorId,
+      recipientName: doc.recipientName,
+      customers,
+      vendors,
+    });
+  }, [doc, customers, vendors]);
+
+  const inferredKind = doc ? inferDocumentKind(doc.documentType, doc.documentKind) : undefined;
+  const hasDocumentReference = Boolean(inferredKind && doc?.documentId && Number(doc.documentId) > 0);
 
   useEffect(() => {
     if (!open || !doc) return;
-    const defaultChannel: SendChannel = doc.recipientEmail
-      ? 'email'
-      : doc.recipientPhone
-        ? 'whatsapp'
-        : 'email';
-    setChannel(defaultChannel);
-    setRecipient(
-      defaultChannel === 'email'
-        ? doc.recipientEmail || ''
-        : doc.recipientPhone || ''
-    );
+    setRecipient(resolvedParty.phone || '');
     const companyName = companyProfile.name || 'Prime Printing';
-    setSubject(`${doc.documentType} ${doc.documentNumber} — ${companyName}`);
     const greeting = doc.recipientName ? `Hello ${doc.recipientName},` : 'Hello,';
     const parts = [
       greeting,
@@ -84,28 +143,28 @@ export const SendDocumentModal: React.FC<{
       `Regards,\n${companyName}`,
     ].filter((line): line is string => line !== null);
     setBody(parts.join('\n'));
+    setIncludeDocumentAttachment(true);
     setError(null);
     setCopied(false);
-  }, [open, doc, companyProfile.name]);
+    setCopiedLink(false);
+    setDeliveryState('prepared');
+    setActiveDelivery(null);
+    setLaunchUrl(null);
+    setShareUrl(null);
+    setShareHint(null);
+    setUnavailableNotice(null);
+    clientReqRef.current = createClientRequestId(doc.sourceModule || 'send_modal');
+    customSendRanRef.current = false;
+  }, [open, doc, companyProfile.name, resolvedParty.phone]);
 
   if (!open || !doc) return null;
 
-  const switchChannel = (next: SendChannel) => {
-    setChannel(next);
-    setError(null);
-    if (next === 'email') {
-      setRecipient(doc.recipientEmail || '');
-    } else {
-      setRecipient(doc.recipientPhone || '');
-    }
-  };
-
-  const canSend = recipient.trim().length > 0 && body.trim().length > 0 && !sending;
+  const phoneValidation = normalizePhoneToInternational(recipient, countryContext);
+  const canSend = body.trim().length > 0 && !sending;
 
   const handleCopy = async () => {
     try {
-      const full = channel === 'email' ? `Subject: ${subject}\n\n${body}` : body;
-      await navigator.clipboard.writeText(full);
+      await navigator.clipboard.writeText(body);
       setCopied(true);
       triggerShortcutNotice?.('Document message copied to clipboard');
       window.setTimeout(() => setCopied(false), 2000);
@@ -114,40 +173,135 @@ export const SendDocumentModal: React.FC<{
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSend) return;
+  const handleCopyShareLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      triggerShortcutNotice?.('Protected document link copied');
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      triggerShortcutNotice?.('Unable to copy link', 'error');
+    }
+  };
+
+  const handleCancelOrClose = async () => {
+    if (activeDelivery && deliveryState === 'whatsapp_opened') {
+      try {
+        await markWhatsAppCancelled(activeDelivery, 'Closed before confirming sent');
+      } catch {
+        // non-fatal
+      }
+    }
+    onClose();
+  };
+
+  const handleConfirmSent = async () => {
+    if (!activeDelivery || sending) return;
     setSending(true);
     setError(null);
     try {
-      if (doc.onCustomSend) {
+      const confirmed = await confirmWhatsAppSent(activeDelivery);
+      setActiveDelivery(confirmed);
+      setDeliveryState('user_confirmed_sent');
+      if (doc.onCustomSend && !customSendRanRef.current) {
+        customSendRanRef.current = true;
         await doc.onCustomSend({
-          channel,
-          recipient: recipient.trim(),
-          subject: subject.trim(),
+          channel: 'whatsapp',
+          recipient: confirmed.recipientPhone,
+          subject: `${doc.documentType} ${doc.documentNumber}`,
           body: body.trim(),
-        });
-      } else {
-        const messageText =
-          channel === 'email' && subject.trim()
-            ? `[${subject.trim()}]\n\n${body.trim()}`
-            : body.trim();
-        await commsApi.send({
-          channel,
-          recipient: recipient.trim(),
-          body: messageText,
         });
       }
       triggerShortcutNotice?.(
-        `${doc.documentType} ${doc.documentNumber} dispatched via ${channel.toUpperCase()} to ${recipient.trim()}`
+        `${doc.documentType} ${doc.documentNumber} confirmed sent to ${confirmed.recipientPhone}`
       );
-      onSent?.(channel, recipient.trim());
+      onSent?.('whatsapp', confirmed.recipientPhone);
       onClose();
     } catch (err: any) {
-      setError(
-        err?.message ||
-          'Message dispatch requires configured communications permissions or provider. You can copy the message below.'
+      setError(err?.message || 'Unable to confirm delivery');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSend) return;
+
+    if (!phoneValidation.ok) {
+      setError(phoneValidation.reason);
+      return;
+    }
+
+    setSending(true);
+    setError(null);
+    setUnavailableNotice(null);
+
+    try {
+      const resolvePdf = includeDocumentAttachment
+        ? doc.resolvePdfFile
+          ? doc.resolvePdfFile
+          : doc.pdfModel
+            ? () => generatePdfFileFromPreviewModel(doc.pdfModel!, companyProfile.name)
+            : hasDocumentReference
+              ? () =>
+                  resolveDocumentPdfById(
+                    inferredKind!,
+                    Number(doc.documentId),
+                    companyProfile.currency || 'MWK',
+                    companyProfile.name
+                  )
+              : undefined
+        : undefined;
+
+      const result = await deliverViaWhatsApp({
+        sourceModule: doc.sourceModule || 'send_modal',
+        clientRequestId: clientReqRef.current,
+        documentKind: inferredKind || null,
+        documentId: doc.documentId ?? null,
+        documentNumber: doc.documentNumber,
+        customerId: resolvedParty.customerId ?? null,
+        vendorId: resolvedParty.vendorId ?? null,
+        recipientName: doc.recipientName || null,
+        recipientPhone: phoneValidation.e164,
+        countryContext,
+        message: body.trim(),
+        resolveAttachmentFile: resolvePdf,
+        allowSecureLinkFallback: Boolean(includeDocumentAttachment && hasDocumentReference),
+        accessPolicy: doc.accessPolicy || 'recipient_verified',
+        periodStart: doc.periodStart ?? null,
+        periodEnd: doc.periodEnd ?? null,
+        currencyCode: companyProfile.currency || 'MWK',
+      });
+
+      setDeliveryState(result.state);
+      if (result.delivery) setActiveDelivery(result.delivery);
+      if (result.whatsappUrl) setLaunchUrl(result.whatsappUrl);
+      if (result.shareUrl) setShareUrl(result.shareUrl);
+      if (result.shareVerificationHint) setShareHint(result.shareVerificationHint);
+      if (result.finalMessage && result.finalMessage !== body.trim()) {
+        setBody(result.finalMessage);
+      }
+
+      if (!result.ok) {
+        if (result.whatsappUnavailable) {
+          setUnavailableNotice(result.errorMessage || 'Unable to open WhatsApp automatically.');
+        } else {
+          setError(result.errorMessage || 'Delivery preparation failed');
+        }
+        // Reset request ID so the user can retry after fixing phone or unblocking popup
+        clientReqRef.current = createClientRequestId(doc.sourceModule || 'send_modal');
+        return;
+      }
+
+      triggerShortcutNotice?.(
+        `WhatsApp opened for ${doc.documentType} ${doc.documentNumber} — review and send in WhatsApp, then click Confirm Sent.`
       );
+    } catch (err: any) {
+      setDeliveryState('failed');
+      setError(err?.message || 'Unable to prepare message delivery.');
+      clientReqRef.current = createClientRequestId(doc.sourceModule || 'send_modal');
     } finally {
       setSending(false);
     }
@@ -156,7 +310,7 @@ export const SendDocumentModal: React.FC<{
   return (
     <ModalShell
       open={open}
-      onClose={onClose}
+      onClose={handleCancelOrClose}
       size="3xl"
       titleId="send-document-modal-title"
       className="!max-w-[820px]"
@@ -165,7 +319,7 @@ export const SendDocumentModal: React.FC<{
         title={`Send ${doc.documentType}`}
         subtitle={`${doc.documentNumber}${doc.recipientName ? ` · ${doc.recipientName}` : ''}`}
         icon={<Send className="h-4 w-4" />}
-        onClose={onClose}
+        onClose={handleCancelOrClose}
         titleId="send-document-modal-title"
       />
 
@@ -174,65 +328,152 @@ export const SendDocumentModal: React.FC<{
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_272px]">
             <div className="space-y-3">
               <div>
-                <label className="app-label">Delivery channel</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {CHANNEL_OPTIONS.map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => switchChannel(opt.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-caption font-semibold transition-colors ${
-                        channel === opt.id
-                          ? 'bg-brand-600 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.06] dark:text-slate-300'
-                      }`}
-                    >
-                      {opt.icon}
-                      {opt.label}
-                    </button>
-                  ))}
+                <label className="app-label" htmlFor="send-recipient-phone">
+                  Recipient phone number
+                </label>
+                <input
+                  id="send-recipient-phone"
+                  type="tel"
+                  value={recipient}
+                  onChange={e => {
+                    setRecipient(e.target.value);
+                    setError(null);
+                  }}
+                  placeholder={`+${countryContext.callingCode || '265'} 999 000 000`}
+                  className="app-input app-input-mono"
+                  required
+                />
+                <div className="mt-1 flex items-center justify-between text-2xs">
+                  {phoneValidation.ok ? (
+                    <span className="text-emerald-700 dark:text-emerald-300">
+                      Normalized international number: <strong className="font-mono">{phoneValidation.e164}</strong>
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {phoneValidation.reason}
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div>
-                <label className="app-label">
-                  {channel === 'email' ? 'Recipient email address' : 'Recipient phone number'}
+                <label className="app-label" htmlFor="send-message-body">
+                  Message
                 </label>
-                <input
-                  type={channel === 'email' ? 'email' : 'tel'}
-                  value={recipient}
-                  onChange={e => setRecipient(e.target.value)}
-                  placeholder={
-                    channel === 'email' ? 'accounts@customer.com' : '+265 999 000 000'
-                  }
+                <textarea
+                  id="send-message-body"
+                  value={body}
+                  onChange={e => setBody(e.target.value)}
+                  rows={8}
                   className="app-input"
                   required
                 />
               </div>
 
-              {channel === 'email' && (
-                <div>
-                  <label className="app-label">Subject</label>
+              {(hasDocumentReference || doc.pdfModel || doc.resolvePdfFile) && (
+                <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-2xs text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
                   <input
-                    type="text"
-                    value={subject}
-                    onChange={e => setSubject(e.target.value)}
-                    className="app-input"
-                    required
+                    type="checkbox"
+                    checked={includeDocumentAttachment}
+                    onChange={e => setIncludeDocumentAttachment(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300"
                   />
+                  <span>
+                    <span className="inline-flex items-center gap-1 font-semibold">
+                      <Paperclip className="h-3 w-3" />
+                      Attach PDF when supported by device, or include a protected document link
+                    </span>
+                    <span className="mt-0.5 block text-slate-500 dark:text-slate-400">
+                      Protected links expire automatically and require recipient verification before opening.
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              {deliveryState === 'whatsapp_opened' && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-2xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    Conversation opened — review and send the message, then confirm below.
+                  </div>
+                  {shareHint && (
+                    <div className="mt-1 text-blue-800 dark:text-blue-300">
+                      Recipient verification: <strong>{shareHint}</strong>
+                    </div>
+                  )}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleConfirmSent}
+                      disabled={sending}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Confirm Sent
+                    </button>
+                    {launchUrl && (
+                      <a
+                        href={launchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open Conversation Again
+                      </a>
+                    )}
+                    {shareUrl && (
+                      <button
+                        type="button"
+                        onClick={handleCopyShareLink}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        {copiedLink ? 'Link Copied' : 'Copy Protected Link'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
-              <div>
-                <label className="app-label">Message</label>
-                <textarea
-                  value={body}
-                  onChange={e => setBody(e.target.value)}
-                  rows={7}
-                  className="app-input"
-                  required
-                />
-              </div>
+              {unavailableNotice && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-2xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <div>
+                      <div>{unavailableNotice}</div>
+                      {launchUrl && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <a
+                            href={launchUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => setDeliveryState('whatsapp_opened')}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Open Conversation Link
+                          </a>
+                          <button
+                            type="button"
+                            onClick={handleCopy}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            Copy Message
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {error && (
                 <div
@@ -292,9 +533,9 @@ export const SendDocumentModal: React.FC<{
                 </div>
               )}
               <div className="flex justify-between gap-2 text-2xs">
-                <span className="text-slate-500 dark:text-slate-400">Channel</span>
-                <span className="font-semibold uppercase text-slate-700 dark:text-slate-200">
-                  {channel}
+                <span className="text-slate-500 dark:text-slate-400">Delivery state</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  {formatDeliveryStateLabel(deliveryState)}
                 </span>
               </div>
               <div className="flex justify-between gap-2 text-2xs">
@@ -315,7 +556,7 @@ export const SendDocumentModal: React.FC<{
 
               <p className="flex items-start gap-1.5 pt-1 text-2xs text-slate-500 dark:text-slate-400">
                 <FileText className="mt-0.5 h-3 w-3 shrink-0" />
-                Sent messages are logged in the company Communications log with full audit history.
+                Delivery states and protected link accesses are logged with full audit history.
               </p>
             </div>
           </div>
@@ -323,25 +564,37 @@ export const SendDocumentModal: React.FC<{
 
         <footer className="modal-foot flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-[22px] py-3.5 dark:border-white/10">
           <span className="modal-status">
-            {channel.toUpperCase()} · {recipient.trim() || 'No recipient entered'}
+            {phoneValidation.ok ? phoneValidation.e164 : recipient.trim() || 'No recipient phone entered'}
           </span>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancelOrClose}
               className="btn btn-secondary modal-btn-secondary"
             >
               Cancel
             </button>
-            <button
-              type="submit"
-              form="send-document-form"
-              disabled={!canSend}
-              className="btn modal-btn-primary"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sending ? 'Sending…' : `Send via ${channel === 'email' ? 'Email' : channel === 'whatsapp' ? 'WhatsApp' : 'SMS'}`}
-            </button>
+            {deliveryState === 'whatsapp_opened' && activeDelivery ? (
+              <button
+                type="button"
+                onClick={handleConfirmSent}
+                disabled={sending}
+                className="btn modal-btn-primary"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {sending ? 'Confirming…' : 'Confirm Sent'}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                form="send-document-form"
+                disabled={!canSend}
+                className="btn modal-btn-primary"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sending ? 'Sending…' : 'Send'}
+              </button>
+            )}
           </div>
         </footer>
       </form>

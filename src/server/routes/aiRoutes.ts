@@ -9,6 +9,7 @@ import * as aiService from '../services/aiService.ts';
 import * as aiProvider from '../services/aiProvider.ts';
 import * as aiMemoryService from '../services/aiMemoryService.ts';
 import { encryptSecret, decryptSecret } from '../services/secretCrypto.ts';
+import { parsePositiveIntParam } from '../lib/params.ts';
 
 function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) {
@@ -16,7 +17,7 @@ function handleError(res: Response, err: unknown): Response {
   }
   const msg = (err as any)?.message || 'AI service error';
   console.error('[AI Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createAiRoutes(db: ServerDatabase): Router {
@@ -126,7 +127,7 @@ export function createAiRoutes(db: ServerDatabase): Router {
   router.get('/ai/conversations/:id/messages', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const conversationId = Number(req.params.id);
+      const conversationId = parsePositiveIntParam(req.params.id, 'conversation id');
       const messages = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
         aiService.getConversationMessages(tx, auth.companyId, conversationId, auth.userId)
       );
@@ -312,7 +313,7 @@ export function createAiRoutes(db: ServerDatabase): Router {
   router.patch('/ai/actions/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
-      const actionId = Number(req.params.id);
+      const actionId = parsePositiveIntParam(req.params.id, 'action id');
       const { status } = req.body || {};
       if (status !== 'approved' && status !== 'rejected') {
         return res.status(400).json({ error: 'status must be approved or rejected' });
@@ -333,10 +334,11 @@ export function createAiRoutes(db: ServerDatabase): Router {
   router.patch('/ai/anomalies/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const alertId = parsePositiveIntParam(req.params.id, 'alert id');
       const { status } = req.body || {};
       const actor = { userId: auth.userId, username: auth.username, role: auth.role };
       const alert = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
-        aiService.setAnomalyStatus(tx, auth.companyId, actor, Number(req.params.id), String(status || ''))
+        aiService.setAnomalyStatus(tx, auth.companyId, actor, alertId, String(status || ''))
       );
       return res.json({ alert });
     } catch (err) {
@@ -420,8 +422,9 @@ export function createAiRoutes(db: ServerDatabase): Router {
   router.delete('/ai/conversations/:id', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const conversationId = parsePositiveIntParam(req.params.id, 'conversation id');
       const deleted = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
-        aiService.deleteConversation(tx, auth.companyId, auth.userId, Number(req.params.id))
+        aiService.deleteConversation(tx, auth.companyId, auth.userId, conversationId)
       );
       return res.json({ deleted });
     } catch (err) {
@@ -448,9 +451,10 @@ export function createAiRoutes(db: ServerDatabase): Router {
   router.post('/ai/actions/:id/execute', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const actionId = parsePositiveIntParam(req.params.id, 'action id');
       const action = await db.withCompanyDb(auth.companyId, (tx: Transaction) => {
         const actor = { userId: auth.userId, username: auth.username, role: auth.role };
-        return aiService.executeProposedAction(tx, auth.companyId, actor, Number(req.params.id));
+        return aiService.executeProposedAction(tx, auth.companyId, actor, actionId);
       });
       return res.json({ action });
     } catch (err) {

@@ -33,6 +33,9 @@ export const PAGINATED_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
   'ORDER',
   'SALES_ORDER',
   'PO',
+  'BILL',
+  'CREDIT_MEMO',
+  'SALES_RECEIPT',
   'SUBSCRIPTION',
   'EXAMINATION_INVOICE',
   'DELIVERY_NOTE',
@@ -101,6 +104,24 @@ export function paginationIdentity(
       return {
         title: 'Purchase Order',
         number: firstText(data.number, (data as any).order_number, data.orderNumber, 'PO'),
+        customer,
+      };
+    case 'BILL':
+      return {
+        title: 'Vendor Bill',
+        number: firstText((data as any).billNumber, data.number, (data as any).documentNumber, 'BILL'),
+        customer,
+      };
+    case 'CREDIT_MEMO':
+      return {
+        title: 'Credit Memo',
+        number: firstText((data as any).creditNumber, data.number, (data as any).documentNumber, 'CM'),
+        customer,
+      };
+    case 'SALES_RECEIPT':
+      return {
+        title: 'Sales Receipt',
+        number: firstText(data.receiptNumber, data.invoiceNumber, data.number, 'SR'),
         customer,
       };
     case 'SUBSCRIPTION':

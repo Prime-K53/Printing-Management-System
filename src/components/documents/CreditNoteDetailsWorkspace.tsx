@@ -19,6 +19,8 @@ import {
 } from '../../services/recordNavigation';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   Button,
   EmptyState,
@@ -71,7 +73,7 @@ export const CreditNoteDetailsWorkspace: React.FC<CreditNoteDetailsWorkspaceProp
     formatCurrency(Number(v ?? 0), companyProfile.currency);
 
   const relatedNodes = useMemo<RelatedDocNode[]>(() => {
-    if (!workspace) return [];
+    if (!workspace?.creditNote) return [];
     const nodes: RelatedDocNode[] = [];
     for (const a of workspace.applications || []) {
       nodes.push({
@@ -104,15 +106,15 @@ export const CreditNoteDetailsWorkspace: React.FC<CreditNoteDetailsWorkspaceProp
     return nodes;
   }, [workspace, setCurrentView]);
 
-  if (loading && !workspace) {
+  if (loading && !workspace?.creditNote) {
     return <WorkspaceLoadingState backLabel="Credit Notes" onBack={onBack} label="Loading credit note workspace…" />;
   }
-  if (error && !workspace) {
+  if (error && !workspace?.creditNote) {
     return <WorkspaceErrorState backLabel="Credit Notes" onBack={onBack} onRetry={onRefresh} error={error} />;
   }
   if (!workspace?.creditNote) return null;
 
-  const { creditNote, customer, totals, lines = [], applications = [], journal, attachments = [], auditEntries = [], permissions = {} } = workspace;
+  const { creditNote, customer, totals = {}, lines = [], applications = [], journal, attachments = [], auditEntries = [], permissions = {} } = workspace;
 
   const tabs: TabOption<CreditTabId>[] = [
     { id: 'items', label: 'Credit Lines', badge: lines.length },
@@ -141,7 +143,19 @@ export const CreditNoteDetailsWorkspace: React.FC<CreditNoteDetailsWorkspaceProp
               Apply to Invoice
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('credit_memo', creditNote.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified print document',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>
@@ -398,8 +412,16 @@ export const CreditNoteDetailsWorkspace: React.FC<CreditNoteDetailsWorkspaceProp
         document={{
           documentType: 'Credit Note',
           documentNumber: creditNote.creditNumber,
+          documentKind: 'credit_memo',
+          documentId: creditNote.id,
+          customerId: customer?.id,
+          sourceModule: 'credit_note_workspace',
           recipientName: customer.name || '',
           recipientEmail: customer.email || '',
+          recipientPhone: customer.phone || '',
+          amountLabel: fmtMoney(totals.total),
+          dateLabel: fmtDate(creditNote.creditDate),
+          statusLabel: humanizeStatus(creditNote.status),
           summaryText: `Credit Note ${creditNote.creditNumber} dated ${fmtDate(creditNote.creditDate)} — Total Credit ${fmtMoney(totals.total)}, Remaining ${fmtMoney(totals.remainingCredit)}.`,
         }}
       />

@@ -8,8 +8,11 @@ import {
   Printer,
   Copy,
   ExternalLink,
+  Send,
 } from 'lucide-react';
 import { Button, DataTableShell, EmptyState, ModalHeader, ModalShell } from '../common/ui';
+import { SendDocumentModal, type SendDocumentPayload } from './SendDocumentModal';
+import { generatePdfFileFromPrimeDoc } from '../../services/whatsappDelivery';
 
 interface CustomerStatementModalProps {
   isOpen?: boolean;
@@ -29,6 +32,7 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
   const [periodStart, setPeriodStart] = useState(`${today.slice(0, 7)}-01`);
   const [periodEnd, setPeriodEnd] = useState(today);
   const [drill, setDrill] = useState<string | null>(null);
+  const [sendStatementDoc, setSendStatementDoc] = useState<SendDocumentPayload | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -124,47 +128,122 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
           </div>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={!customer}
-          icon={<Printer className="w-3.5 h-3.5" strokeWidth={1.75} />}
-          onClick={() => {
-            const totalDebit = customerInvoices.reduce((s, i) => s + (i.total || 0), 0);
-            const totalCredit = customerInvoices.reduce((s, i) => s + (i.amountPaid || 0), 0);
-            openPrimePreview(
-              'ACCOUNT_STATEMENT',
-              {
-                number: `STMT-${customer?.id || '0'}`,
-                statementNumber: `STMT-${customer?.id || '0'}`,
-                date: statementDate,
-                clientName: customer?.companyName || '',
-                customerName: customer?.companyName || '',
-                address: customer?.billingAddress || companyProfile.address || '',
-                phone: customer?.phone || companyProfile.phone || '',
-                openingBalance: 0,
-                closingBalance: totalBalance,
-                finalBalance: totalBalance,
-                startDate: (customerInvoices.map(i => i.date).filter(Boolean).sort()[0]) || statementDate,
-                endDate: statementDate,
-                totalDebit,
-                totalCredit,
-                currency: currency,
-                transactions: customerInvoices.map(inv => ({
-                  date: inv.date,
-                  reference: inv.invoiceNumber,
-                  description: inv.notes || 'Invoice',
-                  debit: inv.total || 0,
-                  credit: inv.amountPaid || 0,
-                  balance: inv.balanceDue || 0,
-                })),
-              },
-              `Statement — ${customer?.companyName || ''}`
-            );
-          }}
-        >
-          Print Statement
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!customer}
+            icon={<Send className="w-3.5 h-3.5" strokeWidth={1.75} />}
+            onClick={() => {
+              if (!customer) return;
+              const numericCustomerId = Number(customer.id);
+              const totalDebit = customerInvoices.reduce((s, i) => s + (i.total || 0), 0);
+              const totalCredit = customerInvoices.reduce((s, i) => s + (i.amountPaid || 0), 0);
+              setSendStatementDoc({
+                documentType: 'Customer Statement',
+                documentNumber: `STMT-${customer.id}`,
+                title: `${periodStart} to ${periodEnd}`,
+                documentKind: 'customer_statement',
+                documentId: Number.isFinite(numericCustomerId) && numericCustomerId > 0 ? numericCustomerId : undefined,
+                customerId: Number.isFinite(numericCustomerId) && numericCustomerId > 0 ? numericCustomerId : undefined,
+                periodStart,
+                periodEnd,
+                sourceModule: 'customer_statement_modal',
+                recipientName: customer.companyName || customer.name || undefined,
+                recipientEmail: customer.email || undefined,
+                recipientPhone: customer.phone || undefined,
+                amountLabel: formatCurrency(totalBalance, currency),
+                dateLabel: `${periodStart} to ${periodEnd}`,
+                summaryText: `Balance due: ${formatCurrency(totalBalance, currency)}`,
+                resolvePdfFile: async () =>
+                  generatePdfFileFromPrimeDoc({
+                    type: 'ACCOUNT_STATEMENT',
+                    fileName: `statement-${customer.id}-${statementDate}.pdf`,
+                    companyName: companyProfile.name,
+                    data: {
+                      type: 'ACCOUNT_STATEMENT',
+                      number: `STMT-${customer.id}`,
+                      statementNumber: `STMT-${customer.id}`,
+                      date: statementDate,
+                      clientName: customer.companyName || '',
+                      customerName: customer.companyName || '',
+                      departmentName: (customer as any).departmentName || ((customer as any).accountRole === 'department' ? customer.companyName : undefined),
+                      departmentCode: (customer as any).departmentCode || undefined,
+                      parentSchoolName: (customer as any).parentSchoolName || undefined,
+                      accountNumber: customer.id,
+                      address: customer.billingAddress || '',
+                      phone: customer.phone || '',
+                      email: customer.email || '',
+                      openingBalance: 0,
+                      closingBalance: totalBalance,
+                      finalBalance: totalBalance,
+                      startDate: (customerInvoices.map(i => i.date).filter(Boolean).sort()[0]) || periodStart,
+                      endDate: statementDate,
+                      totalDebit,
+                      totalCredit,
+                      currency,
+                      transactions: customerInvoices.map(inv => ({
+                        date: inv.date,
+                        reference: inv.invoiceNumber,
+                        description: inv.notes || 'Invoice',
+                        debit: inv.total || 0,
+                        credit: inv.amountPaid || 0,
+                        balance: inv.balanceDue || 0,
+                      })),
+                    } as any,
+                  }),
+              });
+            }}
+          >
+            Send
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!customer}
+            icon={<Printer className="w-3.5 h-3.5" strokeWidth={1.75} />}
+            onClick={() => {
+              const totalDebit = customerInvoices.reduce((s, i) => s + (i.total || 0), 0);
+              const totalCredit = customerInvoices.reduce((s, i) => s + (i.amountPaid || 0), 0);
+              openPrimePreview(
+                'ACCOUNT_STATEMENT',
+                {
+                  number: `STMT-${customer?.id || '0'}`,
+                  statementNumber: `STMT-${customer?.id || '0'}`,
+                  date: statementDate,
+                  clientName: customer?.companyName || '',
+                  customerName: customer?.companyName || '',
+                  departmentName: (customer as any)?.departmentName || ((customer as any)?.accountRole === 'department' ? customer?.companyName : undefined),
+                  departmentCode: (customer as any)?.departmentCode || undefined,
+                  parentSchoolName: (customer as any)?.parentSchoolName || undefined,
+                  accountNumber: customer?.id,
+                  address: customer?.billingAddress || '',
+                  phone: customer?.phone || '',
+                  email: customer?.email || '',
+                  openingBalance: 0,
+                  closingBalance: totalBalance,
+                  finalBalance: totalBalance,
+                  startDate: (customerInvoices.map(i => i.date).filter(Boolean).sort()[0]) || statementDate,
+                  endDate: statementDate,
+                  totalDebit,
+                  totalCredit,
+                  currency: currency,
+                  transactions: customerInvoices.map(inv => ({
+                    date: inv.date,
+                    reference: inv.invoiceNumber,
+                    description: inv.notes || 'Invoice',
+                    debit: inv.total || 0,
+                    credit: inv.amountPaid || 0,
+                    balance: inv.balanceDue || 0,
+                  })),
+                },
+                `Statement — ${customer?.companyName || ''}`
+              );
+            }}
+          >
+            Print Statement
+          </Button>
+        </div>
       </div>
 
       {/* Printable Document Body */}
@@ -342,6 +421,11 @@ export const CustomerStatementModal: React.FC<CustomerStatementModalProps> = (pr
           </>
         )}
       </div>
+      <SendDocumentModal
+        open={Boolean(sendStatementDoc)}
+        onClose={() => setSendStatementDoc(null)}
+        document={sendStatementDoc}
+      />
     </ModalShell>
   );
 };

@@ -62,7 +62,12 @@ import {
   Calendar,
   BookOpen,
   Layers,
+  Download,
+  Upload,
+  Loader2,
 } from 'lucide-react';
+import { excelApi } from '../../services/excelApi';
+import { ExcelImportModal } from '../modals/ExcelImportModal';
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import {
   OPEN_JOURNAL_EVENT,
@@ -800,6 +805,27 @@ export const ChartOfAccountsView: React.FC = () => {
   const [closingNotes, setClosingNotes] = useState('');
   const [reopenTargetPeriod, setReopenTargetPeriod] = useState<ApiFiscalPeriod | null>(null);
   const [reopenReason, setReopenReason] = useState('');
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
+  const [importExcelEntity, setImportExcelEntity] = useState<'accounts' | 'journals'>('accounts');
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = useCallback(async () => {
+    const targetEntity = activeTab === 'journals' ? 'journals' : 'accounts';
+    setExportingExcel(true);
+    setErrorBanner(null);
+    try {
+      await excelApi.exportEntity(targetEntity);
+      triggerShortcutNotice(
+        `Exported ${targetEntity === 'journals' ? 'journal entries' : 'chart of accounts'} to Excel (.xlsx).`,
+        'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to export Excel workbook';
+      setErrorBanner(msg);
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [activeTab, triggerShortcutNotice]);
 
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
@@ -823,11 +849,13 @@ export const ChartOfAccountsView: React.FC = () => {
         return eq ? String(eq.id) : '';
       });
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Unable to load accounting data');
+      const msg = err?.message || 'Unable to load accounting data';
+      setErrorBanner(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void loadWorkspaceData(); } });
     } finally {
       setLoading(false);
     }
-  }, [showInactive, canReadJournals, activeCompany?.id]);
+  }, [showInactive, canReadJournals, activeCompany?.id, triggerShortcutNotice]);
 
   useEffect(() => {
     loadWorkspaceData();
@@ -1246,6 +1274,28 @@ export const ChartOfAccountsView: React.FC = () => {
         icon={<BookOpen className="h-4 w-4" />}
         actions={
           <>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+              icon={exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            >
+              Export Excel
+            </Button>
+            {((activeTab === 'journals' && canWriteJournals) || (activeTab !== 'journals' && canWriteAccounts)) && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Upload className="h-3.5 w-3.5" />}
+                onClick={() => {
+                  setImportExcelEntity(activeTab === 'journals' ? 'journals' : 'accounts');
+                  setImportExcelOpen(true);
+                }}
+              >
+                Import Excel
+              </Button>
+            )}
             {canRebuild && (
               <Button variant="secondary" size="sm" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={handleRebuildBalances}>
                 Rebuild Balances
@@ -2079,6 +2129,13 @@ export const ChartOfAccountsView: React.FC = () => {
           </form>
         )}
       </ModalShell>
+
+      <ExcelImportModal
+        open={importExcelOpen}
+        onClose={() => setImportExcelOpen(false)}
+        entity={importExcelEntity}
+        onImported={loadWorkspaceData}
+      />
     </PageShell>
   );
 };

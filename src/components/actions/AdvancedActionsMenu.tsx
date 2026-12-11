@@ -432,14 +432,13 @@ export function AdvancedActionsMenu<TRecord = unknown>({
             onClick={(e) => e.stopPropagation()}
             onKeyDown={onMenuKeyDown}
             style={{
-              position: 'fixed',
               top: coords.top,
               left: coords.left,
               maxHeight: coords.maxHeight,
-              transform: coords.openUp ? 'translateY(-100%)' : 'none',
-              zIndex: 9999,
             }}
-            className={`w-[260px] overflow-y-auto overscroll-contain rounded-lg border shadow-xl py-1 text-xs ${
+            className={`fixed z-[9999] w-[260px] overflow-y-auto overscroll-contain rounded-lg border shadow-xl py-1 text-xs ${
+              coords.openUp ? '-translate-y-full' : ''
+            } ${
               isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-700'
             }`}
           >

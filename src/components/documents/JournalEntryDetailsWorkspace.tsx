@@ -12,6 +12,8 @@ import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
 import { navigateByRecordReference } from '../../services/recordNavigation';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   Button,
   InlineAlert,
@@ -140,7 +142,19 @@ export const JournalEntryDetailsWorkspace: React.FC<JournalEntryDetailsWorkspace
               Reverse Entry
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('journal_entry', journal.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified journal voucher print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print Voucher
           </Button>

@@ -17,6 +17,7 @@ import {
 } from '../services/documentsService.ts';
 import { renderContractToRenderModel } from '../services/contractRenderService.ts';
 import * as documentQrService from '../services/documentQrService.ts';
+import { resolveDocumentRegistryEntry } from '../../shared/documentRegistry.ts';
 
 function toActor(req: Request): ActorContext {
   const auth = req.auth!;
@@ -24,6 +25,9 @@ function toActor(req: Request): ActorContext {
 }
 
 function handleDocumentsError(res: Response, err: unknown): Response {
+  if (err instanceof documentQrService.VerificationUnavailableError) {
+    return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  }
   if (err instanceof AccountingError) {
     return res.status(err.statusCode).json({ error: err.message, code: err.code });
   }
@@ -33,19 +37,43 @@ function handleDocumentsError(res: Response, err: unknown): Response {
     return res.status(409).json({ error: msg, code: pgCode });
   }
   console.error('[Documents Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 const VALID_KINDS: UnifiedDocumentKind[] = [
   'invoice',
+  'examination_invoice',
   'sales_receipt',
+  'pos_receipt',
   'estimate',
   'quote',
+  'sales_order',
+  'delivery_note',
   'credit_memo',
   'payment_receipt',
   'bill',
   'purchase_order',
+  'purchase_requisition',
+  'goods_receipt',
+  'vendor_credit',
+  'supplier_payment',
+  'ap_payment_run',
+  'customer_statement',
+  'vendor_statement',
+  'expense_claim',
+  'journal_entry',
+  'fiscal_report',
+  'inventory_adjustment',
+  'inventory_transfer',
+  'stocktake',
+  'work_order',
+  'bom',
+  'qc_inspection',
+  'dispatch_schedule',
   'contract',
+  'printing_contract',
+  'contract_schedule',
+  'contract_completion_receipt',
   'exam_batch',
   'printing_job',
   'attachment',
@@ -136,76 +164,143 @@ export function createDocumentsRouter(db: ServerDatabase): Router {
           })
         );
         const company = preview.company || {};
+        const counterparty = preview.counterparty || {};
+        const cur = company.currency || preview.currencyCode || 'K';
         const esc = (v: unknown) =>
           String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-        const total = preview.totals?.total;
-        const rows: Array<[string, unknown]> = [
-          ['Document', kind.replace(/_/g, ' ')],
-          ['Number', preview.documentNumber],
-          ['Date', preview.documentDate],
-          ['Status', preview.status],
-          ['Customer', preview.counterparty?.name],
-          ['Total', total != null ? `${company.currency || preview.currencyCode || ''}${total}` : undefined],
-        ].filter(([, v]) => v !== undefined && v !== null && v !== '') as Array<[string, unknown]>;
+        const money = (v: unknown) =>
+          `${cur} ${Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-        let qrSection = '';
-        const wantQr = String(req.query.qr || '') === '1';
-        if (wantQr && hasPermission(auth.role, 'documents:qr:manage')) {
-          try {
-            // Derive a stable content hash + version from the preview so the QR
-            // records tamper-evidence instead of always version 1 / null hash.
-            const crypto = await import('node:crypto');
-            const contentHash = crypto
-              .createHash('sha256')
-              .update(
-                JSON.stringify({
-                  number: preview.documentNumber,
-                  status: preview.status,
-                  total: preview.totals?.total ?? null,
-                  date: preview.documentDate,
-                })
-              )
-              .digest('hex');
-            const version = Array.isArray(preview.attachments) && preview.attachments.length > 0
-              ? preview.attachments.length
-              : 1;
-            const qr = await db.withCompanyDb(auth.companyId, tx =>
-              documentQrService.generateQrToken(tx, auth.companyId, kind, id, {
-                version,
-                contentHash,
-                baseUrl: `${req.protocol}://${req.get('host') || ''}`,
-              })
-            );
-            qrSection = `<div class="qr"><img src="${esc(qr.qrDataUrl)}" alt="QR verification code" width="140" height="140" /><div class="qr-label">Scan to verify authenticity</div></div>`;
-          } catch (qrErr) {
-            console.error('[documents print] QR generation failed', qrErr);
-          }
+        const registryEntry = resolveDocumentRegistryEntry(kind);
+        const canonicalKind = registryEntry?.kind || kind;
+        const explicitVersion =
+          req.query.version !== undefined && Number(req.query.version) > 0
+            ? Number(req.query.version)
+            : undefined;
+        const qr = await db.withCompanyDb(auth.companyId, tx =>
+          documentQrService.ensureQrToken(tx, auth.companyId, canonicalKind, id, {
+            version: explicitVersion,
+            docType: registryEntry?.docTypes?.[0] || kind.toUpperCase(),
+            documentNumber: preview.documentNumber,
+            issueDate: preview.documentDate ? String(preview.documentDate).slice(0, 10) : undefined,
+            baseUrl: `${req.protocol}://${req.get('host') || ''}`,
+          })
+        );
+        if (!qr?.qrDataUrl) {
+          return res.status(503).json({
+            error: 'Verification QR preparation failed; document print blocked.',
+            code: 'VERIFICATION_UNAVAILABLE',
+          });
         }
-        const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(company.name || 'Document')} — ${esc(kind)}</title>
+        const qrSection = `<div class="qr"><img src="${esc(qr.qrDataUrl)}" alt="QR verification code" width="110" height="110" /><div class="qr-label">Scan to verify authenticity</div></div>`;
+
+        const lines: any[] = Array.isArray(preview.lines) ? preview.lines : [];
+        const linesHtml = lines.length > 0
+          ? `<table class="lines">
+              <thead><tr><th>Description</th><th class="num" style="width:72px">Qty</th><th class="num" style="width:110px">Rate</th><th class="num" style="width:120px">Amount</th></tr></thead>
+              <tbody>${lines
+                .map(
+                  l =>
+                    `<tr><td>${esc(l.description)}</td><td class="num">${esc(l.quantity)}</td><td class="num">${esc(money(l.rate))}</td><td class="num"><strong>${esc(money(l.amount))}</strong></td></tr>`
+                )
+                .join('')}</tbody>
+            </table>`
+          : '';
+
+        const isNonDemand = ![
+          'invoice',
+          'examination_invoice',
+          'sales_receipt',
+          'pos_receipt',
+          'payment_receipt',
+          'credit_memo',
+          'bill',
+          'supplier_payment',
+        ].includes(kind);
+        const totals = preview.totals || {};
+        const taxRateNum = Number(totals.taxRate || 0);
+        const taxLabel = taxRateNum > 0 ? ` (${(taxRateNum > 1 ? taxRateNum : taxRateNum * 100).toFixed(1)}%)` : '';
+        const totalsHtml =
+          kind !== 'attachment'
+            ? `<div class="totals">
+                <div class="trow"><span>Subtotal:</span><span>${esc(money(totals.subtotal))}</span></div>
+                <div class="trow"><span>Sales Tax${esc(taxLabel)}:</span><span>${esc(money(totals.taxAmount))}</span></div>
+                <div class="trow grand"><span>Total Amount:</span><span>${esc(money(totals.total))}</span></div>
+                ${!isNonDemand && totals.amountPaid !== undefined ? `<div class="trow"><span>Paid / Applied:</span><span>-${esc(money(totals.amountPaid))}</span></div>` : ''}
+                ${!isNonDemand && totals.balanceDue !== undefined ? `<div class="trow grand" style="color:#1e3a8a"><span>Balance Due:</span><span>${esc(money(totals.balanceDue))}</span></div>` : ''}
+              </div>`
+            : '';
+
+        const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(company.name || 'Document')} — ${esc(preview.documentNumber || kind)}</title>
 <style>
-  body{font-family:Arial,Helvetica,sans-serif;margin:40px;color:#111;font-size:13px}
-  .brand{border-bottom:2px solid #111;padding-bottom:12px;margin-bottom:20px}
-  .brand h1{margin:0;font-size:20px}
-  .brand .legal{color:#555;font-size:12px}
-  table{border-collapse:collapse;width:100%;margin-top:12px}
-  td{padding:7px 10px;border-bottom:1px solid #e5e5e5;vertical-align:top}
-  td:first-child{width:160px;color:#555}
-  .meta{margin-top:18px;font-size:11px;color:#777}
-  .qr{margin-top:18px;display:flex;flex-direction:column;align-items:flex-end}
-  .qr-label{font-size:11px;color:#777;margin-top:4px}
-  button{margin-bottom:16px;padding:8px 14px}
-  @media print{button{display:none}}
+  @page { size: A4; margin: 18mm 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9px; color: #64748b; } }
+  body{font-family:Arial,Helvetica,sans-serif;margin:32px;color:#0f172a;font-size:12px;line-height:1.45}
+  .header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:18px;gap:20px}
+  .brand h1{margin:0;font-size:19px;text-transform:uppercase}
+  .legal{color:#475569;font-size:11px}
+  .docmeta{text-align:right}
+  .docmeta .title{font-size:18px;font-weight:800;color:#1e3a8a;text-transform:uppercase}
+  .docmeta .num{font-family:monospace;font-size:13px;font-weight:bold;margin-top:3px}
+  .grid{display:flex;justify-content:space-between;gap:24px;margin-bottom:16px}
+  .cp-label{font-size:10px;text-transform:uppercase;color:#64748b;font-weight:bold;letter-spacing:0.6px}
+  .lines{border-collapse:collapse;width:100%;margin-top:12px}
+  .lines th{background:#f1f5f9;padding:7px 8px;border:1px solid #cbd5e1;text-align:left;font-size:10px;text-transform:uppercase}
+  .lines td{padding:7px 8px;border:1px solid #e2e8f0;vertical-align:top}
+  .num{text-align:right;font-family:monospace}
+  .totals{width:270px;margin-left:auto;margin-top:14px;font-family:monospace}
+  .trow{display:flex;justify-content:space-between;padding:4px 0}
+  .grand{border-top:2px solid #0f172a;font-weight:bold;font-size:13px;margin-top:5px;padding-top:5px}
+  .notes{margin-top:18px;padding-top:10px;border-top:1px solid #e2e8f0;color:#475569}
+  .footer{margin-top:24px;padding-top:10px;border-top:1px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center}
+  .meta{font-size:10px;color:#64748b}
+  .qr{display:flex;flex-direction:column;align-items:flex-end}
+  .qr-label{font-size:9px;color:#64748b;margin-top:3px}
+  button{margin-bottom:14px;padding:7px 14px;cursor:pointer}
+  @media print{body{margin:0}button{display:none}}
 </style></head><body>
-<button onclick="window.print()">Print</button>
-<div class="brand">
-  <h1>${esc(company.name || 'Company')}</h1>
-  <div class="legal">${esc(company.legalName || '')}${company.ein ? ` · ${esc(company.ein)}` : ''}</div>
-  <div class="legal">${esc([company.address, company.cityStateZip].filter(Boolean).join(', '))}</div>
-  <div class="legal">${esc([company.phone, company.email].filter(Boolean).join(' · '))}</div>
+<button onclick="window.print()">Print / Save PDF</button>
+<div class="header">
+  <div class="brand">
+    <h1>${esc(company.name || 'Company')}</h1>
+    ${company.legalName && company.legalName !== company.name ? `<div class="legal">${esc(company.legalName)}</div>` : ''}
+    ${company.address || company.cityStateZip ? `<div class="legal">${esc([company.address, company.cityStateZip].filter(Boolean).join(', '))}</div>` : ''}
+    ${company.phone || company.email ? `<div class="legal">${esc([company.phone, company.email].filter(Boolean).join(' · '))}</div>` : ''}
+    ${company.ein ? `<div class="legal">Tax ID / TPIN: ${esc(company.ein)}</div>` : ''}
+  </div>
+  <div class="docmeta">
+    <div class="title">${esc(preview.title || kind.replace(/_/g, ' '))}</div>
+    <div class="num">${esc(preview.documentNumber)}</div>
+    <div class="legal">Date: ${esc(preview.documentDate)}${preview.dueDate ? ` · Due: ${esc(preview.dueDate)}` : ''}</div>
+    <div class="legal">Status: <strong>${esc(preview.status)}</strong></div>
+    ${preview.journalEntryNumber ? `<div class="legal">GL Ref: ${esc(preview.journalEntryNumber)}</div>` : ''}
+  </div>
 </div>
-<table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>
-${qrSection}
-<div class="meta">Generated ${esc(new Date().toISOString())} · ${esc(company.name || '')}</div>
+<div class="grid">
+  <div>
+    <div class="cp-label">${esc(counterparty.roleLabel || 'Recipient')}</div>
+    ${counterparty.parentSchoolName && counterparty.parentSchoolName.toLowerCase() !== String(counterparty.name || '').toLowerCase() ? `<div class="legal"><strong>Institution:</strong> ${esc(counterparty.parentSchoolName)}</div>` : ''}
+    <div style="font-size:13px;font-weight:bold;margin-top:2px">${esc(counterparty.name)}</div>
+    ${counterparty.departmentName ? `<div class="legal" style="color:#1e3a8a"><strong>Department / Account:</strong> ${esc(counterparty.departmentName)}${counterparty.departmentCode ? ` (${esc(counterparty.departmentCode)})` : ''}</div>` : ''}
+    ${counterparty.accountCode ? `<div class="legal">Account #: ${esc(counterparty.accountCode)}</div>` : ''}
+    ${counterparty.address ? `<div class="legal">${esc(counterparty.address)}</div>` : ''}
+    ${counterparty.phone || counterparty.email ? `<div class="legal">${esc([counterparty.email, counterparty.phone].filter(Boolean).join(' · '))}</div>` : ''}
+    ${counterparty.taxId ? `<div class="legal">Tax ID / TPIN: ${esc(counterparty.taxId)}</div>` : ''}
+  </div>
+  <div style="text-align:right">
+    ${preview.terms ? `<div class="legal"><strong>Terms:</strong> ${esc(preview.terms)}</div>` : ''}
+    <div class="legal"><strong>Currency:</strong> ${esc(preview.currencyCode || cur)}</div>
+  </div>
+</div>
+${linesHtml}
+${totalsHtml}
+${preview.notes ? `<div class="notes"><strong>Notes & Terms:</strong> ${esc(preview.notes)}</div>` : ''}
+<div class="footer">
+  <div class="meta">
+    <div><strong>${esc(company.name || '')}</strong> · Official digitally generated document (${esc(preview.documentNumber)})</div>
+    <div>Generated ${esc(new Date().toISOString())}</div>
+  </div>
+  ${qrSection}
+</div>
 </body></html>`;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.send(html);

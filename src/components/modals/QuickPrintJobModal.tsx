@@ -395,7 +395,7 @@ export const QuickPrintJobModal: React.FC<{
                       : 'text-rose-600 dark:text-rose-400'
                   }`}
                 >
-                  {fmt(estimate.realProfit)} ({estimate.profitMarginPct.toFixed(1)}%)
+                  {fmt(estimate.realProfit)} ({Math.round(estimate.profitMarginPct) || 0}%)
                 </span>
               </div>
               {defaultSheetPrice <= 0 && (

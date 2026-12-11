@@ -29,7 +29,7 @@ function handleError(res: Response, err: unknown): Response {
     return res.status(409).json({ error: msg, code: pgCode });
   }
   console.error('[Approval Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 const VALID_STATUSES: ApprovalStatus[] = ['pending', 'approved', 'rejected', 'cancelled'];

@@ -2556,18 +2556,17 @@ export async function postExamGroupInvoice(
   }
 
   // Per-learner, per-class lines (no duplicate subject charges).
-  const classMap = new Map<number, { className: string; learners: number; rate: number; subjects: string[] }>();
+  const classMap = new Map<number, { className: string; learners: number; rate: number }>();
   for (const p of deliveredPapers) {
     let cls = classMap.get(p.batch_id);
     if (!cls) {
-      cls = { className: p.class_name, learners: Number(p.learners_count || p.copies), rate: Number(p.price_per_learner || 0), subjects: [] };
+      cls = { className: p.class_name, learners: Number(p.learners_count || p.copies), rate: Number(p.price_per_learner || 0) };
       classMap.set(p.batch_id, cls);
     }
-    cls.subjects.push(`${p.subject_name} (${p.pages}pp)`);
   }
   const lines = Array.from(classMap.values()).map((c, idx) => ({
     id: `exg-${Date.now()}-${idx}`,
-    description: `${c.className} — ${c.learners} learners · Subjects: ${c.subjects.join(', ')}`,
+    description: c.className,
     quantity: c.learners,
     rate: c.rate,
     amount: Math.round(c.learners * c.rate * 10000) / 10000,

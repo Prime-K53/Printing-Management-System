@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import { commercialApi } from '../../services/commercialApi';
 import {
@@ -47,12 +48,17 @@ import {
   ShoppingCart,
   Pencil,
   Download,
+  Upload,
+  Loader2,
   ChevronDown,
 } from 'lucide-react';
 import { InventoryItemDrawer } from '../inventory/InventoryItemDrawer';
 import { ItemDetailsWorkspace } from '../inventory/ItemDetailsWorkspace';
 import { NewItemModal } from '../modals/NewItemModal';
+import { ExcelImportModal } from '../modals/ExcelImportModal';
+import { excelApi } from '../../services/excelApi';
 import { Button, ModalHeader, ModalShell, PageHeader, PageShell } from '../common/ui';
+import { TableSelectionBar } from '../common/TableSelectionBar';
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import {
   OPEN_INVENTORY_EVENT,
@@ -131,31 +137,18 @@ function InventoryTableInner<TRow extends { id: string | number }>({
   const allSelected = rows.length > 0 && rows.every((r) => selection.isSelected(r.id));
 
   const exportSelected = () => {
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = exportRows(selectedRows).map((r) => r.map(cell).join(','));
-    const blob = new Blob([[exportHeader.join(','), ...lines].join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = exportName;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSafeCsv(exportName, exportHeader, exportRows(selectedRows));
     notify(`Exported ${selectedRows.length} item(s)`);
   };
 
   return (
     <>
-      {selectedRows.length > 0 && (
-        <div className="flex justify-end px-1">
-          <button
-            type="button"
-            onClick={exportSelected}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-2xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" /> Export selected ({selectedRows.length})
-          </button>
-        </div>
-      )}
+      <TableSelectionBar
+        count={selectedRows.length}
+        onExportCsv={exportSelected}
+        onClear={() => selection.clear()}
+        className="mx-1"
+      />
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800">
@@ -263,9 +256,26 @@ export const InventoryView: React.FC = () => {
   const [countOpen, setCountOpen] = useState(false);
   const [countItemId, setCountItemId] = useState<string | number | null>(null);
   const [receiveTransferOpen, setReceiveTransferOpen] = useState(false);
+  const [importExcelOpen, setImportExcelOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | number | null>(null);
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: InventoryItem } | null>(null);
+
+  const handleExportExcel = useCallback(async () => {
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('inventory');
+      triggerShortcutNotice('Exported inventory items to Excel (.xlsx).', 'success');
+    } catch (err) {
+      triggerShortcutNotice(
+        err instanceof Error ? err.message : 'Failed to export inventory items to Excel.',
+        'error'
+      );
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [triggerShortcutNotice]);
 
   // Unified full-page Item Details Workspace state (with double-click guard)
   const [workspaceItemId, setWorkspaceItemId] = useState<number | null>(null);
@@ -805,6 +815,31 @@ export const InventoryView: React.FC = () => {
         icon={<Package className="h-5 w-5" />}
         actions={
           <>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={
+                exportingExcel ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )
+              }
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+            >
+              Export Excel
+            </Button>
+            {canWriteInventory && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Upload className="h-4 w-4" />}
+                onClick={() => setImportExcelOpen(true)}
+              >
+                Import Excel
+              </Button>
+            )}
             {canTransferStock && (
               <Button
                 variant="secondary"
@@ -915,6 +950,7 @@ export const InventoryView: React.FC = () => {
             { id: 'printing_service', label: `Printing Services (${inventoryItems.filter(i => i.type === 'printing_service').length})` },
           ].map(tab => (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setFilterType(tab.id)}
               className={`px-3 py-1.5 rounded-md transition-colors whitespace-nowrap ${
@@ -1834,6 +1870,15 @@ export const InventoryView: React.FC = () => {
         onSuccess={msg => {
           triggerShortcutNotice(msg);
           setReceiveTransferOpen(false);
+        }}
+      />
+
+      <ExcelImportModal
+        open={importExcelOpen}
+        onClose={() => setImportExcelOpen(false)}
+        entity="inventory"
+        onImported={() => {
+          triggerShortcutNotice('Inventory items updated from Excel import.', 'success');
         }}
       />
 

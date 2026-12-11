@@ -454,6 +454,10 @@ export const InvoiceDetailsWorkspace: React.FC<InvoiceWorkspaceProps> = ({
         document={{
           documentType: inv.isSalesReceipt ? 'Sales Receipt' : 'Invoice',
           documentNumber: inv.invoiceNumber || `#${inv.id || ''}`,
+          documentKind: inv.isSalesReceipt ? 'sales_receipt' : 'invoice',
+          documentId: inv.id,
+          customerId: customer.id || inv.customerId,
+          sourceModule: 'invoice_details_workspace',
           recipientName: customer.companyName || customer.name || inv.customerName || undefined,
           recipientEmail: customer.email || inv.customerEmail || '',
           recipientPhone: customer.phone || inv.customerPhone || '',

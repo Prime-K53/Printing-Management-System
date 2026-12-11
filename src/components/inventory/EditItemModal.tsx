@@ -521,7 +521,7 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
                 />
                 <SummaryRow
                   label="Gross margin"
-                  value={marginPct == null ? '—' : `${marginPct.toFixed(2)}%`}
+                  value={marginPct == null ? '—' : `${Math.round(marginPct) || 0}%`}
                 />
               </div>
             </div>

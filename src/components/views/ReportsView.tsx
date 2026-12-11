@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadCsvText } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import {
   ACCOUNTING_UPDATED_EVENT,
@@ -37,6 +38,7 @@ import {
   Save,
 } from 'lucide-react';
 import { appDialog } from '../../design-system';
+import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 import { Button, InlineAlert, PageHeader, PageShell, StatusBadge, Tabs } from '../common/ui';
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import { openJournalRecord } from '../../services/recordNavigation';
@@ -506,12 +508,7 @@ export const ReportsView: React.FC = () => {
                   onClick={async () => {
                     try {
                       const csv = await commercialApi.exportLedgerCsv();
-                      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'invoice-ledger.csv';
-                      a.click();
-                      URL.revokeObjectURL(url);
+                      downloadCsvText('invoice-ledger.csv', csv);
                     } catch (e: any) {
                       triggerShortcutNotice(e?.message || 'Ledger export failed', 'error');
                     }
@@ -525,7 +522,15 @@ export const ReportsView: React.FC = () => {
             <Button
               variant="primary"
               size="sm"
-              onClick={() => window.print()}
+              onClick={() =>
+                void printWorkspaceWithVerifiedQr({
+                  documentKind: 'fiscal_report',
+                  documentNumber: `RPT-${activeReport.toUpperCase()}-${startDate}-${endDate}`,
+                  title: `Financial Report (${activeReport})`,
+                }).catch(err =>
+                  triggerShortcutNotice(err?.message || 'Unable to print verified report.', 'error')
+                )
+              }
               icon={<Printer className="w-3.5 h-3.5" />}
             >
               Print Report

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import { ACCOUNTING_UPDATED_EVENT, accountingApi, ApiAccount } from '../../services/accountingApi';
 import { ApiBankAccount, ApiBankTransaction, commercialApi } from '../../services/commercialApi';
@@ -55,6 +56,7 @@ import {
   PageShell,
   StatusBadge,
 } from '../common/ui';
+import { TableSelectionBar } from '../common/TableSelectionBar';
 
 interface BankRegisterTableProps {
   transactions: ApiBankTransaction[];
@@ -367,43 +369,38 @@ function BankRegisterInner({
   };
 
   const exportSelected = () => {
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Date', 'Reference', 'Payee', 'Type', 'Category', 'Amount', 'Cleared', 'Status'];
-    const lines = selected.map((t) =>
-      [t.date, bankRefLabel(t), t.payee, t.type, t.category, t.amount, t.cleared ? 'Yes' : 'No', t.status]
-        .map(cell)
-        .join(',')
+    downloadSafeCsv(
+      'bank-register-selection.csv',
+      ['Date', 'Reference', 'Payee', 'Type', 'Category', 'Amount', 'Cleared', 'Status'],
+      selected.map((t) => [
+        t.date,
+        bankRefLabel(t),
+        t.payee,
+        t.type,
+        t.category,
+        t.amount,
+        t.cleared ? 'Yes' : 'No',
+        t.status,
+      ])
     );
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'bank-register-selection.csv';
-    a.click();
-    URL.revokeObjectURL(url);
     notify(`Exported ${selected.length} transaction(s)`);
   };
 
   return (
     <>
-      {selected.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <TransactionBulkActionToolbar
-            definitions={[markPrintedBulk]}
-            records={selected}
-            getRef={bankTxRef}
-            buildContext={ctxFor}
-            notify={notify}
-          />
-          <button
-            type="button"
-            onClick={exportSelected}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-2xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" /> Export selected
-          </button>
-        </div>
-      )}
+      <TableSelectionBar
+        count={selected.length}
+        onExportCsv={exportSelected}
+        onClear={() => selection.clear()}
+      >
+        <TransactionBulkActionToolbar
+          definitions={[markPrintedBulk]}
+          records={selected}
+          getRef={bankTxRef}
+          buildContext={ctxFor}
+          notify={notify}
+        />
+      </TableSelectionBar>
 
       <div className="surface overflow-hidden">
         <div className="overflow-x-auto">

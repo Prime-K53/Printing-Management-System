@@ -665,6 +665,113 @@ async function seedDemoWorkspaceIfEmpty(db: ServerDatabase): Promise<void> {
   });
 }
 
+async function probeRuntimeRoles(instance: PGlite): Promise<boolean> {
+  try {
+    await instance.transaction(async tx => {
+      await tx.exec(`SET LOCAL ROLE pms_app_role;`);
+      await tx.query(
+        `SELECT 'pms_app_role'::regrole, 'pms_definer_role'::regrole, 'pms_issuer_role'::regrole`
+      );
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureRuntimeRolesAndCatalogHealth(
+  instance: PGlite,
+  options: { hadStalePid: boolean; migrationsApplied: number }
+): Promise<void> {
+  const probeOk = await probeRuntimeRoles(instance);
+  const needsRepair = !probeOk || options.hadStalePid;
+
+  if (needsRepair) {
+    console.warn(
+      `[db] Repairing PGlite catalog/role indexes (${
+        !probeOk ? 'runtime role probe failed' : 'unclean shutdown detected'
+      })...`
+    );
+    // Rebuilding pg_authid indexes repairs desynchronized global role B-tree
+    // indexes (e.g. pg_authid_rolname_index) left by unclean container snapshots.
+    await instance.exec(`REINDEX TABLE pg_catalog.pg_authid;`);
+    await instance.exec(`REINDEX SCHEMA pg_catalog;`);
+    await instance.exec(`REINDEX SCHEMA public;`);
+
+    const existingRolesRes = await instance.query<{ rolname: string }>(
+      `SELECT rolname FROM pg_roles WHERE rolname IN ('pms_app_role', 'pms_definer_role', 'pms_issuer_role')`
+    );
+    const existingRoles = new Set(existingRolesRes.rows.map(r => r.rolname));
+    const missingAppRole = !existingRoles.has('pms_app_role');
+    const missingDefinerRole = !existingRoles.has('pms_definer_role');
+
+    if (missingAppRole) {
+      await instance.exec(`CREATE ROLE pms_app_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`);
+    }
+    if (missingDefinerRole) {
+      await instance.exec(`CREATE ROLE pms_definer_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`);
+    }
+    if (!existingRoles.has('pms_issuer_role')) {
+      await instance.exec(`CREATE ROLE pms_issuer_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;`);
+    }
+
+    if (missingAppRole || missingDefinerRole) {
+      await instance.exec(`
+        GRANT USAGE ON SCHEMA public TO pms_app_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO pms_app_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO pms_app_role;
+        ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO pms_app_role;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO pms_app_role;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO pms_app_role;
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO pms_app_role;
+        REVOKE UPDATE ON customers FROM pms_app_role;
+        GRANT UPDATE (
+          name, company_name, customer_type, email, phone, billing_address, shipping_address,
+          terms_label, credit_limit, is_tax_exempt, notes, is_active, customer_status, currency_code,
+          tax_registration_number, tax_jurisdiction, exemption_certificate_number,
+          exemption_certificate_expiry_date, withholding_tax_classification, balance,
+          opening_balance_invoice_id, updated_at
+        ) ON customers TO pms_app_role;
+      `);
+      await instance.exec(`
+        DO $$ BEGIN
+          BEGIN
+            EXECUTE 'REVOKE ALL ON FUNCTION issue_capability(BIGINT,BIGINT,VARCHAR,BIGINT,TIMESTAMPTZ) FROM PUBLIC';
+            EXECUTE 'REVOKE ALL ON FUNCTION issue_capability(BIGINT,BIGINT,VARCHAR,BIGINT,TIMESTAMPTZ) FROM pms_app_role';
+            EXECUTE 'GRANT EXECUTE ON FUNCTION issue_capability(BIGINT,BIGINT,VARCHAR,BIGINT,TIMESTAMPTZ) TO pms_issuer_role';
+          EXCEPTION WHEN OTHERS THEN NULL;
+          END;
+          BEGIN
+            EXECUTE 'ALTER TABLE priv_capabilities OWNER TO pms_definer_role';
+            EXECUTE 'ALTER FUNCTION issue_capability(BIGINT,BIGINT,VARCHAR,BIGINT,TIMESTAMPTZ) OWNER TO pms_definer_role';
+            EXECUTE 'ALTER FUNCTION classify_customer(TEXT,VARCHAR,BIGINT,TEXT,BIGINT,VARCHAR) OWNER TO pms_definer_role';
+            EXECUTE 'ALTER FUNCTION reassign_department(TEXT,BIGINT) OWNER TO pms_definer_role';
+          EXCEPTION WHEN OTHERS THEN NULL;
+          END;
+          BEGIN
+            EXECUTE 'ALTER FUNCTION classify_customer_server(BIGINT, BIGINT, TEXT, BIGINT, VARCHAR) OWNER TO pms_definer_role';
+            EXECUTE 'REVOKE ALL ON FUNCTION classify_customer_server(BIGINT, BIGINT, TEXT, BIGINT, VARCHAR) FROM PUBLIC';
+            EXECUTE 'GRANT EXECUTE ON FUNCTION classify_customer_server(BIGINT, BIGINT, TEXT, BIGINT, VARCHAR) TO pms_app_role';
+            EXECUTE 'GRANT USAGE ON SCHEMA public TO pms_definer_role';
+            EXECUTE 'GRANT SELECT, UPDATE ON customers TO pms_definer_role';
+            EXECUTE 'GRANT SELECT ON company_memberships TO pms_definer_role';
+          EXCEPTION WHEN OTHERS THEN NULL;
+          END;
+        END $$;
+      `);
+    }
+
+    // Fail fast if runtime role lookup is still broken after repair.
+    await instance.transaction(async tx => {
+      await tx.exec(`SET LOCAL ROLE pms_app_role;`);
+    });
+  }
+
+  if (needsRepair || options.migrationsApplied > 0) {
+    await instance.exec(`CHECKPOINT;`);
+  }
+}
+
 export async function createServerDatabase(
   config: ServerConfig,
   options: { inMemory?: boolean; seedDemo?: boolean } = {}
@@ -673,11 +780,71 @@ export async function createServerDatabase(
   if (options.inMemory) {
     pg = new PGlite();
   } else {
-    fs.mkdirSync(config.dbDataDir, { recursive: true });
-    pg = new PGlite(config.dbDataDir);
+    const openAndMigrateDiskDb = async () => {
+      fs.mkdirSync(config.dbDataDir, { recursive: true });
+      let hadStalePid = false;
+      if (fs.existsSync(path.join(config.dbDataDir, 'PG_VERSION'))) {
+        const requiredRuntimeDirs = [
+          'pg_commit_ts',
+          'pg_dynshmem',
+          'pg_logical/mappings',
+          'pg_logical/snapshots',
+          'pg_multixact/members',
+          'pg_multixact/offsets',
+          'pg_notify',
+          'pg_replslot',
+          'pg_serial',
+          'pg_snapshots',
+          'pg_stat',
+          'pg_stat_tmp',
+          'pg_subtrans',
+          'pg_tblspc',
+          'pg_twophase',
+          'pg_wal/archive_status',
+          'pg_wal/summaries',
+          'pg_xact',
+        ];
+        for (const rel of requiredRuntimeDirs) {
+          fs.mkdirSync(path.join(config.dbDataDir, rel), { recursive: true });
+        }
+        const stalePid = path.join(config.dbDataDir, 'postmaster.pid');
+        if (fs.existsSync(stalePid)) {
+          hadStalePid = true;
+          fs.rmSync(stalePid, { force: true });
+        }
+      }
+      const instance = new PGlite(config.dbDataDir);
+      try {
+        await instance.waitReady;
+        const migResult = await migrateUp(instance);
+        await ensureRuntimeRolesAndCatalogHealth(instance, {
+          hadStalePid,
+          migrationsApplied: migResult.applied.length,
+        });
+        return instance;
+      } catch (err) {
+        await instance.close().catch(() => undefined);
+        throw err;
+      }
+    };
+
+    try {
+      pg = await openAndMigrateDiskDb();
+    } catch (err: any) {
+      if (config.isProduction) {
+        throw err;
+      }
+      console.warn(
+        `[db] Dev PGlite directory at ${config.dbDataDir} failed to initialize (${err?.message || err}); resetting dev database cleanly.`
+      );
+      fs.rmSync(config.dbDataDir, { recursive: true, force: true });
+      pg = await openAndMigrateDiskDb();
+    }
   }
 
-  await migrateUp(pg);
+  if (options.inMemory) {
+    await migrateUp(pg);
+  }
 
   // PGlite exposes one connection. Overlapping `transaction()` calls can
   // interleave their statements and observe the same pre-commit row values,
@@ -730,7 +897,10 @@ export async function createServerDatabase(
       );
     },
     async close() {
-      await pg.close();
+      await serialized(async () => {
+        await pg.exec(`CHECKPOINT;`).catch(() => undefined);
+        await pg.close();
+      });
     },
   };
 

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
 import { requestJsonRaw, SESSION_EXPIRED_EVENT, setCsrfToken, setSessionToken, refreshCsrfToken } from '../services/http';
+import { settingsApi } from '../services/settingsApi';
 
 export type ServerCompanyRole =
   | 'Administrator'
@@ -91,6 +92,24 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [authError, setAuthError] = useState<string | null>(null);
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
 
+  // Company-scoped document config (logo, identity, template settings) is
+  // cached in localStorage for the PDF generators. It must never survive a
+  // company switch or sign-out, or documents would carry the previous
+  // company's branding.
+  const clearCompanyConfigCache = useCallback(() => {
+    try {
+      localStorage.removeItem('nexus_company_config');
+      localStorage.removeItem('company_config');
+    } catch {
+      // Storage unavailable (privacy mode / SSR) — nothing cached to clear.
+    }
+  }, []);
+
+  const resyncCompanyConfigCache = useCallback(() => {
+    clearCompanyConfigCache();
+    void settingsApi.getAll().catch(() => undefined);
+  }, [clearCompanyConfigCache]);
+
   const applySessionPayload = useCallback((data: any) => {
     if (data?.authenticated) {
       // Populate in-memory auth & CSRF tokens synchronously before React
@@ -114,8 +133,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setActiveCompany(null);
       setPermissions([]);
       setCompanies([]);
+      clearCompanyConfigCache();
     }
-  }, []);
+  }, [clearCompanyConfigCache]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -256,6 +276,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setActiveCompany(data.activeCompany);
     setPermissions(data.permissions || []);
     setCompanies(data.companies || []);
+    resyncCompanyConfigCache();
     return true;
   };
 
@@ -276,6 +297,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return false;
     }
     await refreshStatus();
+    resyncCompanyConfigCache();
     return true;
   };
 

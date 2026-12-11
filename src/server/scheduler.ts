@@ -5,6 +5,11 @@ import { getNextDueReportAt, runDueReportSchedules } from './services/reportSche
 import { writeAuditLog } from './audit.ts';
 import { recoverAllUnresolved, detectAnomalies } from './services/aiService.ts';
 import { runPredictiveChecks } from './services/predictiveService.ts';
+import {
+  getNextDueNotificationAt,
+  NotificationTickSummary,
+  processDueNotificationsForCompany,
+} from './services/notificationEngineService.ts';
 
 let nodemailer: any = null;
 try {
@@ -304,7 +309,8 @@ export async function getTenantNextWorkAt(
     );
     const emailValue = emailRes.rows[0]?.next_attempt_at;
     const emailAt = emailValue ? new Date(emailValue) : null;
-    const candidates = [reportAt, emailAt].filter(
+    const notifAt = await getNextDueNotificationAt(tx, companyId).catch(() => null);
+    const candidates = [reportAt, emailAt, notifAt].filter(
       (value): value is Date => value instanceof Date && !Number.isNaN(value.getTime())
     );
     if (candidates.length === 0) return null;
@@ -317,13 +323,14 @@ export interface TenantTickResult {
   leased: boolean;
   reportRuns: Array<{ scheduleId: number; name: string; status: string; runId?: number }>;
   email: EmailDeliverySummary | null;
+  notifications: NotificationTickSummary | null;
   nextRunAt: string | null;
   error: string | null;
 }
 
 /**
- * Runs one tenant's due report schedules and mail queue under a per-tenant
- * lease. The lease makes the cron safe to run from more than one process.
+ * Runs one tenant's due report schedules, mail queue, and notification engine
+ * under a per-tenant lease. The lease makes the cron safe to run from more than one process.
  */
 export async function runTenantTick(
   db: ServerDatabase,
@@ -337,6 +344,7 @@ export async function runTenantTick(
       leased: false,
       reportRuns: [],
       email: null,
+      notifications: null,
       nextRunAt: null,
       error: null,
     };
@@ -345,6 +353,7 @@ export async function runTenantTick(
   let error: string | null = null;
   let reportRuns: TenantTickResult['reportRuns'] = [];
   let email: EmailDeliverySummary | null = null;
+  let notifications: NotificationTickSummary | null = null;
   try {
     const actor = await getTenantSchedulerActor(db, companyId);
     if (actor) {
@@ -364,6 +373,15 @@ export async function runTenantTick(
     } catch (err) {
       console.error('[Scheduler] predictive checks failed for company', companyId, err);
     }
+    // Centralized notification engine (reconcile 14-day assessment reminders + deliver due notifications).
+    try {
+      notifications = await processDueNotificationsForCompany(db, companyId, {
+        now,
+        workerId: SCHEDULER_OWNER_ID,
+      });
+    } catch (err) {
+      console.error('[Scheduler] notification processing failed for company', companyId, err);
+    }
     email = await processQueuedEmailsForCompany(db, companyId);
   } catch (err: any) {
     error = err?.message || String(err);
@@ -380,7 +398,7 @@ export async function runTenantTick(
     console.error('[Scheduler] failed to compute next tenant wake-up', companyId, err);
   }
 
-  return { companyId, leased: true, reportRuns, email, nextRunAt, error };
+  return { companyId, leased: true, reportRuns, email, notifications, nextRunAt, error };
 }
 
 /** Run every active tenant once (compatibility/admin entry point). */

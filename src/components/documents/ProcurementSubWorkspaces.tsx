@@ -19,6 +19,8 @@ import {
   openVendorRecord,
 } from '../../services/recordNavigation';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { appDialog } from '../../design-system';
 import {
   Button,
   EmptyState,
@@ -142,7 +144,19 @@ export const GoodsReceiptDetailsWorkspace: React.FC<GoodsReceiptDetailsWorkspace
           Back to Goods Receipts
         </button>
         <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('goods_receipt', gr.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified GRN print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print GRN
           </Button>
@@ -396,7 +410,19 @@ export const SupplierPaymentDetailsWorkspace: React.FC<SupplierPaymentDetailsWor
           Back to Supplier Payments
         </button>
         <div className="flex items-center gap-1.5">
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('supplier_payment', payment.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified payment voucher print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print Voucher
           </Button>
@@ -634,7 +660,19 @@ export const RequisitionDetailsWorkspace: React.FC<RequisitionDetailsWorkspacePr
               Convert to PO
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('purchase_requisition', req.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified requisition print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>
@@ -882,7 +920,19 @@ export const VendorCreditDetailsWorkspace: React.FC<VendorCreditDetailsWorkspace
               Apply to Bill
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              void printVerifiedBackendDocument('vendor_credit', vc.id).catch(err =>
+                void appDialog.alert({
+                  title: 'Verification QR Required',
+                  message: err?.message || 'Unable to prepare verified vendor credit print',
+                  tone: 'amber',
+                })
+              )
+            }
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>

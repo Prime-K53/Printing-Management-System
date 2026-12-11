@@ -1,9 +1,10 @@
-import React, { Suspense, lazy, useEffect } from 'react';
-import { AlertTriangle, CheckCircle2, Info, Loader2, WifiOff, X } from 'lucide-react';
+import React, { Suspense, useEffect } from 'react';
+import { AlertTriangle, CheckCircle2, Info, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AccountingProvider, useAccounting } from '../../context/AccountingContext';
 import { canAccessView, VIEW_REQUIRED_PERMISSION } from '../../config/viewPermissions';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
+import { isDynamicImportError, lazyWithRetry } from '../../utils/lazyWithRetry';
 import {
   buildWorkspaceHash,
   dispatchRecordDeepLink,
@@ -14,196 +15,199 @@ import { SidebarNavigator } from './SidebarNavigator';
 import { StatusBar } from './StatusBar';
 
 // Route-level code splitting for all feature workspaces.
-const ChartOfAccountsView = lazy(() =>
+const ChartOfAccountsView = lazyWithRetry(() =>
   import('../views/ChartOfAccountsView').then(m => ({ default: m.ChartOfAccountsView }))
 );
-const ReportsView = lazy(() =>
+const ReportsView = lazyWithRetry(() =>
   import('../views/ReportsView').then(m => ({ default: m.ReportsView }))
 );
-const PrintingContractsView = lazy(() =>
+const PrintingContractsView = lazyWithRetry(() =>
   import('../views/PrintingContractsView').then(m => ({ default: m.PrintingContractsView }))
 );
-const ExaminationView = lazy(() =>
+const ExaminationView = lazyWithRetry(() =>
   import('../views/ExaminationView').then(m => ({ default: m.ExaminationView }))
 );
-const AllDocumentsView = lazy(() =>
+const AllDocumentsView = lazyWithRetry(() =>
   import('../views/AllDocumentsView').then(m => ({ default: m.AllDocumentsView }))
 );
-const SmartOperationsView = lazy(() =>
+const SmartOperationsView = lazyWithRetry(() =>
   import('../views/SmartOperationsView').then(m => ({ default: m.SmartOperationsView }))
 );
-const HomeWorkflowView = lazy(() =>
+const HomeWorkflowView = lazyWithRetry(() =>
   import('../views/HomeWorkflowView').then(m => ({ default: m.HomeWorkflowView }))
 );
-const DashboardView = lazy(() =>
+const DashboardView = lazyWithRetry(() =>
   import('../views/DashboardView').then(m => ({ default: m.DashboardView }))
 );
-const InvoicesView = lazy(() =>
+const InvoicesView = lazyWithRetry(() =>
   import('../views/InvoicesView').then(m => ({ default: m.InvoicesView }))
 );
-const CustomersView = lazy(() =>
+const CustomersView = lazyWithRetry(() =>
   import('../views/CustomersView').then(m => ({ default: m.CustomersView }))
 );
-const BillsView = lazy(() =>
+const BillsView = lazyWithRetry(() =>
   import('../views/BillsView').then(m => ({ default: m.BillsView }))
 );
-const VendorsView = lazy(() =>
+const VendorsView = lazyWithRetry(() =>
   import('../views/VendorsView').then(m => ({ default: m.VendorsView }))
 );
-const BankingRegisterView = lazy(() =>
+const BankingRegisterView = lazyWithRetry(() =>
   import('../views/BankingRegisterView').then(m => ({ default: m.BankingRegisterView }))
 );
-const BankReconciliationView = lazy(() =>
+const BankReconciliationView = lazyWithRetry(() =>
   import('../views/BankReconciliationView').then(m => ({ default: m.BankReconciliationView }))
 );
-const InventoryView = lazy(() =>
+const InventoryView = lazyWithRetry(() =>
   import('../views/InventoryView').then(m => ({ default: m.InventoryView }))
 );
-const QuickPrintView = lazy(() =>
+const QuickPrintView = lazyWithRetry(() =>
   import('../views/QuickPrintView').then(m => ({ default: m.QuickPrintView }))
 );
-const PayrollView = lazy(() =>
+const PayrollView = lazyWithRetry(() =>
   import('../views/PayrollView').then(m => ({ default: m.PayrollView }))
 );
-const TaxFormsView = lazy(() =>
+const TaxFormsView = lazyWithRetry(() =>
   import('../views/TaxFormsView').then(m => ({ default: m.TaxFormsView }))
 );
-const SalesTrendsView = lazy(() =>
+const SalesTrendsView = lazyWithRetry(() =>
   import('../bi/SalesTrendsView').then(m => ({ default: m.SalesTrendsView }))
 );
-const KpiScorecardView = lazy(() =>
+const KpiScorecardView = lazyWithRetry(() =>
   import('../bi/SalesTrendsView').then(m => ({ default: m.KpiScorecardView }))
 );
-const BiDashboard = lazy(() =>
+const BiDashboard = lazyWithRetry(() =>
   import('../bi/BiDashboard').then(m => ({ default: m.BiDashboard }))
 );
-const HealthDashboard = lazy(() =>
+const HealthDashboard = lazyWithRetry(() =>
   import('../admin/HealthDashboard').then(m => ({ default: m.HealthDashboard }))
 );
-const SubscriptionManager = lazy(() =>
+const SubscriptionManager = lazyWithRetry(() =>
   import('../admin/SubscriptionManager').then(m => ({ default: m.SubscriptionManager }))
 );
-const VehicleManagement = lazy(() =>
+const VehicleManagement = lazyWithRetry(() =>
   import('../delivery/VehicleManagement').then(m => ({ default: m.VehicleManagement }))
 );
-const DriverManagement = lazy(() =>
+const DriverManagement = lazyWithRetry(() =>
   import('../delivery/VehicleManagement').then(m => ({ default: m.DriverManagement }))
 );
-const DeliveryScheduling = lazy(() =>
+const DeliveryScheduling = lazyWithRetry(() =>
   import('../delivery/DeliveryScheduling').then(m => ({ default: m.DeliveryScheduling }))
 );
-const DeliveryNotesView = lazy(() =>
+const DeliveryNotesView = lazyWithRetry(() =>
   import('../delivery/DeliveryNotesView').then(m => ({ default: m.DeliveryNotesView }))
 );
-const SalesOrdersView = lazy(() =>
+const SalesOrdersView = lazyWithRetry(() =>
   import('../views/SalesOrdersView').then(m => ({ default: m.SalesOrdersView }))
 );
-const WorkOrdersView = lazy(() =>
+const WorkOrdersView = lazyWithRetry(() =>
   import('../views/WorkOrdersView').then(m => ({ default: m.WorkOrdersView }))
 );
-const LeaveManagementView = lazy(() =>
+const LeaveManagementView = lazyWithRetry(() =>
   import('../payroll/LeaveManagementView').then(m => ({ default: m.LeaveManagementView }))
 );
-const ConsentManagement = lazy(() =>
+const ConsentManagement = lazyWithRetry(() =>
   import('../communications/ConsentManagement').then(m => ({ default: m.ConsentManagement }))
 );
-const InboxView = lazy(() =>
+const InboxView = lazyWithRetry(() =>
   import('../communications/InboxView').then(m => ({ default: m.InboxView }))
 );
-const DeductionRulesView = lazy(() =>
+const NotificationsView = lazyWithRetry(() =>
+  import('../views/NotificationsView').then(m => ({ default: m.NotificationsView }))
+);
+const DeductionRulesView = lazyWithRetry(() =>
   import('../payroll/DeductionRulesView').then(m => ({ default: m.DeductionRulesView }))
 );
-const SalaryAdvanceModal = lazy(() =>
+const SalaryAdvanceModal = lazyWithRetry(() =>
   import('../payroll/SalaryAdvanceModal').then(m => ({ default: m.SalaryAdvanceModal }))
 );
-const FinanceControlsView = lazy(() =>
+const FinanceControlsView = lazyWithRetry(() =>
   import('../views/FinanceControlsView').then(m => ({ default: m.FinanceControlsView }))
 );
-const AiAgentView = lazy(() =>
+const AiAgentView = lazyWithRetry(() =>
   import('../views/AiAgentView').then(m => ({ default: m.AiAgentView }))
 );
-const SettingsView = lazy(() =>
+const SettingsView = lazyWithRetry(() =>
   import('../views/SettingsView').then(m => ({ default: m.SettingsView }))
 );
-const AccessControlView = lazy(() =>
+const AccessControlView = lazyWithRetry(() =>
   import('../views/AccessControlView').then(m => ({ default: m.AccessControlView }))
 );
-const FixedAssetsView = lazy(() =>
+const FixedAssetsView = lazyWithRetry(() =>
   import('../views/FixedAssetsView').then(m => ({ default: m.FixedAssetsView }))
 );
-const InventoryOperationsView = lazy(() =>
+const InventoryOperationsView = lazyWithRetry(() =>
   import('../views/InventoryOperationsView').then(m => ({ default: m.InventoryOperationsView }))
 );
-const LotsView = lazy(() =>
+const LotsView = lazyWithRetry(() =>
   import('../views/LotsView').then(m => ({ default: m.LotsView }))
 );
-const ProductionScheduleView = lazy(() =>
+const ProductionScheduleView = lazyWithRetry(() =>
   import('../views/ProductionScheduleView').then(m => ({ default: m.ProductionScheduleView }))
 );
-const TaxCodesView = lazy(() =>
+const TaxCodesView = lazyWithRetry(() =>
   import('../views/TaxCodesView').then(m => ({ default: m.TaxCodesView }))
 );
-const QuotesView = lazy(() =>
+const QuotesView = lazyWithRetry(() =>
   import('../views/QuotesView').then(m => ({ default: m.QuotesView }))
 );
-const ComplianceView = lazy(() =>
+const ComplianceView = lazyWithRetry(() =>
   import('../views/ComplianceView').then(m => ({ default: m.ComplianceView }))
 );
 
 // Lazy-loaded global modals and PDF preview renderer so initial bundle stays compact
 // and @react-pdf/renderer is fetched only when a document preview is opened.
-const CommandPalette = lazy(() =>
+const CommandPalette = lazyWithRetry(() =>
   import('../modals/CommandPalette').then(m => ({ default: m.CommandPalette }))
 );
-const NewInvoiceModal = lazy(() =>
+const NewInvoiceModal = lazyWithRetry(() =>
   import('../modals/NewInvoiceModal').then(m => ({ default: m.NewInvoiceModal }))
 );
-const ReceivePaymentModal = lazy(() =>
+const ReceivePaymentModal = lazyWithRetry(() =>
   import('../modals/ReceivePaymentModal').then(m => ({ default: m.ReceivePaymentModal }))
 );
-const EnterBillModal = lazy(() =>
+const EnterBillModal = lazyWithRetry(() =>
   import('../modals/EnterBillModal').then(m => ({ default: m.EnterBillModal }))
 );
-const WriteCheckModal = lazy(() =>
+const WriteCheckModal = lazyWithRetry(() =>
   import('../modals/WriteCheckModal').then(m => ({ default: m.WriteCheckModal }))
 );
-const JournalEntryModal = lazy(() =>
+const JournalEntryModal = lazyWithRetry(() =>
   import('../modals/JournalEntryModal').then(m => ({ default: m.JournalEntryModal }))
 );
-const NewCustomerModal = lazy(() =>
+const NewCustomerModal = lazyWithRetry(() =>
   import('../modals/NewCustomerModal').then(m => ({ default: m.NewCustomerModal }))
 );
-const NewVendorModal = lazy(() =>
+const NewVendorModal = lazyWithRetry(() =>
   import('../modals/NewVendorModal').then(m => ({ default: m.NewVendorModal }))
 );
-const NewItemModal = lazy(() =>
+const NewItemModal = lazyWithRetry(() =>
   import('../modals/NewItemModal').then(m => ({ default: m.NewItemModal }))
 );
-const NewEmployeeModal = lazy(() =>
+const NewEmployeeModal = lazyWithRetry(() =>
   import('../modals/NewEmployeeModal').then(m => ({ default: m.NewEmployeeModal }))
 );
-const AiDocumentOcrModal = lazy(() =>
+const AiDocumentOcrModal = lazyWithRetry(() =>
   import('../modals/AiDocumentOcrModal').then(m => ({ default: m.AiDocumentOcrModal }))
 );
-const PayBillsModal = lazy(() =>
+const PayBillsModal = lazyWithRetry(() =>
   import('../modals/PayBillsModal').then(m => ({ default: m.PayBillsModal }))
 );
-const IifImportModal = lazy(() =>
+const IifImportModal = lazyWithRetry(() =>
   import('../modals/IifImportModal').then(m => ({ default: m.IifImportModal }))
 );
-const CustomerStatementModal = lazy(() =>
+const CustomerStatementModal = lazyWithRetry(() =>
   import('../modals/CustomerStatementModal').then(m => ({ default: m.CustomerStatementModal }))
 );
-const PrimeDocumentPreviewModal = lazy(() =>
+const PrimeDocumentPreviewModal = lazyWithRetry(() =>
   import('../modals/PrimeDocumentPreviewModal').then(m => ({ default: m.PrimeDocumentPreviewModal }))
 );
-const PreviewModal = lazy(() =>
+const PreviewModal = lazyWithRetry(() =>
   import('../../pdf/PreviewModal').then(m => ({ default: m.PreviewModal }))
 );
-const PosModal = lazy(() =>
+const PosModal = lazyWithRetry(() =>
   import('../modals/PosModal').then(m => ({ default: m.PosModal }))
 );
-const TransactionSuccessModal = lazy(() =>
+const TransactionSuccessModal = lazyWithRetry(() =>
   import('../modals/TransactionSuccessModal').then(m => ({ default: m.TransactionSuccessModal }))
 );
 
@@ -265,11 +269,103 @@ const ModalLoadingFallback: React.FC<{ label: string; onDismiss: () => void }> =
   );
 };
 
+class ViewErrorBoundary extends React.Component<
+  { viewKey: string; onHome: () => void; children: React.ReactNode },
+  { error: Error | null; prevViewKey: string; retryCount: number }
+> {
+  state = {
+    error: null as Error | null,
+    prevViewKey: this.props.viewKey,
+    retryCount: 0,
+  };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  static getDerivedStateFromProps(
+    props: { viewKey: string },
+    state: { error: Error | null; prevViewKey: string }
+  ) {
+    if (props.viewKey !== state.prevViewKey) {
+      return { error: null, prevViewKey: props.viewKey };
+    }
+    return null;
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[View Error Boundary]', this.props.viewKey, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      const chunkError = isDynamicImportError(this.state.error);
+      return (
+        <div className="p-6 sm:p-8" role="alert">
+          <div className="w-full max-w-lg overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-pop dark:border-white/10 dark:bg-slate-900">
+            <div className="h-1.5 w-full bg-gradient-to-r from-rose-500 via-rose-400 to-amber-400" />
+            <div className="space-y-4 p-7">
+              <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+              </span>
+              <div className="space-y-1.5">
+                <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                  {chunkError ? 'Could not load this workspace' : 'This screen hit a display error'}
+                </h1>
+                <p className="text-body leading-relaxed text-slate-500 dark:text-slate-400">
+                  {chunkError
+                    ? 'The module failed to download—often due to a brief network interruption or an updated workspace build. Retry or reload the page.'
+                    : 'An unexpected rendering error interrupted this view. Your server data was not modified.'}
+                </p>
+              </div>
+              <pre className="max-h-28 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-rose-700 dark:border-white/10 dark:bg-slate-950 dark:text-rose-300">
+                {this.state.error.message}
+              </pre>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    this.setState(prev => ({ error: null, retryCount: prev.retryCount + 1 }))
+                  }
+                  className="btn btn-primary"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Try again
+                </button>
+                {this.props.viewKey !== 'workflow' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      this.setState({ error: null });
+                      this.props.onHome();
+                    }}
+                    className="btn btn-secondary"
+                  >
+                    Back to Flow Navigator
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="btn btn-secondary"
+                >
+                  Reload workspace
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return <React.Fragment key={this.state.retryCount}>{this.props.children}</React.Fragment>;
+  }
+}
+
 class ModalErrorBoundary extends React.Component<
   { label: string; onDismiss: () => void; children: React.ReactNode },
-  { error: Error | null }
+  { error: Error | null; retryCount: number }
 > {
-  state = { error: null as Error | null };
+  state = { error: null as Error | null, retryCount: 0 };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
@@ -307,12 +403,22 @@ class ModalErrorBoundary extends React.Component<
               >
                 Close
               </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() =>
+                  this.setState(prev => ({ error: null, retryCount: prev.retryCount + 1 }))
+                }
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Try again
+              </button>
             </div>
           </div>
         </div>
       );
     }
-    return this.props.children;
+    return <React.Fragment key={this.state.retryCount}>{this.props.children}</React.Fragment>;
   }
 }
 
@@ -509,7 +615,6 @@ const AppContent: React.FC = () => {
       case 'tax-codes':
         return <TaxCodesView />;
       case 'customer-statement':
-      case 'vendor-1099-summary':
         return <ComplianceView />;
       case 'accounts':
         return <ChartOfAccountsView />;
@@ -557,6 +662,8 @@ const AppContent: React.FC = () => {
         return <ConsentManagement />;
       case 'communications-inbox':
         return <InboxView />;
+      case 'notifications':
+        return <NotificationsView />;
       case 'deduction-rules':
         return <DeductionRulesView />;
       case 'salary-advances':
@@ -592,13 +699,15 @@ const AppContent: React.FC = () => {
               </span>
             </div>
           )}
-          <Suspense fallback={<ViewLoadingFallback />}>
-            {canAccessView(currentView, permissions) ? (
-              renderActiveView()
-            ) : (
-              <AccessDeniedView viewId={currentView} onHome={() => setCurrentView('workflow')} />
-            )}
-          </Suspense>
+          <ViewErrorBoundary viewKey={currentView} onHome={() => setCurrentView('workflow')}>
+            <Suspense fallback={<ViewLoadingFallback />}>
+              {canAccessView(currentView, permissions) ? (
+                renderActiveView()
+              ) : (
+                <AccessDeniedView viewId={currentView} onHome={() => setCurrentView('workflow')} />
+              )}
+            </Suspense>
+          </ViewErrorBoundary>
         </main>
       </div>
 
@@ -637,6 +746,25 @@ const AppContent: React.FC = () => {
             )}
           </span>
           <span className="min-w-0 flex-1 leading-snug">{activeShortcutNotice.text}</span>
+          {activeShortcutNotice.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const action = activeShortcutNotice.onAction;
+                dismissShortcutNotice();
+                action?.();
+              }}
+              className={`shrink-0 rounded-lg px-2.5 py-1 text-2xs font-bold transition-colors ${
+                activeShortcutNotice.tone === 'error' || activeShortcutNotice.tone === 'info'
+                  ? 'bg-white/20 text-white hover:bg-white/30'
+                  : activeShortcutNotice.tone === 'warning'
+                  ? 'bg-amber-950/15 text-amber-950 hover:bg-amber-950/25'
+                  : 'bg-brand-600 text-white hover:bg-brand-700'
+              }`}
+            >
+              {activeShortcutNotice.actionLabel || 'Retry'}
+            </button>
+          )}
           <button
             type="button"
             onClick={dismissShortcutNotice}

@@ -5,18 +5,23 @@ import { docStyles, docStylesMono } from './styles.ts';
 import type { PrimeColorMode } from './pdfPrintMode.ts';
 import { monoText, monoFill, monoLine, monoInk } from './pdfPrintMode.ts';
 import { CompanyConfig } from './stubs/types.ts';
-import { resolvePdfLogoSource } from './companyAssetUtils';
+import { resolvePdfLogoSource, resolvePdfQrCodeSource } from './companyAssetUtils';
 import {
   getStoredCompanyConfig,
   resolvePrimeTemplateSettings,
 } from './templateSettings.ts';
-import { resolvePdfQrCodeSource } from './companyAssetUtils';
 import { PortalCopyWatermark } from './PortalCopyWatermark.tsx';
 import {
   PaginationFurniture,
   VerificationLabel,
   paginationIdentity,
 } from './documentPagination.tsx';
+import {
+  resolveIssuerIdentity,
+  buildConfiguredFooterContactLine,
+  resolveDocumentCurrency,
+  resolveRecipientIdentity,
+} from './documentIdentity.ts';
 
 // Format amount helper
 const formatAmount = (amount: number) => {
@@ -43,38 +48,34 @@ const pickFirstText = (...values: Array<unknown>) => {
   return '';
 };
 
-const buildFooterLine1 = (config?: CompanyConfig | null) => {
-  return pickFirstText(
-    config?.footer,
-    config?.receiptFooter,
-    config?.transactionSettings?.pos?.receiptFooter,
-    'This is a computer-generated document. No signature required. For enquiries contact'
-  );
-};
-
-const buildFooterLine2 = (config?: CompanyConfig | null) => {
-  return 'Prime Printing Service, Along M5 Road, Mtakataka, Phone +265 992 528 222,';
-};
-
 export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOverride?: CompanyConfig | null; channel?: 'erp' | 'portal'; colorMode?: PrimeColorMode }> = ({ data, configOverride = null, channel = 'erp', colorMode = 'brand' }) => {
   const mode: PrimeColorMode = colorMode ?? 'brand';
   const s = mode === 'mono' ? docStylesMono : docStyles;
-  const currency = data.currency || 'MWK';
+  const dataAny = data as unknown as Record<string, any>;
   const config = configOverride || getStoredCompanyConfig();
+  const currency = resolveDocumentCurrency(dataAny, config);
   const templateSettings = resolvePrimeTemplateSettings(config);
   const pageStyle = {
     fontFamily: templateSettings.fontFamily,
     fontSize: templateSettings.bodyFontSize,
   };
-  const companyName = pickFirstText(config?.companyName, 'Prime ERP');
+  const issuer = resolveIssuerIdentity(config, dataAny);
+  const companyName = issuer.companyName || 'Prime ERP';
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const fontScale = templateSettings.bodyFontSize / 12;
+  const contactLine = buildConfiguredFooterContactLine(config, dataAny);
+  const recipient = resolveRecipientIdentity(dataAny);
+
+  const totalDebit = Number(dataAny.totalDebit ?? dataAny.totalInvoiced ?? 0);
+  const totalCredit = Number(dataAny.totalCredit ?? dataAny.totalReceived ?? 0);
+  const closingBalance = Number(dataAny.closingBalance ?? dataAny.finalBalance ?? 0);
 
   const isCancelled =
-    String(data.status || (data as any).transactionStatus || '').toLowerCase() === 'cancelled' ||
-    String(data.status || (data as any).transactionStatus || '').toLowerCase() === 'canceled' ||
-    (data as any).isCancelled === true ||
-    (data as any).cancelled === true;
+    String(data.status || dataAny.transactionStatus || '').toLowerCase() === 'cancelled' ||
+    String(data.status || dataAny.transactionStatus || '').toLowerCase() === 'canceled' ||
+    String(data.status || dataAny.transactionStatus || '').toLowerCase() === 'voided' ||
+    dataAny.isCancelled === true ||
+    dataAny.cancelled === true;
 
   return (
     <Document
@@ -87,7 +88,7 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
         {channel === 'portal' && <PortalCopyWatermark colorMode={mode} />}
         {/* Global pagination framing (shared capability; presentation only). */}
         <PaginationFurniture colorMode={mode}
-          identity={paginationIdentity('ACCOUNT_STATEMENT', data as unknown as Record<string, unknown>, data.customerName || '')}
+          identity={paginationIdentity('ACCOUNT_STATEMENT', dataAny, data.customerName || '')}
           companyName={companyName}
         />
         {isCancelled && (
@@ -96,29 +97,46 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
           </View>
         )}
         {/* Conversion History for Statement (if applicable) */}
-        {templateSettings.showConversionHistory !== false && 'isConverted' in data && !!(data as any).isConverted && !!(data as any).conversionDetails && (
+        {templateSettings.showConversionHistory !== false && 'isConverted' in data && !!dataAny.isConverted && !!dataAny.conversionDetails && (
           <View style={[s.conversionBox, { position: 'absolute', top: 40, right: 40, zIndex: 10 }]}>
             <Text style={s.conversionTitle}>Conversion History</Text>
-            <Text>Converted from {(data as any).conversionDetails.sourceType} {(data as any).conversionDetails.sourceNumber}</Text>
-            <Text>on {(data as any).conversionDetails.date}</Text>
+            <Text>Converted from {dataAny.conversionDetails.sourceType} {dataAny.conversionDetails.sourceNumber}</Text>
+            <Text>on {dataAny.conversionDetails.date}</Text>
           </View>
         )}
-        {/* Header Section — company logo pinned to the left margin */}
+        {/* Header Section — issuer identity pinned left */}
         <View style={[s.headerContainer, { alignItems: 'flex-start' }]}>
-          {/* Left: Company logo only */}
           <View style={[s.companySide, { alignItems: 'flex-start', paddingLeft: 0, marginLeft: 0 }]}>
             {logo ? (
               <Image src={logo} style={{ marginBottom: 6, marginLeft: 0, paddingLeft: 0, width: templateSettings.logoWidth, alignSelf: 'flex-start' }} />
-            ) : null}
-            <Text style={{ fontSize: 8, color: monoText(mode, '#64748b'), fontStyle: 'italic', marginTop: 2 }}>Generated on: {new Date().toLocaleString('en-GB')}</Text>
+            ) : (
+              <Text style={{ fontSize: templateSettings.companyNameFontSize, fontWeight: 'bold', color: monoText(mode, '#0f172a'), marginBottom: 4 }}>
+                {companyName}
+              </Text>
+            )}
+            {!!issuer.legalName && (
+              <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569') }}>{issuer.legalName}</Text>
+            )}
+            {!!issuer.address && (
+              <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569'), marginTop: 1 }}>{issuer.address}</Text>
+            )}
+            {(!!issuer.phone || !!issuer.email) && (
+              <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569'), marginTop: 1 }}>
+                {[issuer.phone, issuer.email].filter(Boolean).join(' | ')}
+              </Text>
+            )}
+            {!!issuer.taxId && (
+              <Text style={{ fontSize: 8, color: monoText(mode, '#64748b'), marginTop: 1 }}>Tax ID / TPIN: {issuer.taxId}</Text>
+            )}
+            <Text style={{ fontSize: 8, color: monoText(mode, '#64748b'), fontStyle: 'italic', marginTop: 4 }}>Generated on: {new Date().toLocaleString('en-GB')}</Text>
           </View>
 
           {/* Right: Statement Title and Balance Summary Table */}
           <View style={s.statementSide}>
             <Text style={[s.title, { fontSize: 24, marginBottom: 2 }]}>Account Statement</Text>
-            {Boolean((data as any).statementNumber || (data as any).number) && (
+            {Boolean(dataAny.statementNumber || dataAny.number) && (
               <Text style={{ fontSize: 10, color: monoText(mode, '#64748b'), marginBottom: 2 }}>
-                Statement Number: {String((data as any).statementNumber || (data as any).number)}
+                Statement Number: {String(dataAny.statementNumber || dataAny.number)}
               </Text>
             )}
             <Text style={{ fontSize: 10, color: monoText(mode, '#64748b'), marginBottom: 5 }}>{data.startDate} — {data.endDate}</Text>
@@ -129,16 +147,16 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
                 <Text style={{ fontWeight: 'bold' }}>{currency} {formatAmount(data.openingBalance)}</Text>
               </View>
               <View style={s.summaryRow}>
-                <Text style={{ color: monoText(mode, '#475569') }}>Invoiced Amount</Text>
-                <Text>{currency} {formatAmount(data.totalInvoiced)}</Text>
+                <Text style={{ color: monoText(mode, '#475569') }}>Invoiced / Charges</Text>
+                <Text>{currency} {formatAmount(totalDebit)}</Text>
               </View>
               <View style={s.summaryRow}>
-                <Text style={{ color: monoText(mode, '#475569') }}>Amount Received</Text>
-                <Text>{currency} {formatAmount(data.totalReceived)}</Text>
+                <Text style={{ color: monoText(mode, '#475569') }}>Payments / Credits</Text>
+                <Text>{currency} {formatAmount(totalCredit)}</Text>
               </View>
               <View style={[s.summaryRow, { borderBottomWidth: 0, marginTop: 4, paddingTop: 6, borderTopWidth: 1, borderTopColor: monoLine(mode, '#e2e8f0') }]}>
                 <Text style={{ fontWeight: 'bold', color: monoText(mode, '#1e293b') }}>Balance Due</Text>
-                <Text style={{ fontWeight: 'bold', fontSize: 13, color: monoText(mode, '#2563eb') }}>{currency} {formatAmount(data.finalBalance)}</Text>
+                <Text style={{ fontWeight: 'bold', fontSize: 13, color: monoText(mode, '#2563eb') }}>{currency} {formatAmount(closingBalance)}</Text>
               </View>
             </View>
           </View>
@@ -148,8 +166,23 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
         <View style={{ marginTop: 1.5, paddingLeft: 5, borderLeftWidth: 3, borderLeftColor: monoLine(mode, '#2563eb'), paddingVertical: 2 }}>
           <Text style={{ fontSize: 9, fontWeight: 'bold', color: monoText(mode, '#64748b'), textTransform: 'uppercase', marginBottom: 4 }}>Statement For</Text>
           <Text style={{ fontSize: 14, fontWeight: 'bold', color: monoText(mode, '#1e293b') }}>{data.customerName}</Text>
-          {'address' in data && !!(data as any).address && (
-            <Text style={{ fontSize: 10, color: monoText(mode, '#475569'), marginTop: 4 }}>{(data as any).address}</Text>
+          {!!recipient.departmentLabel && (
+            <Text style={{ fontSize: 9.5, fontWeight: 'bold', color: monoText(mode, '#334155'), marginTop: 2 }}>
+              Department: {recipient.departmentLabel}
+            </Text>
+          )}
+          {!!recipient.parentSchoolLabel && (
+            <Text style={{ fontSize: 9.5, color: monoText(mode, '#475569'), marginTop: 1 }}>
+              Institution: {recipient.parentSchoolLabel}
+            </Text>
+          )}
+          {!!recipient.address && (
+            <Text style={{ fontSize: 10, color: monoText(mode, '#475569'), marginTop: 3 }}>{recipient.address}</Text>
+          )}
+          {(!!recipient.phone || !!recipient.email) && (
+            <Text style={{ fontSize: 9.5, color: monoText(mode, '#475569'), marginTop: 2 }}>
+              {[recipient.phone, recipient.email].filter(Boolean).join(' | ')}
+            </Text>
           )}
         </View>
 
@@ -166,26 +199,21 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
           <Text style={{ flex: 1.3, fontSize: 10, fontWeight: 'bold', textAlign: 'right' }}>Balance</Text>
         </View>
 
-        {data.transactions.map((txn, i) => {
-          // Bill-details lines frozen into the snapshot (present only when
-          // the statement was issued with Bill Details on). Unchecked keeps
-          // the existing row-only layout byte-identical.
-          const txnItems = Array.isArray((txn as any).items) ? (txn as any).items : [];
-          // Bill-details block mirrors the screen: meta row when an original
-          // date was frozen (unchecked snapshots carry no originalDate, so
-          // the compact layout is byte-identical), items table when lines
-          // were frozen.
-          const txnOriginalDate = String((txn as any).originalDate ?? '').trim();
-          const txnStatus = String((txn as any).status ?? '').trim();
+        {data.transactions.map((txn: any, i: number) => {
+          const txnItems = Array.isArray(txn.items) ? txn.items : [];
+          const txnOriginalDate = String(txn.originalDate ?? '').trim();
+          const txnStatus = String(txn.status ?? '').trim();
+          const txnDesc = String(txn.description || txn.memo || '-');
+          const txnBal = Number(txn.balance ?? txn.runningBalance ?? 0);
           return (
           <React.Fragment key={i}>
           <View style={[s.row, { paddingHorizontal: 8, borderBottomColor: monoLine(mode, '#f1f5f9') }]} wrap={false}>
             <Text style={{ flex: 1.2, fontSize: 9 }}>{txn.date}</Text>
             <Text style={{ flex: 1.5, fontSize: 9, fontWeight: 'bold' }}>{txn.reference}</Text>
-            <Text style={{ flex: 2.5, fontSize: 9, color: monoText(mode, '#475569') }}>{txn.memo || '-'}</Text>
+            <Text style={{ flex: 2.5, fontSize: 9, color: monoText(mode, '#475569') }}>{txnDesc}</Text>
             <Text style={{ flex: 1, fontSize: 9, textAlign: 'right', color: monoText(mode, txn.debit > 0 ? '#e11d48' : '#64748b') }}>{txn.debit > 0 ? formatAmount(txn.debit) : '-'}</Text>
             <Text style={{ flex: 1, fontSize: 9, textAlign: 'right', color: monoText(mode, txn.credit > 0 ? '#059669' : '#64748b') }}>{txn.credit > 0 ? formatAmount(txn.credit) : '-'}</Text>
-            <Text style={{ flex: 1.3, fontSize: 9, textAlign: 'right', fontWeight: 'bold' }}>{formatAmount(txn.runningBalance)}</Text>
+            <Text style={{ flex: 1.3, fontSize: 9, textAlign: 'right', fontWeight: 'bold' }}>{formatAmount(txnBal)}</Text>
           </View>
           {txnOriginalDate && (
             <View key={`${i}-meta`} style={{ paddingHorizontal: 8, paddingTop: 2, flexDirection: 'row', backgroundColor: monoFill(mode, '#f8fafc') }}>
@@ -215,41 +243,45 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
           );
         })}
 
-          {/* Thank-you line: identical wording/placement to invoice, receipt
-              and quotation so every document closes consistently. */}
+          {/* Thank-you line: consistent closing across documents */}
           <View wrap={false} style={{ marginTop: 10, alignItems: 'center' }}>
             <Text style={{ fontSize: Number((12 * fontScale).toFixed(2)), color: monoText(mode, '#334155') }}>
               Thank you for choosing <Text style={{ fontWeight: 'bold' }}>{companyName}</Text>
             </Text>
           </View>
 
-          {/* Security Footer — digitally-generated line (kept tick circle),
-              official body copy, QR, bottom rule. The title/shield block and
-              SCAN TO VERIFY pill were removed per product direction. Flows
-              once after the final content. */}
+          {/* Security Footer */}
           <View wrap={false} style={{ marginTop: 10, borderTopWidth: 0.5, borderColor: monoLine(mode, '#e2e8f0'), paddingTop: 8, width: '100%' }}>
             <VerificationLabel fontScale={fontScale} />
             {(() => {
-              const qrUrl = resolvePdfQrCodeSource(String((data as any)?.securityQrCodeDataUrl || '').trim());
-              const displayCompany = pickFirstText(config?.companyName, 'Prime Printing');
+              const qrUrl = resolvePdfQrCodeSource(String(dataAny?.securityQrCodeDataUrl || '').trim());
+              const displayCompany = pickFirstText(issuer.companyName, 'Prime Printing');
               const shortCompany = displayCompany.replace(/\s+(Service|Services)$/i, '').trim() || displayCompany;
               const footerQrSize = 72;
+              const isUnverifiableDraft =
+                String(dataAny?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' ||
+                !String(dataAny?.verificationToken || '').trim();
               return (
                 <View style={{ flexDirection: 'column' }}>
                   <View style={{ flexDirection: 'row', gap: 10 }}>
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 4 }}>
-                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: monoInk(mode, '#10b981'), alignItems: 'center', justifyContent: 'center' }}>
+                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: monoInk(mode, isUnverifiableDraft ? '#d97706' : '#10b981'), alignItems: 'center', justifyContent: 'center' }}>
                           <View style={{ width: 6, height: 3.5, borderLeftWidth: 1.2, borderBottomWidth: 1.2, borderColor: '#ffffff', transform: 'rotate(-45deg)', marginTop: -1 }} />
                         </View>
-                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, '#2563eb') }}>Digitally generated</Text>
+                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, isUnverifiableDraft ? '#b45309' : '#2563eb') }}>
+                          {isUnverifiableDraft ? 'Offline draft' : 'Digitally generated'}
+                        </Text>
                         <Text style={{ fontSize: 8.5 * fontScale, color: monoText(mode, '#64748b') }}>•</Text>
-                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, '#059669') }}>Verification available online</Text>
+                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, isUnverifiableDraft ? '#b45309' : '#059669') }}>
+                          {isUnverifiableDraft ? 'Not machine-verifiable' : 'Verification available online'}
+                        </Text>
                       </View>
                       <Text style={{ marginTop: 6, fontSize: 9 * fontScale, color: '#000', lineHeight: 1.45 }}>
-                        This is an official {shortCompany} document. It was electronically generated and is valid
-                        without a handwritten signature. Scan the QR code to verify the document&apos;s authenticity
-                        and confirm its current record. or contact us on +265 992 528 222
+                        {isUnverifiableDraft
+                          ? `This is an unregistered offline draft preview for ${shortCompany}. It has not been issued a persistent verification token and cannot be verified online.`
+                          : `This is an official ${shortCompany} document. It was electronically generated and is valid without a handwritten signature. Scan the QR code to verify the document's authenticity and confirm its current record.`}
+                        {contactLine ? ` Contact: ${contactLine}` : ''}
                       </Text>
                     </View>
                     <View style={{ width: 1, backgroundColor: monoFill(mode, '#cbd5e1'), alignSelf: 'stretch' }} />

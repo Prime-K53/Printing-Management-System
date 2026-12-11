@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import type { DocType, FilePreviewDescriptor } from './stubs/stores/documentStore';
 import type { PrimeDocData } from './schemas';
-import { attachDocumentSecurity } from './documentSecurity';
+import { ensureBackendDocumentSecurity } from './documentSecurity';
 import { resolveReceiptPaymentBadge } from './stubs/services/receiptCalculationService';
 import { getStoredCompanyConfig, initializePrimePdfFonts } from './templateSettings';
 import { hydrateCompanyPdfAssets } from './companyAssetUtils';
@@ -40,6 +40,7 @@ import {
 import { validateDocumentData } from './documentValidation';
 import { getDeviceProfile } from './stubs/utils/documentPreview';
 import { Z_LAYERS } from './stubs/constants/layers';
+import { canShareFileNatively } from '../services/whatsappDelivery';
 
 /* ─────────────────────────── constants ─────────────────────────── */
 // Zoom / fit handled by OfficialDocumentPreview.
@@ -228,7 +229,10 @@ export const PreviewModal = ({
         const config = await hydrateCompanyPdfAssets(getStoredCompanyConfig());
         await initializePrimePdfFonts();
         setGenInfo('Securing document…');
-        const secured = await attachDocumentSecurity(data);
+        const secured = await ensureBackendDocumentSecurity(type, data as Record<string, any>, {
+          companyName: config?.companyName,
+          allowOfflinePreview: false,
+        });
         setGenInfo('Generating PDF…');
         const t0 = Date.now();
         const { generatePrimeDocumentBlob } = await import('./generatePrimeDocumentBlob');
@@ -333,11 +337,19 @@ export const PreviewModal = ({
 
   const [printing, setPrinting] = useState(false);
 
+  const triggerBlobDownloadFallback = useCallback((url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(previewTitle || 'document').replace(/[^a-z0-9._-]+/gi, '_')}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }, [previewTitle]);
+
   const printBlobUrl = useCallback((url: string) => {
     if (isAndroid) {
-      // On Android open in a new tab so the user can use the browser print
-      window.open(url, '_blank');
-      toast('Opened in browser – use browser Print', 'info');
+      triggerBlobDownloadFallback(url);
+      toast('PDF downloaded – open it to print', 'info');
       return;
     }
     // Use hidden iframe to invoke the browser's built-in PDF print pipeline.
@@ -364,7 +376,8 @@ export const PreviewModal = ({
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
       } catch {
-        window.open(url, '_blank');
+        triggerBlobDownloadFallback(url);
+        toast('Print blocked — downloaded PDF instead', 'info');
       } finally {
         setTimeout(cleanupPrint, 60_000);
       }
@@ -394,7 +407,10 @@ export const PreviewModal = ({
         if (!check.valid) throw new Error(check.error || 'Document validation failed');
         const config = await hydrateCompanyPdfAssets(getStoredCompanyConfig());
         await initializePrimePdfFonts();
-        const secured = await attachDocumentSecurity(data);
+        const secured = await ensureBackendDocumentSecurity(type, data as Record<string, any>, {
+          companyName: config?.companyName,
+          allowOfflinePreview: false,
+        });
         const { generatePrimeDocumentBlob } = await import('./generatePrimeDocumentBlob');
         const monoBlob = await generatePrimeDocumentBlob(type, secured as PrimeDocData, config, undefined, 'mono');
         const url = URL.createObjectURL(monoBlob);
@@ -422,14 +438,20 @@ export const PreviewModal = ({
           ? rawBuffer
           : new Blob([rawBuffer as BlobPart], { type: 'application/pdf' });
       const fileName = `${previewTitle.replace(/[^a-z0-9]+/gi, '_')}.pdf`;
-      if (navigator.canShare?.({ files: [new File([blob], fileName, { type: 'application/pdf' })] })) {
-        await navigator.share({ title: previewTitle, files: [new File([blob], fileName, { type: 'application/pdf' })] });
-        toast('Document shared', 'success');
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(window.location.href);
-        toast('Link copied to clipboard', 'success');
+      const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+      if (canShareFileNatively(pdfFile)) {
+        await navigator.share({ title: previewTitle, files: [pdfFile] });
+        toast('Document shared via device share sheet', 'info');
+      } else {
+        toast('Native file sharing is unavailable on this browser — use Download or Send to deliver securely.', 'info');
       }
-    } catch { /* user cancelled */ }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        toast('Share cancelled', 'info');
+      } else {
+        toast('Unable to share file on this device.', 'error');
+      }
+    }
   }, [pdfSource, previewTitle, toast]);
 
   const handleCopyNumber = useCallback(() => {

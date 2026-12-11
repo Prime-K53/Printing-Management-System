@@ -587,6 +587,10 @@ export const ReceiptDetailsWorkspace: React.FC<ReceiptDetailsWorkspaceProps> = (
         document={{
           documentType: 'Payment Receipt',
           documentNumber: receipt.receiptNumber,
+          documentKind: 'payment_receipt',
+          documentId: receipt.id,
+          customerId: customer?.id,
+          sourceModule: 'receipt_details_workspace',
           recipientName: customer.name,
           recipientEmail: customer.email || undefined,
           recipientPhone: customer.phone || undefined,

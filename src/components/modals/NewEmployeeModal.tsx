@@ -299,7 +299,7 @@ export const NewEmployeeModal: React.FC = () => {
                 }
               >
                 {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                <span>{submitting ? 'Savingâ€¦' : 'Enroll Employee'}</span>
+                <span>{submitting ? 'Saving…' : 'Enroll Employee'}</span>
               </button>
             </div>
           </div>

@@ -86,7 +86,7 @@ export async function getBillWorkspace(
         ),
     tx.query<any>(
       `SELECT bp.id, bp.payment_number, bp.payment_date::text AS payment_date,
-              CASE WHEN bp.check_number IS NOT NULL AND bp.check_number <> '' THEN 'Check ' || bp.check_number ELSE 'Bank / EFT' END AS payment_method,
+              COALESCE(NULLIF(bp.payment_method, ''), CASE WHEN bp.check_number IS NOT NULL AND bp.check_number <> '' THEN 'Check ' || bp.check_number ELSE 'Bank Transfer' END) AS payment_method,
               bp.is_voided, bpa.amount::text AS allocated_amount,
               a.code AS bank_code, a.name AS bank_name
          FROM bill_payment_allocations bpa
@@ -420,7 +420,7 @@ export async function getBillPaymentWorkspace(
   const id = toPositiveId(paymentId, 'supplier payment id');
   const hdrRes = await tx.query<any>(
     `SELECT bp.id, bp.payment_number, bp.vendor_id, bp.payment_date::text AS payment_date,
-            bp.amount::text AS amount, bp.bank_account_id, bp.check_number,
+            bp.amount::text AS amount, bp.bank_account_id, bp.payment_method, bp.reference_number, bp.check_number,
             bp.is_voided, bp.journal_txn_id, bp.memo, bp.currency_code,
             bp.created_at::text AS created_at,
             v.company_name, v.name AS contact_name, v.email AS vendor_email, v.phone AS vendor_phone,
@@ -498,7 +498,8 @@ export async function getBillPaymentWorkspace(
       paymentDate: bp.payment_date,
       amount: formatDecimal4(amount4),
       currencyCode: bp.currency_code || 'MWK',
-      paymentMethod: bp.check_number ? `Check ${bp.check_number}` : 'Bank / EFT',
+      paymentMethod: bp.payment_method || (bp.check_number ? `Check ${bp.check_number}` : 'Bank Transfer'),
+      referenceNumber: bp.reference_number || bp.check_number || null,
       checkNumber: bp.check_number || null,
       bankAccount: bp.bank_code ? `${bp.bank_code} · ${bp.bank_name}` : bp.bank_name || null,
       memo: bp.memo || null,

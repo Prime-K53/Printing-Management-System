@@ -12,7 +12,7 @@ function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   const msg = (err as any)?.message || 'Communications service error';
   console.error('[Communications Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createCommunicationsRoutes(db: ServerDatabase): Router {
@@ -113,6 +113,32 @@ export function createCommunicationsRoutes(db: ServerDatabase): Router {
         commsService.listMessages(tx, auth.companyId, Number(req.query.limit || 100))
       );
       return res.json({ messages });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.post('/communications/messages/:id/state', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const messageId = Number(req.params.id);
+      const status = String(req.body?.status || '').trim() as commsService.CommunicationStatus;
+      if (!Number.isInteger(messageId) || messageId <= 0) {
+        return res.status(400).json({ error: 'Valid message id is required' });
+      }
+      if (!['queued', 'whatsapp_opened', 'sent', 'cancelled', 'failed'].includes(status)) {
+        return res.status(400).json({ error: 'Valid communication status is required' });
+      }
+      const message = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        commsService.updateMessageState(
+          tx,
+          auth.companyId,
+          messageId,
+          status,
+          req.body?.failureReason ? String(req.body.failureReason) : null
+        )
+      );
+      return res.json({ message });
     } catch (err) {
       return handleError(res, err);
     }

@@ -268,6 +268,10 @@ export const ReceivePaymentModal: React.FC = () => {
         sendPayload: {
           documentType: 'Payment Receipt',
           documentNumber: pmt.paymentNumber,
+          documentKind: 'payment_receipt',
+          documentId: pmt.id,
+          customerId: Number(selectedCustomerId),
+          sourceModule: 'receive_payment_modal',
           recipientName: selectedCustomer?.companyName,
           recipientEmail: selectedCustomer?.email || undefined,
           recipientPhone: selectedCustomer?.phone || undefined,

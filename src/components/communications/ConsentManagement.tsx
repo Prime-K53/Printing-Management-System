@@ -39,7 +39,7 @@ export const ConsentManagement: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({
     customerId: '',
-    channel: 'email',
+    channel: 'whatsapp',
     consentType: 'marketing',
     status: 'granted',
   });

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
+import { excelApi } from '../../services/excelApi';
 import { useAuth } from '../../context/AuthContext';
 import { ACCOUNTING_UPDATED_EVENT, accountingApi, ApiAccount } from '../../services/accountingApi';
 import { ApiBill, ApiPurchaseOrder, ApiVendor, commercialApi } from '../../services/commercialApi';
@@ -10,6 +12,7 @@ import { FinancialDataNotice } from '../common/FinancialDataNotice';
 import { resolveFinancialFigureState } from '../common/financialDataState';
 import { formatCurrency } from '../../utils/currency';
 import { confirmActionModal } from '../../design-system';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
 import {
   OPEN_BILL_EVENT,
   consumePendingBillTarget,
@@ -17,6 +20,7 @@ import {
   type BillOpenTarget,
 } from '../../services/recordNavigation';
 import { RecordNumberLink } from '../common/RecordNumberLink';
+import { TableSelectionBar } from '../common/TableSelectionBar';
 import {
   Button,
   FormField,
@@ -50,6 +54,8 @@ import {
 } from '../../transaction-interaction';
 import { ThreeWayMatchInspectionModal } from '../modals/ThreeWayMatchInspectionModal';
 import { BatchPaymentRunModal } from '../modals/BatchPaymentRunModal';
+import { NewPurchaseOrderModal } from '../modals/NewPurchaseOrderModal';
+import { PayBillsModal } from '../modals/PayBillsModal';
 import { PurchaseOrderDetailsWorkspace } from '../documents/PurchaseOrderDetailsWorkspace';
 import { BillDetailsWorkspace } from '../documents/BillDetailsWorkspace';
 import {
@@ -136,31 +142,17 @@ function BillsTableInner<TRow extends { id: number }>({
   const allSelected = rows.length > 0 && rows.every((r) => selection.isSelected(r.id));
 
   const exportSelected = () => {
-    const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = exportRows(selectedRows).map((r) => r.map(cell).join(','));
-    const blob = new Blob([[exportHeader.join(','), ...lines].join('\n')], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = exportName;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadSafeCsv(exportName, exportHeader, exportRows(selectedRows));
     notify(`Exported ${selectedRows.length} record(s)`);
   };
 
   return (
     <>
-      {selectedRows.length > 0 && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={exportSelected}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-2xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" /> Export selected ({selectedRows.length})
-          </button>
-        </div>
-      )}
+      <TableSelectionBar
+        count={selectedRows.length}
+        onExportCsv={exportSelected}
+        onClear={() => selection.clear()}
+      />
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -295,6 +287,8 @@ export const BillsView: React.FC = () => {
   const [poWorkspaceLoading, setPoWorkspaceLoading] = useState(false);
   const [poWorkspaceError, setPoWorkspaceError] = useState<string | null>(null);
   const poClickGuardRef = React.useRef<{ id: number; at: number } | null>(null);
+  const poActiveIdRef = React.useRef<number | null>(null);
+  const poReqSeqRef = React.useRef(0);
 
   const openPoWorkspace = useCallback(async (poId: number, force = false) => {
     const now = Date.now();
@@ -307,16 +301,27 @@ export const BillsView: React.FC = () => {
       return;
     }
     poClickGuardRef.current = { id: poId, at: now };
+    const seq = ++poReqSeqRef.current;
+    if (poActiveIdRef.current !== poId) {
+      poActiveIdRef.current = poId;
+      setPoWorkspace(null);
+    }
     setPoOpenId(poId);
     setPoWorkspaceLoading(true);
     setPoWorkspaceError(null);
     try {
       const ws = await commercialApi.getPurchaseOrderWorkspace(poId);
-      setPoWorkspace(ws);
+      if (seq === poReqSeqRef.current) {
+        setPoWorkspace(ws);
+      }
     } catch (err: any) {
-      setPoWorkspaceError(err?.message || 'Failed to load purchase order workspace');
+      if (seq === poReqSeqRef.current) {
+        setPoWorkspaceError(err?.message || 'Failed to load purchase order workspace');
+      }
     } finally {
-      setPoWorkspaceLoading(false);
+      if (seq === poReqSeqRef.current) {
+        setPoWorkspaceLoading(false);
+      }
     }
   }, []);
 
@@ -326,6 +331,8 @@ export const BillsView: React.FC = () => {
   const [procWsLoading, setProcWsLoading] = useState(false);
   const [procWsError, setProcWsError] = useState<string | null>(null);
   const procClickGuardRef = React.useRef<{ key: string; at: number } | null>(null);
+  const procActiveKeyRef = React.useRef<string | null>(null);
+  const procReqSeqRef = React.useRef(0);
 
   const openProcWorkspace = useCallback(async (kind: ProcDocKind, id: number, force = false) => {
     const key = `${kind}:${id}`;
@@ -339,6 +346,11 @@ export const BillsView: React.FC = () => {
       return;
     }
     procClickGuardRef.current = { key, at: now };
+    const seq = ++procReqSeqRef.current;
+    if (procActiveKeyRef.current !== key) {
+      procActiveKeyRef.current = key;
+      setProcWsData(null);
+    }
     setPoOpenId(null);
     setProcWs({ kind, id });
     setProcWsLoading(true);
@@ -354,18 +366,27 @@ export const BillsView: React.FC = () => {
           : kind === 'requisition'
           ? await commercialApi.getPurchaseRequisitionWorkspace(id)
           : await commercialApi.getVendorCreditWorkspace(id);
-      setProcWsData(ws);
+      if (seq === procReqSeqRef.current) {
+        setProcWsData(ws);
+      }
     } catch (err: any) {
-      setProcWsError(err?.message || 'Failed to load document workspace');
+      if (seq === procReqSeqRef.current) {
+        setProcWsError(err?.message || 'Failed to load document workspace');
+      }
     } finally {
-      setProcWsLoading(false);
+      if (seq === procReqSeqRef.current) {
+        setProcWsLoading(false);
+      }
     }
   }, []);
 
   const closeProcWorkspace = useCallback(() => {
+    procReqSeqRef.current += 1;
+    procActiveKeyRef.current = null;
     setProcWs(null);
     setProcWsData(null);
     setProcWsError(null);
+    setProcWsLoading(false);
   }, []);
   const [highlightedBillId, setHighlightedBillId] = useState<number | null>(null);
   const [highlightedPoId, setHighlightedPoId] = useState<number | null>(null);
@@ -417,22 +438,11 @@ export const BillsView: React.FC = () => {
 
   // Purchase Order Modal
   const [isPoModalOpen, setIsPoModalOpen] = useState(false);
-  const [poVendorId, setPoVendorId] = useState<number>(0);
-  const [poDate, setPoDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [poNotes, setPoNotes] = useState('');
-  const [poLines, setPoLines] = useState<
-    Array<{ itemId: string; description: string; quantity: string; rate: string }>
-  >([{ itemId: '', description: 'Printing Raw Stock Order', quantity: '10', rate: '120' }]);
 
   // Pay Bill Modal
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
-  const [payVendorId, setPayVendorId] = useState<number>(0);
-  const [payBankAcctId, setPayBankAcctId] = useState<number>(0);
-  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [payCheckNum, setPayCheckNum] = useState('');
-  const [payCurrency, setPayCurrency] = useState('MWK');
-  const [payFxRate, setPayFxRate] = useState('1');
-  const [payAllocs, setPayAllocs] = useState<Record<number, string>>({});
+  const [payTargetBill, setPayTargetBill] = useState<ApiBill | null>(null);
+  const [payTargetVendorId, setPayTargetVendorId] = useState<number>(0);
 
   // Purchase Requisition Modal
   const [isReqModalOpen, setIsReqModalOpen] = useState(false);
@@ -462,6 +472,20 @@ export const BillsView: React.FC = () => {
 
   const [matchModalBill, setMatchModalBill] = useState<ApiBill | null>(null);
   const [isBatchPayModalOpen, setIsBatchPayModalOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  const handleExportExcel = useCallback(async () => {
+    setErrorMsg(null);
+    setExportingExcel(true);
+    try {
+      await excelApi.exportEntity('bills');
+      triggerShortcutNotice('Exported bills register to Excel (.xlsx).', 'success');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to export bills to Excel.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }, [triggerShortcutNotice]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -492,26 +516,23 @@ export const BillsView: React.FC = () => {
 
       if (vList.length > 0 && !billVendorId) {
         setBillVendorId(vList[0].id);
-        setPoVendorId(vList[0].id);
-        setPayVendorId(vList[0].id);
+        setPayTargetVendorId(vList[0].id);
         setVcVendorId(vList[0].id);
         setReqVendorId(vList[0].id);
         setConvertVendorId(vList[0].id);
-      }
-      const bankAccts = acctList.filter(a => a.account_type === 'Bank' && a.is_active);
-      if (bankAccts.length > 0 && !payBankAcctId) {
-        setPayBankAcctId(bankAccts[0].id);
       }
       const expAcct = acctList.find(a => (a.account_type === 'Expense' || a.account_type === 'CostOfGoodsSold') && a.is_active);
       if (expAcct) {
         setBillLines(prev => prev.map(l => (l.accountId === 0 ? { ...l, accountId: expAcct.id } : l)));
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to load purchasing ledger');
+      const msg = err?.message || 'Failed to load purchasing ledger';
+      setErrorMsg(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void loadData(); } });
     } finally {
       setLoading(false);
     }
-  }, [activeCompany?.id, billVendorId, payBankAcctId]);
+  }, [activeCompany?.id, billVendorId, triggerShortcutNotice]);
 
   useEffect(() => {
     loadData();
@@ -1031,125 +1052,10 @@ export const BillsView: React.FC = () => {
     }
   };
 
-  const handlePoSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const po = await commercialApi.createPurchaseOrder({
-        vendorId: poVendorId,
-        poDate,
-        notes: poNotes || undefined,
-        lines: poLines.map(l => ({
-          itemId: l.itemId ? Number(l.itemId) : undefined,
-          description: l.description.trim() || 'Purchase line',
-          quantity: l.quantity || '1',
-          rate: l.rate || '0',
-        })),
-      });
-      const poVendorName = vendors.find(v => v.id === poVendorId)?.companyName || '—';
-      const poTotalVal = poLines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.rate) || 0), 0);
-      const poVendor = vendors.find(v => v.id === poVendorId);
-      const poAmtLabel = formatCurrency(Number((po as any).total) || poTotalVal, baseCurrency);
-      triggerShortcutNotice(`Created Purchase Order ${po.poNumber}`);
-      showTransactionSuccess?.({
-        title: 'Purchase Order Created Successfully',
-        subtitle: 'Saved and ready to send to the supplier.',
-        documentType: 'Purchase Order',
-        documentNumber: po.poNumber,
-        amountLabel: poAmtLabel,
-        statusLabel: 'Open',
-        details: [
-          { label: 'Supplier', value: poVendorName, emphasis: true },
-          { label: 'PO Date', value: poDate, mono: true },
-          { label: 'Line Items', value: `${poLines.length} item${poLines.length === 1 ? '' : 's'}` },
-          ...(poNotes ? [{ label: 'Notes', value: poNotes }] : []),
-        ],
-        sendPayload: {
-          documentType: 'Purchase Order',
-          documentNumber: po.poNumber,
-          recipientName: poVendorName,
-          recipientEmail: (poVendor as any)?.email || undefined,
-          recipientPhone: (poVendor as any)?.phone || undefined,
-          amountLabel: poAmtLabel,
-          statusLabel: 'Open',
-          dateLabel: poDate,
-        },
-      });
-      setIsPoModalOpen(false);
-      setPoNotes('');
-      setPoLines([{ itemId: '', description: 'Printing Raw Stock Order', quantity: '10', rate: '120' }]);
-      setActiveTab('purchaseOrders');
-      await loadData();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to create PO');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const openPayModalForBill = (bill?: ApiBill) => {
-    const vid = bill ? bill.vendorId : vendors[0]?.id || 0;
-    setPayVendorId(vid);
-    setPayCurrency(bill?.currencyCode || 'MWK');
-    setPayFxRate(String(bill?.exchangeRate || 1));
-    setPayAllocs(bill ? { [bill.id]: String(bill.balanceDue) } : {});
+    setPayTargetBill(bill ?? null);
+    setPayTargetVendorId(bill ? bill.vendorId : 0);
     setIsPayModalOpen(true);
-  };
-
-  const openBillsForPayVendor = bills.filter(b => b.vendorId === payVendorId && b.status !== 'voided' && b.balanceDue > 0);
-
-  const handlePayBillsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const allocs = Object.entries(payAllocs)
-      .filter(([, amt]) => Number(amt) > 0)
-      .map(([billId, amount]) => ({ billId: Number(billId), amount }));
-    if (allocs.length === 0) {
-      setErrorMsg('Enter a payment amount on at least one open bill.');
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const bp = await commercialApi.recordBillPayment({
-        vendorId: payVendorId,
-        paymentDate: payDate,
-        bankAccountId: payBankAcctId || undefined,
-        checkNumber: payCheckNum.trim() || undefined,
-        currencyCode: payCurrency,
-        exchangeRate: payCurrency === baseCurrency ? 1 : Number(payFxRate || 1),
-        allocations: allocs,
-      });
-      if ((bp as any).approvalRequired) {
-        triggerShortcutNotice((bp as any).message || 'Bill payment requires approval before posting.');
-        setIsPayModalOpen(false);
-        await loadData();
-        return;
-      }
-      const payVendorName = vendors.find(v => v.id === payVendorId)?.companyName || '—';
-      const paidSum = allocs.reduce((s, a) => s + Number(a.amount || 0), 0);
-      triggerShortcutNotice(`Disbursed Bill Payment ${bp.paymentNumber} (${bp.checkNumber || 'EFT'})`);
-      showTransactionSuccess?.({
-        title: 'Bill Payment Disbursed Successfully',
-        subtitle: 'Applied to supplier bills and posted to the General Ledger.',
-        documentType: 'Bill Payment',
-        documentNumber: bp.paymentNumber,
-        amountLabel: formatCurrency(paidSum, payCurrency),
-        statusLabel: 'Paid',
-        details: [
-          { label: 'Supplier', value: payVendorName, emphasis: true },
-          { label: 'Payment Date', value: payDate, mono: true },
-          { label: 'Reference / Check', value: bp.checkNumber || 'EFT', mono: true },
-          { label: 'Bills Paid', value: `${allocs.length} bill${allocs.length === 1 ? '' : 's'}` },
-        ],
-      });
-      setIsPayModalOpen(false);
-      await loadData();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Bill payment failed');
-    } finally {
-      setBusy(false);
-    }
   };
 
   const handleCreateVc = async (e: React.FormEvent) => {
@@ -1294,7 +1200,11 @@ export const BillsView: React.FC = () => {
             setPoWorkspaceError(null);
           }}
           onRefresh={() => void openPoWorkspace(poOpenId, true)}
-          onPrintPreview={() => window.print()}
+          onPrintPreview={() =>
+            void printVerifiedBackendDocument('purchase_order', poOpenId).catch(err =>
+              triggerShortcutNotice(err?.message || 'Unable to print verified purchase order.', 'error')
+            )
+          }
           onRecordGoodsReceipt={async (id) => {
             setBusy(true);
             setErrorMsg(null);
@@ -1360,6 +1270,14 @@ export const BillsView: React.FC = () => {
               }
             }}
             onVoidBill={async (billId) => {
+              const ok = await confirmActionModal({
+                title: 'Void Supplier Bill?',
+                message:
+                  'This posts a compensating reversal journal entry and marks the supplier bill voided. The original record remains immutable for audit.',
+                confirmLabel: 'Void Bill',
+                destructive: true,
+              });
+              if (!ok.confirmed) return;
               try {
                 await commercialApi.voidBill(billId);
                 triggerShortcutNotice('Supplier bill voided');
@@ -1400,6 +1318,14 @@ export const BillsView: React.FC = () => {
             onBack={closeProcWorkspace}
             onRefresh={() => void openProcWorkspace('payment', procWs.id, true)}
             onVoidPayment={async (paymentId) => {
+              const ok = await confirmActionModal({
+                title: 'Void Supplier Payment?',
+                message:
+                  'This posts a compensating reversal journal entry and restores open balances on the allocated supplier bills.',
+                confirmLabel: 'Void Payment',
+                destructive: true,
+              });
+              if (!ok.confirmed) return;
               try {
                 await commercialApi.voidBillPayment(paymentId);
                 triggerShortcutNotice('Supplier payment voided & reversed');
@@ -1474,25 +1400,36 @@ export const BillsView: React.FC = () => {
         subtitle="Purchase Orders, Inventory Receipts (with Raw Material unit conversion), Vendor Bills, Check Runs & Credits."
         icon={<Receipt className="h-4 w-4" />}
         actions={
-          canWrite ? (
-            <>
-              <Button variant="secondary" size="sm" icon={<ClipboardList className="h-3.5 w-3.5" />} onClick={() => setIsReqModalOpen(true)}>
-                New Requisition
-              </Button>
-              <Button variant="secondary" size="sm" icon={<FilePlus className="h-3.5 w-3.5" />} onClick={() => setIsPoModalOpen(true)}>
-                New PO
-              </Button>
-              <Button variant="emerald" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />} onClick={() => openPayModalForBill()}>
-                Pay Bills
-              </Button>
-              <Button variant="secondary" size="sm" icon={<Banknote className="h-3.5 w-3.5" />} onClick={() => setIsBatchPayModalOpen(true)}>
-                Batch Payment Run
-              </Button>
-              <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsBillModalOpen(true)}>
-                Enter Bill
-              </Button>
-            </>
-          ) : undefined
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              onClick={handleExportExcel}
+              disabled={exportingExcel}
+            >
+              Export Excel
+            </Button>
+            {canWrite && (
+              <>
+                <Button variant="secondary" size="sm" icon={<ClipboardList className="h-3.5 w-3.5" />} onClick={() => setIsReqModalOpen(true)}>
+                  New Requisition
+                </Button>
+                <Button variant="secondary" size="sm" icon={<FilePlus className="h-3.5 w-3.5" />} onClick={() => setIsPoModalOpen(true)}>
+                  New PO
+                </Button>
+                <Button variant="emerald" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />} onClick={() => openPayModalForBill()}>
+                  Pay Bills
+                </Button>
+                <Button variant="secondary" size="sm" icon={<Banknote className="h-3.5 w-3.5" />} onClick={() => setIsBatchPayModalOpen(true)}>
+                  Batch Payment Run
+                </Button>
+                <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsBillModalOpen(true)}>
+                  Enter Bill
+                </Button>
+              </>
+            )}
+          </>
         }
       />
 
@@ -2054,9 +1991,9 @@ export const BillsView: React.FC = () => {
               recordIdPrefix="bill-payment"
               notify={(m, t) => triggerShortcutNotice(m, t)}
               exportName="bill-payments-selection.csv"
-              exportHeader={['Payment', 'Vendor', 'Date', 'Check/Ref', 'Bank Account', 'Amount', 'Status']}
+              exportHeader={['Payment', 'Vendor', 'Date', 'Method & Ref', 'Account', 'Amount', 'Status']}
               exportRows={(rows) =>
-                rows.map((bp) => [bp.paymentNumber, bp.vendorName, bp.paymentDate, bp.checkNumber || 'EFT', bp.bankAccountName, bp.amount, bp.isVoided ? 'Voided' : 'Posted'])
+                rows.map((bp) => [bp.paymentNumber, bp.vendorName, bp.paymentDate, `${bp.paymentMethod || 'Bank Transfer'}${bp.referenceNumber || bp.checkNumber ? ` (${bp.referenceNumber || bp.checkNumber})` : ''}`, bp.bankAccountName, bp.amount, bp.isVoided ? 'Voided' : 'Posted'])
               }
               onRowClick={(bp) => {
                 setHighlightedBillPaymentId(null);
@@ -2076,8 +2013,8 @@ export const BillsView: React.FC = () => {
                   <th className="px-4 py-3">PAYMENT #</th>
                   <th className="px-4 py-3">VENDOR</th>
                   <th className="px-4 py-3">DATE</th>
-                  <th className="px-4 py-3">CHECK / REF</th>
-                  <th className="px-4 py-3">BANK ACCOUNT</th>
+                  <th className="px-4 py-3">METHOD / REF</th>
+                  <th className="px-4 py-3">PAYMENT ACCOUNT</th>
                   <th className="px-4 py-3 text-right">AMOUNT</th>
                   <th className="px-4 py-3 text-center">STATUS</th>
                   <th className="px-4 py-3 text-right">ACTIONS</th>
@@ -2097,7 +2034,14 @@ export const BillsView: React.FC = () => {
                   </td>
                   <td className="px-4 py-3 font-sans font-semibold">{bp.vendorName}</td>
                   <td className="px-4 py-3 text-slate-500">{bp.paymentDate}</td>
-                  <td className="px-4 py-3">{bp.checkNumber || 'EFT'}</td>
+                  <td className="px-4 py-3 font-sans">
+                    <span>{bp.paymentMethod || (bp.checkNumber ? 'Check' : 'Bank Transfer')}</span>
+                    {(bp.referenceNumber || bp.checkNumber) && (
+                      <span className="ml-1.5 font-mono text-2xs text-slate-500">
+                        · {bp.referenceNumber || bp.checkNumber}
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 font-sans">{bp.bankAccountName}</td>
                   <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(bp.amount, currency)}</td>
                   <td className="px-4 py-3 text-center font-sans text-2xs font-bold uppercase">{bp.isVoided ? 'Voided' : 'Posted'}</td>
@@ -2113,7 +2057,7 @@ export const BillsView: React.FC = () => {
               <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <span className="text-xs font-bold">Supplier Vendor Credits</span>
                 {canWrite && (
-                  <button onClick={() => setIsVcModalOpen(true)} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center gap-1">
+                  <button type="button" onClick={() => setIsVcModalOpen(true)} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center gap-1">
                     <Plus className="w-3.5 h-3.5" /> New Vendor Credit
                   </button>
                 )}
@@ -2156,6 +2100,7 @@ export const BillsView: React.FC = () => {
                         <td className="px-4 py-3 text-right font-sans" onClick={(e) => e.stopPropagation()}>
                           {canWrite && vc.status === 'open' && vc.remainingCredit > 0 && (
                             <button
+                              type="button"
                               onClick={() => {
                                 const openB = bills.filter(b => b.vendorId === vc.vendorId && b.status !== 'voided' && b.balanceDue > 0);
                                 setApplyVcTarget(vc);
@@ -2381,261 +2326,33 @@ export const BillsView: React.FC = () => {
       </ModalShell>
 
       {/* CREATE PO MODAL */}
-      <ModalShell open={isPoModalOpen} onClose={() => setIsPoModalOpen(false)} size="5xl">
-        <ModalHeader
-          title="Create Purchase Order"
-          subtitle="Issue a formal purchase order to a supplier"
-          icon={<FilePlus className="h-4 w-4" />}
-          tone="brand"
-          onClose={() => setIsPoModalOpen(false)}
-        />
-        <form onSubmit={handlePoSubmit} className="flex min-h-0 flex-1 flex-col">
-          {(() => {
-            const poGrandTotal = poLines.reduce((sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.rate) || 0), 0);
-            const activePoVendor = vendors.find(v => v.id === poVendorId);
-            return (
-              <>
-                <div className="min-h-0 flex-1 overflow-y-auto p-5">
-                  <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_272px]">
-                    <div className="space-y-4">
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <FormField label="Vendor">
-                          <select value={poVendorId} onChange={e => setPoVendorId(Number(e.target.value))} className="app-input">
-                            {vendors.map(v => <option key={v.id} value={v.id}>{v.companyName}</option>)}
-                          </select>
-                        </FormField>
-                        <FormField label="Order Date">
-                          <input type="date" value={poDate} onChange={e => setPoDate(e.target.value)} className="app-input-mono" />
-                        </FormField>
-                        <FormField label="Notes">
-                          <input type="text" value={poNotes} onChange={e => setPoNotes(e.target.value)} placeholder="Delivery or terms note" className="app-input" />
-                        </FormField>
-                      </div>
-
-                      <div className="surface overflow-hidden">
-                        <div className="overflow-x-auto">
-                          <table className="data-table min-w-[620px]">
-                            <colgroup>
-                              <col style={{ width: '6%' }} />
-                              <col style={{ width: '40%' }} />
-                              <col style={{ width: '12%' }} />
-                              <col style={{ width: '16%' }} />
-                              <col style={{ width: '18%' }} />
-                              <col style={{ width: '8%' }} />
-                            </colgroup>
-                            <thead>
-                              <tr>
-                                <th className="text-center">Sn</th>
-                                <th>Description</th>
-                                <th className="text-center">Qty</th>
-                                <th className="text-right">Unit Cost</th>
-                                <th className="text-right">Amount</th>
-                                <th className="text-center"></th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {poLines.map((l, idx) => (
-                                <tr key={idx} className="align-top">
-                                  <td className="text-center font-mono text-2xs text-slate-400">{idx + 1}</td>
-                                  <td>
-                                    <select
-                                      value={l.itemId}
-                                      onChange={e => {
-                                        const it = stockableItems.find(x => String(x.id) === e.target.value);
-                                        setPoLines(prev =>
-                                          prev.map((row, i) =>
-                                            i === idx ? { ...row, itemId: e.target.value, description: it ? it.name : row.description } : row
-                                          )
-                                        );
-                                      }}
-                                      className="app-input"
-                                    >
-                                      <option value="">-- Custom Item --</option>
-                                      {stockableItems.map(it => <option key={it.id} value={it.id}>{it.name}</option>)}
-                                    </select>
-                                    <input
-                                      type="text"
-                                      value={l.description}
-                                      onChange={e => setPoLines(prev => prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row)))}
-                                      placeholder="Line description"
-                                      className="mt-1 w-full border-0 border-b border-transparent bg-transparent px-1 py-1 text-2xs text-slate-600 outline-none focus:border-brand-500 dark:text-slate-300"
-                                      required
-                                    />
-                                  </td>
-                                  <td>
-                                    <input type="number" min="1" step="0.01" value={l.quantity} onChange={e => setPoLines(prev => prev.map((row, i) => (i === idx ? { ...row, quantity: e.target.value } : row)))} className="app-input-mono text-center tabular-nums" />
-                                  </td>
-                                  <td>
-                                    <input type="number" min="0" step="0.01" value={l.rate} onChange={e => setPoLines(prev => prev.map((row, i) => (i === idx ? { ...row, rate: e.target.value } : row)))} className="app-input-mono text-right tabular-nums" />
-                                  </td>
-                                  <td className="whitespace-nowrap text-right font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
-                                    {formatCurrency((Number(l.quantity) || 0) * (Number(l.rate) || 0), currency)}
-                                  </td>
-                                  <td className="text-center">
-                                    {poLines.length > 1 && (
-                                      <button type="button" onClick={() => setPoLines(prev => prev.filter((_, i) => i !== idx))} className="rounded p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/40" title="Remove line">
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-3 py-2 dark:border-white/[0.08] dark:bg-white/[0.03]">
-                          <button
-                            type="button"
-                            onClick={() => setPoLines(prev => [...prev, { itemId: '', description: '', quantity: '1', rate: '0' }])}
-                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-brand-600 transition hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-500/10"
-                          >
-                            <Plus className="h-3.5 w-3.5" /> Add Line
-                          </button>
-                          <div className="font-mono text-2xs text-slate-500 dark:text-slate-400">
-                            {poLines.length} item{poLines.length === 1 ? '' : 's'}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <aside className="modal-paper h-fit space-y-3 p-4 lg:sticky lg:top-0">
-                      <div className="modal-section-title">Order Preview</div>
-                      <div className="space-y-1.5 text-caption">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 dark:text-slate-400">Supplier</span>
-                          <span className="truncate font-semibold text-slate-900 dark:text-white">{activePoVendor?.companyName || '—'}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 dark:text-slate-400">Order date</span>
-                          <span className="font-mono text-2xs text-slate-800 dark:text-slate-100">{poDate}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500 dark:text-slate-400">Lines</span>
-                          <span className="font-mono text-2xs text-slate-800 dark:text-slate-100">{poLines.length}</span>
-                        </div>
-                      </div>
-                      <div className="border-t border-slate-200 pt-3 dark:border-white/10">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Order Total</span>
-                          <span className="font-mono text-lg font-bold tabular-nums text-brand-700 dark:text-brand-400">{formatCurrency(poGrandTotal, currency)}</span>
-                        </div>
-                      </div>
-                    </aside>
-                  </div>
-                </div>
-                <footer className="modal-foot flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-[22px] py-3.5 dark:border-white/10">
-                  <span className="modal-status">
-                    {activePoVendor?.companyName || 'Select supplier'} · {formatCurrency(poGrandTotal, currency)}
-                  </span>
-                  <div className="flex items-center gap-2.5">
-                    <button type="button" onClick={() => setIsPoModalOpen(false)} className="btn btn-secondary modal-btn-secondary">Cancel</button>
-                    <button type="submit" disabled={busy} className="btn modal-btn-primary">Save PO</button>
-                  </div>
-                </footer>
-              </>
-            );
-          })()}
-        </form>
-      </ModalShell>
+      <NewPurchaseOrderModal
+        open={isPoModalOpen}
+        onClose={() => setIsPoModalOpen(false)}
+        vendors={vendors}
+        inventoryItems={inventoryItems}
+        accounts={accounts}
+        onCreated={async () => {
+          setActiveTab('purchaseOrders');
+          await loadData();
+        }}
+      />
 
       {/* PAY BILLS MODAL */}
-      <ModalShell open={isPayModalOpen} onClose={() => setIsPayModalOpen(false)} size="2xl">
-        <ModalHeader
-          title="Pay Supplier Bills"
-          icon={<DollarSign className="h-4 w-4" />}
-          tone="emerald"
-          onClose={() => setIsPayModalOpen(false)}
-        />
-        <form onSubmit={handlePayBillsSubmit} className="flex min-h-0 flex-1 flex-col">
-          <ModalBody className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <FormField label="Vendor">
-                <select value={payVendorId} onChange={e => { setPayVendorId(Number(e.target.value)); setPayAllocs({}); }} className="app-input">
-                  {vendors.map(v => <option key={v.id} value={v.id}>{v.companyName}</option>)}
-                </select>
-              </FormField>
-              <FormField label="Pay From Bank Account">
-                <select value={payBankAcctId} onChange={e => setPayBankAcctId(Number(e.target.value))} className="app-input">
-                  {bankAccounts.map(b => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
-                </select>
-              </FormField>
-              <FormField label="Payment Date">
-                <input type="date" value={payDate} onChange={e => setPayDate(e.target.value)} className="app-input font-mono" />
-              </FormField>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <FormField label="Check # (optional)">
-                <input type="text" value={payCheckNum} onChange={e => setPayCheckNum(e.target.value)} placeholder="Auto-sequence if blank" className="app-input font-mono" />
-              </FormField>
-              <FormField label="Currency">
-                <select
-                  value={payCurrency}
-                  onChange={e => {
-                    setPayCurrency(e.target.value);
-                    if (e.target.value === baseCurrency) setPayFxRate('1');
-                    else {
-                      const known = fxRateFor(e.target.value);
-                      if (known) setPayFxRate(String(known));
-                    }
-                  }}
-                  className="app-input"
-                >
-                  {fxOptions.map(o => (
-                    <option key={o.code} value={o.code}>{o.code}</option>
-                  ))}
-                </select>
-              </FormField>
-              {payCurrency !== baseCurrency && (
-                <FormField label="FX Rate">
-                  <input type="number" step="0.0001" value={payFxRate} onChange={e => setPayFxRate(e.target.value)} className="app-input font-mono" />
-                </FormField>
-              )}
-            </div>
-
-            <div className="surface overflow-hidden">
-              <div className="surface-header text-2xs font-bold uppercase tracking-wider text-slate-500">Open Bills for Vendor</div>
-              <div className="divide-y divide-slate-200/80 dark:divide-white/[0.06] max-h-48 overflow-y-auto">
-                {openBillsForPayVendor.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-slate-400">No open bills for selected vendor.</div>
-                ) : (
-                  openBillsForPayVendor.map(b => (
-                    <div key={b.id} className="p-2.5 flex items-center justify-between">
-                      <div>
-                        <RecordNumberLink
-                          number={b.billNumber}
-                          onClick={() => {
-                            setIsPayModalOpen(false);
-                            openBillRecord({ billId: b.id, billNumber: b.billNumber, tab: 'bills' });
-                          }}
-                        />
-                        <div className="text-2xs text-slate-500">Due {b.dueDate} · Balance: {formatCurrency(b.balanceDue, currency)}</div>
-                      </div>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={payAllocs[b.id] || ''}
-                        placeholder="0.00"
-                        onChange={e => setPayAllocs(prev => ({ ...prev, [b.id]: e.target.value }))}
-                        className="app-input !w-32 text-right font-mono tabular-nums"
-                      />
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </ModalBody>
-          <ModalFooter
-            right={
-              <>
-                <Button variant="secondary" onClick={() => setIsPayModalOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="emerald" disabled={busy}>
-                  {busy ? 'Disbursing...' : 'Post Payment & Check'}
-                </Button>
-              </>
-            }
-          />
-        </form>
-      </ModalShell>
+      <PayBillsModal
+        open={isPayModalOpen}
+        onClose={() => {
+          setIsPayModalOpen(false);
+          setPayTargetBill(null);
+        }}
+        initialVendorId={payTargetVendorId}
+        initialBill={payTargetBill}
+        onPaid={loadData}
+        onOpenBill={(b) => {
+          setIsPayModalOpen(false);
+          openBillRecord({ billId: b.id, billNumber: b.billNumber, tab: 'bills' });
+        }}
+      />
 
       {/* VENDOR CREDIT & APPLY MODALS */}
       <ModalShell open={isVcModalOpen} onClose={() => setIsVcModalOpen(false)} size="md">
@@ -2877,13 +2594,26 @@ export const BillsView: React.FC = () => {
         number={detailBill?.billNumber}
         typeLabel="Purchase Bill"
         subtitle={detailBill ? `${detailBill.vendorName || 'Vendor'} · Issued ${detailBill.billDate} · Due ${detailBill.dueDate || '—'}` : undefined}
-        onPrint={detailBill ? () => window.print() : undefined}
+        onPrint={
+          detailBill
+            ? () =>
+                void printVerifiedBackendDocument('bill', Number(detailBill.id)).catch(err =>
+                  triggerShortcutNotice(err?.message || 'Unable to print verified bill.', 'error')
+                )
+            : undefined
+        }
         sendPayload={
           detailBill
             ? {
                 documentType: 'Vendor Bill',
                 documentNumber: detailBill.billNumber,
+                documentKind: 'bill',
+                documentId: detailBill.id,
+                vendorId: detailBill.vendorId,
+                sourceModule: 'bills_drawer',
                 recipientName: detailBill.vendorName || undefined,
+                recipientEmail: vendors.find(v => v.id === detailBill.vendorId)?.email || undefined,
+                recipientPhone: vendors.find(v => v.id === detailBill.vendorId)?.phone || undefined,
                 amountLabel: formatCurrency(detailBill.total, currency),
                 statusLabel: detailBill.status,
                 dateLabel: detailBill.billDate,
@@ -2916,13 +2646,24 @@ export const BillsView: React.FC = () => {
         number={detailBillPayment?.paymentNumber}
         typeLabel="Supplier Payment"
         subtitle={detailBillPayment ? `${detailBillPayment.vendorName || 'Vendor'} · ${detailBillPayment.paymentDate}` : undefined}
-        onPrint={detailBillPayment ? () => window.print() : undefined}
+        onPrint={
+          detailBillPayment
+            ? () =>
+                void printVerifiedBackendDocument('supplier_payment', Number(detailBillPayment.id)).catch(err =>
+                  triggerShortcutNotice(err?.message || 'Unable to print verified supplier payment.', 'error')
+                )
+            : undefined
+        }
         sendPayload={
           detailBillPayment
             ? {
                 documentType: 'Remittance Advice',
                 documentNumber: detailBillPayment.paymentNumber,
+                vendorId: detailBillPayment.vendorId,
+                sourceModule: 'bill_payment_drawer',
                 recipientName: detailBillPayment.vendorName || undefined,
+                recipientEmail: vendors.find(v => v.id === detailBillPayment.vendorId)?.email || undefined,
+                recipientPhone: vendors.find(v => v.id === detailBillPayment.vendorId)?.phone || undefined,
                 amountLabel: formatCurrency(Number(detailBillPayment.amount || 0), currency),
                 statusLabel: detailBillPayment.isVoided ? 'Voided' : 'Posted',
                 dateLabel: detailBillPayment.paymentDate,
@@ -2959,12 +2700,23 @@ export const BillsView: React.FC = () => {
         number={detailPo?.poNumber}
         typeLabel="Purchase Order"
         subtitle={detailPo ? `${detailPo.vendorName || 'Vendor'} · Order date ${detailPo.poDate}${detailPo.expectedDate ? ` · Expected ${detailPo.expectedDate}` : ''}` : undefined}
-        onPrint={detailPo ? () => window.print() : undefined}
+        onPrint={
+          detailPo
+            ? () =>
+                void printVerifiedBackendDocument('purchase_order', Number(detailPo.id)).catch(err =>
+                  triggerShortcutNotice(err?.message || 'Unable to print verified purchase order.', 'error')
+                )
+            : undefined
+        }
         sendPayload={
           detailPo
             ? {
                 documentType: 'Purchase Order',
                 documentNumber: detailPo.poNumber,
+                documentKind: 'purchase_order',
+                documentId: detailPo.id,
+                vendorId: detailPo.vendorId,
+                sourceModule: 'bills_po_drawer',
                 recipientName: detailPo.vendorName || undefined,
                 recipientEmail: vendors.find(v => v.id === detailPo.vendorId)?.email || '',
                 recipientPhone: vendors.find(v => v.id === detailPo.vendorId)?.phone || '',

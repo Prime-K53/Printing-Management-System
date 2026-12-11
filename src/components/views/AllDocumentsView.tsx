@@ -1245,6 +1245,9 @@ export const AllDocumentsView: React.FC = () => {
                 documentType: KIND_LABELS[detailDoc.kind as keyof typeof KIND_LABELS] || 'Document',
                 documentNumber: detailDoc.documentNumber,
                 title: detailDoc.title,
+                documentKind: detailDoc.kind,
+                documentId: typeof detailDoc.id === 'number' ? detailDoc.id : undefined,
+                sourceModule: 'all_documents_drawer',
                 recipientName: detailDoc.counterpartyName || undefined,
                 amountLabel:
                   detailDoc.kind === 'attachment' && detailDoc.fileInfo

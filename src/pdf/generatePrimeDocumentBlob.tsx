@@ -5,9 +5,11 @@ import { PrimeDocument } from './PrimeDocument';
 import type { PrimeColorMode } from './pdfPrintMode';
 import type { PrimeDocData } from './schemas';
 import type { CompanyConfig } from './stubs/types';
-import { initializePrimePdfFonts } from './templateSettings';
+import { getStoredCompanyConfig, initializePrimePdfFonts } from './templateSettings';
 import { platform } from './stubs/services/platform';
 import { isPdfDebugLoggingEnabled } from './stubs/utils/debugFlags';
+import { validateDocumentData } from './documentValidation';
+import { ensureBackendDocumentSecurity } from './documentSecurity';
 
 export const DEFAULT_PDF_TIMEOUT_MS = 45000;
 const MIN_VALID_SIZE = 10240;
@@ -57,6 +59,46 @@ const verifyHeader = async (blob: Blob): Promise<void> => {
   }
 };
 
+export const prepareDocumentForPdf = async (
+  type: DocType,
+  data: PrimeDocData,
+  config?: CompanyConfig | null,
+  options?: { validate?: boolean; allowOfflinePreview?: boolean; snapshot?: boolean },
+): Promise<PrimeDocData> => {
+  const effectiveConfig = config ?? getStoredCompanyConfig();
+  if (options?.validate) {
+    const check = validateDocumentData(type, data as Record<string, any>);
+    if (!check.valid) {
+      throw new Error(check.error || `Document validation failed for ${type}`);
+    }
+  }
+
+  const raw = (data || {}) as Record<string, any>;
+  if (
+    typeof raw.securityQrCodeDataUrl === 'string' &&
+    raw.securityQrCodeDataUrl.startsWith('data:image/png;base64,') &&
+    (raw.verificationToken || options?.allowOfflinePreview)
+  ) {
+    return data;
+  }
+
+  const payload = raw?.type ? raw : { ...raw, type };
+  const secured = await ensureBackendDocumentSecurity(type, payload, {
+    companyName: effectiveConfig?.companyName,
+    allowOfflinePreview: options?.allowOfflinePreview ?? false,
+    snapshot: options?.snapshot,
+  });
+
+  if (
+    typeof (secured as any)?.securityQrCodeDataUrl !== 'string' ||
+    !(secured as any).securityQrCodeDataUrl.startsWith('data:image/png;base64,')
+  ) {
+    throw new Error(`Mandatory verification QR code could not be prepared for ${type}.`);
+  }
+
+  return secured as PrimeDocData;
+};
+
 export const generatePrimeDocumentBlob = async (
   type: DocType,
   data: PrimeDocData,
@@ -66,6 +108,7 @@ export const generatePrimeDocumentBlob = async (
   // printer — text black, fills grayscale (backgrounds stay visible), logo
   // converted to grayscale (QR untouched).
   colorMode: PrimeColorMode = 'brand',
+  options?: { allowOfflinePreview?: boolean; snapshot?: boolean },
 ): Promise<Blob> => {
   const d = data as { items?: unknown[] };
   const itemCount = Array.isArray(d.items) ? d.items.length : 0;
@@ -78,19 +121,23 @@ export const generatePrimeDocumentBlob = async (
     await yieldToUi();
   }
 
-  let effectiveConfig = config ?? null;
-  if (colorMode === 'mono' && effectiveConfig) {
+  let effectiveConfig = config ?? getStoredCompanyConfig();
+  if (effectiveConfig) {
     try {
-      // Hydrate first so FILE-/remote logos resolve to data URLs before
-      // the grayscale conversion; callers that already hydrated are unaffected.
       const { hydrateCompanyPdfAssets, withGrayscaleLogoForPrint } = await import('./companyAssetUtils');
-      effectiveConfig = await withGrayscaleLogoForPrint(await hydrateCompanyPdfAssets(effectiveConfig));
+      const hydrated = await hydrateCompanyPdfAssets(effectiveConfig);
+      effectiveConfig = colorMode === 'mono' ? await withGrayscaleLogoForPrint(hydrated) : hydrated;
     } catch {
-      // Grayscale logo is best-effort; the mono template still prints B/W.
+      // Best-effort asset hydration / grayscale conversion
     }
   }
 
-  const doc = <PrimeDocument type={type} data={data} configOverride={effectiveConfig} colorMode={colorMode} />;
+  const securedData = await prepareDocumentForPdf(type, data, effectiveConfig, {
+    validate: false,
+    allowOfflinePreview: options?.allowOfflinePreview ?? false,
+    snapshot: options?.snapshot,
+  });
+  const doc = <PrimeDocument type={type} data={securedData} configOverride={effectiveConfig} colorMode={colorMode} />;
 
   await yieldToUi();
 
@@ -129,8 +176,13 @@ export const downloadPrimeDocument = async (
   config?: any,
   fileName?: string,
 ): Promise<void> => {
-  const blob = await generatePrimeDocumentBlob(type, data, config);
-  const name = fileName || `${type}_${(data as any).number || 'document'}.pdf`;
+  const effectiveConfig = config ?? getStoredCompanyConfig();
+  const validatedData = await prepareDocumentForPdf(type, data, effectiveConfig, {
+    validate: true,
+    allowOfflinePreview: false,
+  });
+  const blob = await generatePrimeDocumentBlob(type, validatedData, effectiveConfig);
+  const name = fileName || `${type}_${(validatedData as any).number || (validatedData as any).receiptNumber || 'document'}.pdf`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

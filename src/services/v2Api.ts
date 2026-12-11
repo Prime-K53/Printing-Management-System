@@ -309,6 +309,14 @@ export const commsApi = {
     requestJson<{ messages: CommunicationMessage[] }>(
       `/api/communications/messages${buildQuery({ limit })}`
     ),
+  updateMessageStatus: (
+    id: number,
+    payload: { status: 'queued' | 'whatsapp_opened' | 'sent' | 'cancelled' | 'failed'; failureReason?: string }
+  ) =>
+    requestJson<{ message: CommunicationMessage }>(`/api/communications/messages/${id}/state`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   templates: () =>
     requestJson<{ templates: CommunicationTemplate[] }>('/api/communications/templates'),
   createTemplate: (payload: { name: string; channel: string; body: string }) =>
@@ -655,11 +663,33 @@ export const payrollConfigApi = {
 
 export interface QrGenerationResult {
   token: string;
+  verifyUrl?: string;
   hash: string;
+  documentKind?: string;
+  documentNumber?: string;
+  version?: number;
+  reused?: boolean;
   qrDataUrl: string;
 }
 
+export interface EnsureQrPayload {
+  documentKind: string;
+  documentId?: number | null;
+  documentNumber?: string | null;
+  docType?: string;
+  issueDate?: string;
+  version?: number;
+  contentHash?: string | null;
+  snapshot?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
 export const documentQrApi = {
+  ensure: (payload: EnsureQrPayload) =>
+    requestJson<QrGenerationResult>('/api/documents/qr/ensure', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   generate: (kind: string, id: number, payload: { version?: number; contentHash?: string } = {}) =>
     requestJson<QrGenerationResult>(`/api/documents/${kind}/${id}/qr`, {
       method: 'POST',
@@ -671,8 +701,8 @@ export const documentQrApi = {
     }),
   verify: (token: string) => requestJson<any>(`/api/qr-verify/${encodeURIComponent(token)}`),
   verifyPageUrl: (token: string) => `/api/qr-verify/${encodeURIComponent(token)}/page`,
-  printUrl: (kind: string, id: number, withQr = false) =>
-    `/api/documents/${kind}/${id}/print${withQr ? '?qr=1' : ''}`,
+  printUrl: (kind: string, id: number, _withQr = true) =>
+    `/api/documents/${kind}/${id}/print`,
 };
 
 // ─── WS-1 POS refunds ──────────────────────────────────────────────────────

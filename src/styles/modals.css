@@ -345,8 +345,250 @@
   }
 }
 
+/* ---- Transaction Success Modal Effects ----------------------------------- */
+.txn-success-hero {
+  position: relative;
+  overflow: hidden;
+  border-top-left-radius: calc(var(--modal-radius) - 1px);
+  border-top-right-radius: calc(var(--modal-radius) - 1px);
+  background:
+    radial-gradient(ellipse 65% 80% at 50% 0%, rgb(16 185 129 / 0.14), transparent 72%),
+    var(--surface);
+}
+
+.dark .txn-success-hero {
+  background:
+    radial-gradient(ellipse 65% 80% at 50% 0%, rgb(16 185 129 / 0.2), transparent 72%),
+    var(--surface);
+}
+
+.txn-success-bar {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  background: linear-gradient(90deg, #10b981 0%, var(--brand) 55%, #10b981 100%);
+}
+
+.txn-success-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.7) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: txnBarSweep 950ms 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.txn-success-emblem {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+}
+
+.txn-success-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid rgb(16 185 129 / 0.45);
+  pointer-events: none;
+  opacity: 0;
+}
+
+.txn-success-ring-1 {
+  animation: txnRingExpand 900ms 120ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.txn-success-ring-2 {
+  border-color: rgb(0 104 201 / 0.28);
+  animation: txnRingExpand 1100ms 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.txn-success-circle-bg {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #10b981, #059669);
+  color: #ffffff;
+  box-shadow:
+    0 10px 24px -8px rgb(5 150 105 / 0.55),
+    0 0 0 4px rgb(16 185 129 / 0.14);
+  animation: txnBadgePop 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.txn-success-svg-ring {
+  stroke-dasharray: 126;
+  stroke-dashoffset: 126;
+  animation: txnStrokeDraw 420ms 100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.txn-success-svg-check {
+  stroke-dasharray: 34;
+  stroke-dashoffset: 34;
+  animation: txnStrokeDraw 340ms 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.txn-confetti {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: 2px;
+  opacity: 0;
+  animation: txnConfettiBurst 980ms var(--c-delay, 120ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.txn-confetti-round {
+  border-radius: 9999px;
+}
+
+.txn-fade-up {
+  opacity: 0;
+  animation: txnFadeUp 360ms var(--t-delay, 0ms) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.txn-amount-pop {
+  opacity: 0;
+  animation: txnAmountPop 440ms 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.txn-paper-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.txn-paper-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgb(255 255 255 / 0.45) 50%,
+    transparent 80%
+  );
+  transform: translateX(-120%);
+  animation: txnBarSweep 900ms 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.dark .txn-paper-shimmer::after {
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgb(255 255 255 / 0.08) 50%,
+    transparent 80%
+  );
+}
+
+@keyframes txnBadgePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45) rotate(-14deg);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06) rotate(2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes txnStrokeDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes txnRingExpand {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes txnConfettiBurst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.3) rotate(0deg);
+  }
+  16% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--tx, 0px)), calc(-50% + var(--ty, -40px)))
+      scale(0.85)
+      rotate(var(--rot, 160deg));
+  }
+}
+
+@keyframes txnFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes txnAmountPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes txnBarSweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(120%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .modal-themed {
-    animation: none !important;
+    animation: none;
+  }
+
+  .txn-success-bar::after,
+  .txn-paper-shimmer::after,
+  .txn-success-ring,
+  .txn-confetti {
+    display: none;
+  }
+
+  .txn-success-circle-bg,
+  .txn-success-svg-ring,
+  .txn-success-svg-check,
+  .txn-fade-up,
+  .txn-amount-pop {
+    animation: none;
+    opacity: 1;
+    stroke-dashoffset: 0;
+    transform: none;
   }
 }

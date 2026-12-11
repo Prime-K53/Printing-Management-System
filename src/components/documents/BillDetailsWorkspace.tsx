@@ -25,6 +25,7 @@ import {
 } from '../../services/recordNavigation';
 import { SendDocumentModal } from '../modals/SendDocumentModal';
 import { TransactionAuditTimeline } from '../../transaction-interaction';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
 import {
   Button,
   EmptyState,
@@ -94,12 +95,13 @@ export const BillDetailsWorkspace: React.FC<BillDetailsWorkspaceProps> = ({
   const { companyProfile, setCurrentView } = useAccounting();
   const [activeTab, setActiveTab] = useState<BillTabId>('items');
   const [sendOpen, setSendOpen] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
 
   const fmtMoney = (v: string | number | null | undefined) =>
     formatCurrency(Number(v ?? 0), workspace?.bill?.currencyCode || companyProfile.currency);
 
   const relatedNodes = useMemo<RelatedDocNode[]>(() => {
-    if (!workspace) return [];
+    if (!workspace?.bill) return [];
     const nodes: RelatedDocNode[] = [];
     const b = workspace.bill;
     if (b.purchaseOrderId && b.poNumber) {
@@ -161,15 +163,15 @@ export const BillDetailsWorkspace: React.FC<BillDetailsWorkspaceProps> = ({
     return nodes;
   }, [workspace, onOpenPurchaseOrder, onOpenGoodsReceipt, onOpenPayment, onOpenVendorCredit, setCurrentView]);
 
-  if (loading && !workspace) {
+  if (loading && !workspace?.bill) {
     return <WorkspaceLoadingState backLabel="Supplier Bills" onBack={onBack} label="Loading supplier bill workspace…" />;
   }
-  if (error && !workspace) {
+  if (error && !workspace?.bill) {
     return <WorkspaceErrorState backLabel="Supplier Bills" onBack={onBack} onRetry={onRefresh} error={error} />;
   }
   if (!workspace?.bill) return null;
 
-  const { bill, vendor, totals, lines = [], goodsReceipts = [], payments = [], vendorCredits = [], threeWayMatch, journal, attachments = [], approvals = [], auditEntries = [], permissions = {} } = workspace;
+  const { bill, vendor, totals = {}, lines = [], goodsReceipts = [], payments = [], vendorCredits = [], threeWayMatch, journal, attachments = [], approvals = [], auditEntries = [], permissions = {} } = workspace;
   const discrepancies = threeWayMatch?.discrepancies || [];
   const settlementCount = payments.length + vendorCredits.length;
 
@@ -214,7 +216,16 @@ export const BillDetailsWorkspace: React.FC<BillDetailsWorkspaceProps> = ({
               {bill.paymentHold ? 'Release Hold' : 'Hold Payment'}
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => window.print()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setPrintError(null);
+              void printVerifiedBackendDocument('bill', bill.id).catch(err =>
+                setPrintError(err?.message || 'Unable to prepare verified bill printout.')
+              );
+            }}
+          >
             <Printer className="h-3.5 w-3.5" />
             Print
           </Button>
@@ -234,6 +245,8 @@ export const BillDetailsWorkspace: React.FC<BillDetailsWorkspaceProps> = ({
           {moreActionsNode}
         </div>
       </div>
+
+      {printError && <InlineAlert tone="error">{printError}</InlineAlert>}
 
       {/* Header */}
       <div className="rounded-xl border border-slate-200/80 bg-white p-4 dark:border-white/[0.08] dark:bg-slate-900/60">
@@ -623,8 +636,16 @@ export const BillDetailsWorkspace: React.FC<BillDetailsWorkspaceProps> = ({
         document={{
           documentType: 'Bill',
           documentNumber: bill.billNumber,
+          documentKind: 'bill',
+          documentId: bill.id,
+          vendorId: vendor?.id,
+          sourceModule: 'bill_details_workspace',
           recipientName: vendor?.name || '',
           recipientEmail: vendor?.email || '',
+          recipientPhone: vendor?.phone || '',
+          amountLabel: fmtMoney(totals.total),
+          dateLabel: fmtDate(bill.billDate),
+          statusLabel: humanizeStatus(bill.status),
           summaryText: `Supplier Bill ${bill.billNumber} dated ${fmtDate(bill.billDate)} — Total ${fmtMoney(totals.total)}, Balance Due ${fmtMoney(totals.balanceDue)}.`,
         }}
       />

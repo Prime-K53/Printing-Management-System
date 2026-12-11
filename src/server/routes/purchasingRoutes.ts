@@ -68,7 +68,7 @@ function handlePurchasingError(res: Response, err: unknown): Response {
     return res.status(409).json({ error: msg, code: pgCode });
   }
   console.error('[Purchasing Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createPurchasingRouter(db: ServerDatabase): Router {

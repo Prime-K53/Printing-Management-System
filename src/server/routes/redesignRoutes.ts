@@ -8,8 +8,12 @@ import * as aiService from '../services/aiService.ts';
 import * as redesignService from '../services/redesignService.ts';
 import { renderExamHtml } from '../services/redesignRender.ts';
 import { renderExamDocx, renderExamPdf } from '../services/redesignExport.ts';
+import * as documentQrService from '../services/documentQrService.ts';
 
 function handleError(res: Response, err: unknown): Response {
+  if (err instanceof documentQrService.VerificationUnavailableError) {
+    return res.status(503).json({ error: err.message, code: err.code });
+  }
   if (err instanceof AccountingError) {
     return res.status(err.statusCode).json({ error: err.message, code: err.code });
   }
@@ -123,17 +127,40 @@ export function createRedesignRouter(db: ServerDatabase): Router {
   };
 
   const sendExport = async (
+    req: Request,
     res: Response,
     outcome: redesignService.RedesignOutcome,
     format: string,
     redesignId: number
   ): Promise<Response> => {
+    const auth = req.auth!;
     res.setHeader('Cache-Control', 'no-store');
     if (format === 'json') {
       return res.json(outcome);
     }
     if (format === 'pdf') {
-      const pdf = renderExamPdf(outcome.spec);
+      const baseUrl = `${req.protocol}://${req.get('host') || ''}`;
+      const docNumber = `EXM-RD-${redesignId}`;
+      const qr = await db.withCompanyDb(
+        auth.companyId,
+        (tx: Transaction) =>
+          documentQrService.ensureQrToken(tx, auth.companyId, 'redesign_exam', redesignId, {
+            docType: 'REDESIGN_EXAM',
+            documentNumber: docNumber,
+            version: 1,
+            baseUrl,
+          }),
+        auth.userId
+      );
+      if (!qr?.verifyUrl) {
+        throw new documentQrService.VerificationUnavailableError(
+          'Unable to issue verification QR code for examination PDF export'
+        );
+      }
+      const pdf = renderExamPdf(outcome.spec, {
+        verificationUrl: qr.verifyUrl,
+        documentNumber: qr.documentNumber || docNumber,
+      });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="redesign-${redesignId}.pdf"`);
       return res.send(pdf);
@@ -173,7 +200,7 @@ export function createRedesignRouter(db: ServerDatabase): Router {
           (tx: Transaction) => redesignService.getRedesign(tx, auth.companyId, redesignId),
           auth.userId
         );
-        return await sendExport(res, outcome, format, redesignId);
+        return await sendExport(req, res, outcome, format, redesignId);
       } catch (err) {
         return handleError(res, err);
       }
@@ -202,7 +229,7 @@ export function createRedesignRouter(db: ServerDatabase): Router {
             redesignService.getRedesignForExport(tx, auth.companyId, redesignId, body.spec),
           auth.userId
         );
-        return await sendExport(res, outcome, format, redesignId);
+        return await sendExport(req, res, outcome, format, redesignId);
       } catch (err) {
         return handleError(res, err);
       }

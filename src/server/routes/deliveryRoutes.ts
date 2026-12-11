@@ -12,7 +12,7 @@ function handleError(res: Response, err: unknown): Response {
   if (err instanceof AccountingError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   const msg = (err as any)?.message || 'Delivery service error';
   console.error('[Delivery Route Error]', err);
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 export function createDeliveryRoutes(db: ServerDatabase): Router {
