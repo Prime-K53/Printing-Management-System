@@ -81,6 +81,7 @@ export const FinancialYearSwitcher: React.FC<FinancialYearSwitcherProps> = ({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={panelId}
+        aria-label={`Financial year: ${triggerLabel}`}
         title={
           isAllYears
             ? 'Viewing all financial years — click to switch year'

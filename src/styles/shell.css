@@ -255,6 +255,21 @@
   color: var(--brand);
 }
 
+.hdr-brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Company context nested in the brand button sheds its own pill chrome. */
+.hdr-brand .hdr-company {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  height: auto;
+}
+
 /* ---- Primary navigation -------------------------------------------------- */
 /* Menus keep their natural width (never flex-shrink): compressed items let
    neighbouring labels collide, which read as run-together menu text. */
@@ -1999,6 +2014,15 @@
 @media (min-width: 1024px) {
   .hdr-fy-tag {
     display: inline-block;
+  }
+}
+
+/* Medium tier: FY switcher collapses to icon-only (aria-label carries the
+   period); the full label returns at wide widths. */
+@media (max-width: 1279px) {
+  .hdr-fy-label,
+  .hdr-fy-tag {
+    display: none;
   }
 }
 

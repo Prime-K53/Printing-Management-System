@@ -78,6 +78,22 @@ export const DropdownPanel: React.FC<DropdownPanelProps> = ({
       } else if (event.key === 'End') {
         event.preventDefault();
         items[items.length - 1]?.focus();
+      } else if (
+        event.key.length === 1 &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        // Type-ahead: jump to the next item starting with the typed letter.
+        const needle = event.key.toLowerCase();
+        const ordered = [...items.slice(index + 1), ...items.slice(0, index + 1)];
+        const match = ordered.find(item =>
+          (item.textContent || '').trim().toLowerCase().startsWith(needle)
+        );
+        if (match) {
+          event.preventDefault();
+          match.focus();
+        }
       }
     };
 

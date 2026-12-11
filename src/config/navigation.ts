@@ -125,9 +125,8 @@ export const HEADER_MENUS: HeaderMenuDefinition[] = [
       },
       {
         id: 'file-print',
-        label: 'Print View',
+        label: 'Print View (Verified QR)',
         icon: Printer,
-        shortcut: 'Ctrl+P',
         action: 'file.print',
         separatorBefore: true,
       },
