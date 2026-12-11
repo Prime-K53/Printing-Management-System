@@ -923,7 +923,7 @@ export const NewQuoteModal: React.FC<{
                                 >
                                   {variants.map(v => (
                                     <option key={v.id} value={String(v.id)}>
-                                      {v.variantName} ({fmt(v.salesPrice > 0 ? v.salesPrice : catItem.price)})
+                                      {v.variantName} ({fmt(v.salesPrice > 0 ? v.salesPrice : catItem?.price ?? 0)})
                                     </option>
                                   ))}
                                 </select>

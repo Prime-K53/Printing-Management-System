@@ -673,6 +673,8 @@ export const NewInvoiceModal: React.FC<{
       if (otherChargesValue > 0) {
         payloadLines.push({
           itemId: null,
+          variantId: null,
+          variantName: null,
           description: 'Other charges',
           quantity: '1',
           rate: String(otherChargesValue),
@@ -770,7 +772,7 @@ export const NewInvoiceModal: React.FC<{
           taxable: !isExempt,
         }));
       if (otherChargesValue > 0) {
-        payloadLines.push({ itemId: null, description: 'Other charges', quantity: '1', rate: String(otherChargesValue), unitCost: '0', taxable: !isExempt });
+        payloadLines.push({ itemId: null, variantId: null, variantName: null, description: 'Other charges', quantity: '1', rate: String(otherChargesValue), unitCost: '0', taxable: !isExempt });
       }
       const est = await commercialApi.createEstimate({
         customerId: Number(customerId),
@@ -886,6 +888,8 @@ export const NewInvoiceModal: React.FC<{
       if (otherChargesValue > 0) {
         payloadLines.push({
           itemId: null,
+          variantId: null,
+          variantName: null,
           description: 'Other charges',
           quantity: '1',
           rate: String(otherChargesValue),
@@ -1345,7 +1349,7 @@ export const NewInvoiceModal: React.FC<{
                             >
                               {variants.map(v => (
                                 <option key={v.id} value={String(v.id)}>
-                                  {v.variantName} ({fmt(v.salesPrice > 0 ? v.salesPrice : catItem.price)})
+                                  {v.variantName} ({fmt(v.salesPrice > 0 ? v.salesPrice : catItem?.price ?? 0)})
                                 </option>
                               ))}
                             </select>

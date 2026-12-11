@@ -533,7 +533,7 @@ export const InventoryView: React.FC = () => {
       commercialApi
         .getInventoryItem(bid)
         .then(res => {
-          const serverBase = mapApiBomRows(res?.bomComponents || []);
+          const serverBase = mapApiBomRows(res?.bom || []);
           const nextMap: Record<string, BomComponent[]> = { base: serverBase };
           const serverVariants: ItemVariant[] = Array.isArray(res?.variants)
             ? res.variants.map((v: any) => {
