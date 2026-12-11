@@ -1,4 +1,14 @@
+packages:
+  - '.'
+
+# Build scripts approved for dependencies (pnpm 10+ uses allowBuilds;
+# onlyBuiltDependencies keeps pnpm 9 — used in CI — consistent).
+onlyBuiltDependencies:
+  - '@google/genai'
+  - esbuild
+  - protobufjs
+
 allowBuilds:
-  '@google/genai': set this to true or false
-  esbuild: set this to true or false
-  protobufjs: set this to true or false
+  '@google/genai': true
+  esbuild: true
+  protobufjs: true
