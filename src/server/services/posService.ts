@@ -39,6 +39,8 @@ import {
   interpolateTemplate,
   resolveSmartOpsAccounts,
 } from './smartOpsService.ts';
+import { getCompanyCountryContext } from './whatsappDeliveryService.ts';
+import { normalizePhoneToInternational } from '../../shared/whatsapp.ts';
 import { releaseReservation } from './referralBudgetService.ts';
 import { reverseReferralReward } from './referralReversalService.ts';
 import { serializeTerms } from './referralConfigService.ts';
@@ -160,11 +162,15 @@ export async function getPosCatalogAndOrders(tx: Transaction, companyId: number)
       ),
       tx.query<any>(
         `SELECT po.*, c.company_name AS customer_name, c.phone AS customer_phone,
-                i.invoice_number, a.code AS deposit_account_code, a.name AS deposit_account_name
+                i.invoice_number, a.code AS deposit_account_code, a.name AS deposit_account_name,
+                COALESCE(NULLIF(cu.display_name, ''), cu.username, NULLIF(su.display_name, ''), su.username) AS cashier_name
            FROM pos_orders po
            JOIN customers c ON c.company_id = po.company_id AND c.id = po.customer_id
            JOIN invoices i ON i.company_id = po.company_id AND i.id = po.invoice_id
            LEFT JOIN accounts a ON a.company_id = po.company_id AND a.id = po.deposit_to_account_id
+           LEFT JOIN users cu ON cu.id = po.created_by
+           LEFT JOIN pos_shifts ps ON ps.company_id = po.company_id AND ps.id = po.shift_id
+           LEFT JOIN users su ON su.id = ps.cashier_id
           WHERE po.company_id = $1
           ORDER BY po.created_at DESC, po.id DESC
           LIMIT 50`,
@@ -212,6 +218,34 @@ export async function getPosCatalogAndOrders(tx: Transaction, companyId: number)
         referenceNumber: t.reference_number || null,
       });
       tendersByOrder.set(oid, list);
+    }
+  }
+
+  // Real sold lines (item descriptions) so receipts can itemise the sale
+  // instead of printing a single synthetic "POS Counter Sale" line.
+  const linesByInvoice = new Map<number, any[]>();
+  const invoiceIds = [...new Set(ordersRes.rows.map(o => Number(o.invoice_id)))];
+  if (invoiceIds.length > 0) {
+    const lRes = await tx.query<any>(
+      `SELECT il.invoice_id, il.description, il.variant_name,
+              il.quantity::text AS quantity, il.rate::text AS rate, il.amount::text AS amount
+         FROM invoice_lines il
+        WHERE il.company_id = $1 AND il.invoice_id = ANY($2::BIGINT[])
+        ORDER BY il.invoice_id, il.line_order ASC`,
+      [companyId, invoiceIds]
+    );
+    for (const l of lRes.rows) {
+      const key = Number(l.invoice_id);
+      const desc = String(l.description || '').trim();
+      const variant = String(l.variant_name || '').trim();
+      const list = linesByInvoice.get(key) ?? [];
+      list.push({
+        desc: variant && desc && !desc.includes(variant) ? `${desc} — ${variant}` : desc,
+        qty: Number(l.quantity),
+        price: toMoneyNumber(parseDecimal4(l.rate)),
+        total: toMoneyNumber(parseDecimal4(l.amount)),
+      });
+      linesByInvoice.set(key, list);
     }
   }
 
@@ -288,6 +322,7 @@ export async function getPosCatalogAndOrders(tx: Transaction, companyId: number)
       customerId: Number(o.customer_id),
       customerName: o.customer_name,
       customerPhone: o.customer_phone || '',
+      cashierName: o.cashier_name || '',
       orderDate: String(o.order_date).slice(0, 10),
       grossSubtotal: toMoneyNumber(parseDecimal4(o.gross_subtotal)),
       promoCode: o.promo_code || null,
@@ -306,6 +341,7 @@ export async function getPosCatalogAndOrders(tx: Transaction, companyId: number)
       status: o.status,
       notes: o.notes || '',
       tenders: tendersByOrder.get(Number(o.id)) ?? [],
+      lines: linesByInvoice.get(Number(o.invoice_id)) ?? [],
       createdAt: o.created_at,
     })),
   };
@@ -1096,19 +1132,22 @@ export async function checkoutPosOrder(
         receiptNumber,
         total: `${rule.currency_symbol || 'K'} ${toMoneyNumber(pricing.total4).toFixed(2)}`,
       });
+      const countryCtx = await getCompanyCountryContext(tx, companyId);
+      const normPhone = normalizePhoneToInternational(customer.phone, countryCtx);
+      const normalizedRecipient = normPhone.ok ? normPhone.e164 : customer.phone;
       await tx.query(
         `INSERT INTO marketing_messages (
            company_id, rule_id, customer_id, recipient_name, recipient_phone,
            channel, rendered_body, whatsapp_url, status, pos_order_id, sent_at
-         ) VALUES ($1, $2, $3, $4, $5, 'whatsapp', $6, $7, 'sent', $8, NOW())`,
+         ) VALUES ($1, $2, $3, $4, $5, 'whatsapp', $6, $7, 'queued', $8, NULL)`,
         [
           companyId,
           Number(rule.id),
           customerId,
           customer.company_name,
-          customer.phone,
+          normalizedRecipient,
           rendered,
-          buildWhatsAppUrl(customer.phone, rendered),
+          buildWhatsAppUrl(normalizedRecipient, rendered, countryCtx),
           posOrderId,
         ]
       );

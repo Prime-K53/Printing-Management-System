@@ -51,6 +51,15 @@ import {
   paginationIdentity,
 } from "./documentPagination.tsx";
 import {
+  resolveIssuerIdentity,
+  buildConfiguredFooterContactLine,
+  resolveDocumentCurrency,
+  resolveRecipientIdentity,
+  toFiniteMoney,
+  formatMoneyAmount,
+  formatRateLabel,
+} from "./documentIdentity.ts";
+import {
   formatQuickPhotocopyPriceLabel,
   formatQuickPhotocopyQty,
   getQuickPhotocopyLineDisplay,
@@ -575,34 +584,33 @@ const fitFontSize = (
   return Math.floor(exact * 20) / 20;
 };
 
-const normalizeCompanyIdentity = (config?: CompanyConfig | null) => {
-  const companyName = pickFirstText(config?.companyName, "Prime ERP");
-  const companyAddress = buildCompanyAddress(config);
-  const rawPhone = pickFirstText(config?.phone);
-  const formattedPhone = rawPhone.replace(
-    /(\+265\s?\d{3}\s?\d{3}\s?\d{3})(?=\+265)/g,
-    "$1 | ",
+const normalizeCompanyIdentity = (
+  config?: CompanyConfig | null,
+  docSnapshot?: Record<string, unknown> | null,
+) => {
+  const issuer = resolveIssuerIdentity(
+    config,
+    (docSnapshot as Record<string, any>) || null,
   );
-  const companyEmail = pickFirstText(config?.email);
-  const website = pickFirstText(
-    (config as any)?.website,
-    (config as any)?.companyWebsite,
-  );
+  const companyName = issuer.companyName || "Prime ERP";
+  const rawPhone = pickFirstText(config?.phone, issuer.phone);
   return {
     companyName,
-    companyAddress,
+    legalName: issuer.legalName,
+    taxId: issuer.taxId,
+    companyAddress: issuer.address,
     rawPhone,
-    formattedPhone,
-    companyPhone: formattedPhone || rawPhone,
-    companyEmail,
-    website,
+    formattedPhone: issuer.phone,
+    companyPhone: issuer.phone,
+    companyEmail: issuer.email,
+    website: issuer.website,
   };
 };
 
 const resolveFooterText = (
   config: CompanyConfig | null | undefined,
-  paymentTermsLabel: string,
-  showPaymentTerms: boolean,
+  _paymentTermsLabel: string,
+  _showPaymentTerms: boolean,
 ) => {
   const configuredFooter = pickFirstText(
     config?.footer,
@@ -612,12 +620,13 @@ const resolveFooterText = (
   if (configuredFooter) {
     return configuredFooter;
   }
-  return "This is a computer-generated document. Scan QR Code to Verify. For enquiries contact";
+  return "This is a computer-generated document. Scan QR Code to Verify.";
 };
 
-const buildFooterContactLine = (_config?: CompanyConfig | null) => {
-  return "Prime Printing Service, Along M5 Road, Mtakataka, Phone +265 992 528 222,";
-};
+const buildFooterContactLine = (
+  config?: CompanyConfig | null,
+  docSnapshot?: Record<string, unknown> | null,
+) => buildConfiguredFooterContactLine(config, (docSnapshot as Record<string, any>) || null);
 
 /**
  * Narrow an untyped payload field to the status types the cancellation check
@@ -668,6 +677,9 @@ import { PortalCopyWatermark } from "./PortalCopyWatermark.tsx";
 interface DocProps {
   type:
     | "INVOICE"
+    | "BILL"
+    | "CREDIT_MEMO"
+    | "SALES_RECEIPT"
     | "WORK_ORDER"
     | "PO"
     | "DELIVERY_NOTE"
@@ -742,7 +754,9 @@ const SecurityFooter = ({
   const shortCompany =
     displayCompany.replace(/\s+(Service|Services)$/i, "").trim() ||
     displayCompany;
-  const titleColor = "#000";
+  const isUnverifiableDraft =
+    String(data?.qrSecurityStatus || "").trim() === "UNVERIFIABLE_OFFLINE_DRAFT" ||
+    !String(data?.verificationToken || "").trim();
 
   const subRow = (
     <View
@@ -758,7 +772,7 @@ const SecurityFooter = ({
           width: 12,
           height: 12,
           borderRadius: 6,
-          backgroundColor: monoInk(mode, "#10b981"),
+          backgroundColor: monoInk(mode, isUnverifiableDraft ? "#d97706" : "#10b981"),
           alignItems: "center",
           justifyContent: "center",
         }}
@@ -779,10 +793,10 @@ const SecurityFooter = ({
         style={{
           fontSize: 8.5 * fontScale,
           fontWeight: "bold",
-          color: monoText(mode, "#2563eb"),
+          color: monoText(mode, isUnverifiableDraft ? "#b45309" : "#2563eb"),
         }}
       >
-        Digitally generated
+        {isUnverifiableDraft ? "Offline draft" : "Digitally generated"}
       </Text>
       <Text
         style={{ fontSize: 8.5 * fontScale, color: monoText(mode, "#64748b") }}
@@ -793,14 +807,17 @@ const SecurityFooter = ({
         style={{
           fontSize: 8.5 * fontScale,
           fontWeight: "bold",
-          color: monoText(mode, "#059669"),
+          color: monoText(mode, isUnverifiableDraft ? "#b45309" : "#059669"),
         }}
       >
-        Verification available online
+        {isUnverifiableDraft
+          ? "Not machine-verifiable"
+          : "Verification available online"}
       </Text>
     </View>
   );
 
+  const contactSuffix = String(legalFooterLine2 || "").trim();
   const bodyCopy = (
     <Text
       style={{
@@ -810,10 +827,10 @@ const SecurityFooter = ({
         lineHeight: 1.45,
       }}
     >
-      This is an official {shortCompany} document. It was electronically
-      generated and is valid without a handwritten signature. Scan the QR code
-      to verify the document&apos;s authenticity and confirm its current record.
-      or contact us on +265 992 528 222
+      {isUnverifiableDraft
+        ? `This is an unregistered offline draft preview for ${shortCompany}. It has not been issued a persistent verification token and cannot be verified online.`
+        : `This is an official ${shortCompany} document. It was electronically generated and is valid without a handwritten signature. Scan the QR code to verify the document's authenticity and confirm its current record.`}
+      {contactSuffix ? ` Contact: ${contactSuffix}` : ""}
     </Text>
   );
 
@@ -921,15 +938,14 @@ const CleanInvoiceTemplate = ({
   // Company Details
   const {
     companyName,
+    legalName,
+    taxId: companyTaxId,
     companyAddress,
     formattedPhone,
     companyPhone,
     companyEmail,
-  } = normalizeCompanyIdentity(config);
-  const currency =
-    config?.currencySymbol ||
-    currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-    "K";
+  } = normalizeCompanyIdentity(config, dataAny);
+  const currency = resolveDocumentCurrency(dataAny, config);
 
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const accentColor = templateSettings.accentColor || "#5a9e96";
@@ -938,85 +954,65 @@ const CleanInvoiceTemplate = ({
   if (type === "QUOTATION") docTitle = "QUOTATION";
   else if (type === "ORDER" || type === "SALES_ORDER") docTitle = "SALES ORDER";
   else if (type === "PO") docTitle = "PURCHASE ORDER";
+  else if (type === "BILL") docTitle = "SUPPLIER BILL";
+  else if (type === "CREDIT_MEMO") docTitle = "CREDIT MEMO";
+  else if (type === "SALES_RECEIPT") docTitle = "SALES RECEIPT";
+  else if (type === "EXAMINATION_INVOICE") docTitle = "EXAMINATION INVOICE";
   else if (type === "SUBSCRIPTION") docTitle = "RECURRING INVOICE";
 
   const pod = dataAny.proofOfDelivery as Record<string, unknown> | undefined;
 
-  // Invoice Details
+  // Document Details
   const invoiceNumber = String(
     dataAny.invoiceNumber ||
+      dataAny.billNumber ||
+      dataAny.creditNumber ||
       dataAny.orderNumber ||
       dataAny.number ||
       dataAny.quotationNumber ||
-      new Date().getTime(),
-  );
-  const invoiceDate = String(dataAny.date || new Date().toLocaleDateString());
+      "",
+  ).trim() || "DOC-DRAFT";
+  const invoiceDate = String(dataAny.date || "").trim();
   const dueDate = dataAny.dueDate ? String(dataAny.dueDate) : undefined;
 
   const docTitleForMeta = `${docTitle} ${invoiceNumber}`;
 
-  // Recipient Details
-  const resolvedRecipientName = String(
-    dataAny.clientName ||
-      dataAny.customerName ||
-      dataAny.customer_name ||
-      dataAny.schoolName ||
-      dataAny.school_name ||
-      dataAny.recipientName ||
-      dataAny.recipient_name ||
-      dataAny.vendorName ||
-      dataAny.vendor_name ||
-      dataAny.supplierName ||
-      dataAny.supplier_name ||
-      pod?.receivedBy ||
-      dataAny.receivedBy ||
-      "",
-  ).trim();
-  const resolvedRecipientAddress = String(
-    dataAny.address ||
-      dataAny.customerAddress ||
-      dataAny.customer_address ||
-      dataAny.billingAddress ||
-      dataAny.billing_address ||
-      dataAny.shippingAddress ||
-      dataAny.shipping_address ||
-      dataAny.schoolAddress ||
-      dataAny.school_address ||
-      dataAny.vendorAddress ||
-      dataAny.vendor_address ||
-      dataAny.supplierAddress ||
-      dataAny.supplier_address ||
-      pod?.address ||
-      pod?.deliveryLocation ||
-      "",
-  ).trim();
-  const resolvedRecipientPhone = formatPhone(
-    String(
-      dataAny.phone ||
-        dataAny.customerPhone ||
-        dataAny.customer_phone ||
-        dataAny.schoolPhone ||
-        dataAny.school_phone ||
-        dataAny.vendorPhone ||
-        dataAny.vendor_phone ||
-        dataAny.supplierPhone ||
-        dataAny.supplier_phone ||
-        dataAny.recipientPhone ||
-        dataAny.recipient_phone ||
-        pod?.receiverPhone ||
-        pod?.recipientPhone ||
-        pod?.phone ||
-        "",
-    ).trim(),
-  );
+  // Recipient Details (strictly from counterparty/recipient fields)
+  const recipientIdentity = resolveRecipientIdentity(dataAny);
+  const resolvedRecipientName =
+    recipientIdentity.name ||
+    String(pod?.receivedBy || dataAny.receivedBy || "").trim();
+  const resolvedRecipientAddress =
+    recipientIdentity.address ||
+    String(pod?.address || pod?.deliveryLocation || "").trim();
+  const resolvedRecipientPhoneRaw =
+    recipientIdentity.phone ||
+    String(pod?.receiverPhone || pod?.recipientPhone || pod?.phone || "").trim();
+  const resolvedRecipientPhone = resolvedRecipientPhoneRaw
+    ? formatPhone(resolvedRecipientPhoneRaw)
+    : "";
+  const resolvedRecipientEmail = recipientIdentity.email;
+  const recipientSectionLabel =
+    type === "PO" || type === "BILL"
+      ? "Vendor / Supplier"
+      : type === "CREDIT_MEMO"
+        ? "Credit To"
+        : "Bill To";
 
-  // Financials
+  // Financials (preserve explicit zeros and persisted taxAmount/balanceDue)
   const items = (dataAny.items || []) as Array<Record<string, unknown>>;
-  const subtotal = Number(dataAny.subtotal) || 0;
-  const amountPaid = Number(dataAny.amountPaid) || 0;
-  const totalAmount = Number(dataAny.totalAmount) || subtotal;
-  const tax = Number(dataAny.tax) || 0;
-  const discount = Number(dataAny.discount) || 0;
+  const subtotal = toFiniteMoney(dataAny.subtotal, 0);
+  const amountPaid = toFiniteMoney(dataAny.amountPaid, 0);
+  const tax = toFiniteMoney(dataAny.taxAmount ?? dataAny.tax, 0);
+  const taxRateText = formatRateLabel(dataAny.taxRate);
+  const discount = toFiniteMoney(dataAny.discount, 0);
+  const rawTotal = dataAny.totalAmount ?? dataAny.total;
+  const totalAmount =
+    rawTotal !== undefined && rawTotal !== null && String(rawTotal).trim() !== ""
+      ? toFiniteMoney(rawTotal, 0)
+      : Math.max(0, subtotal - discount + tax);
+  const showPaymentSummary =
+    type !== "QUOTATION" && type !== "PO";
   const discountPercentage =
     discount > 0 && subtotal > 0
       ? Number(((discount / subtotal) * 100).toFixed(2))
@@ -1032,7 +1028,7 @@ const CleanInvoiceTemplate = ({
   const resolvedWalletBalance = Number(dataAny.walletBalance || 0);
   const resolvedOutstandingBalance = Math.max(
     0,
-    Number(dataAny.totalAmount || 0) - Number(dataAny.amountPaid || 0),
+    totalAmount - amountPaid,
   );
 
   const showPaymentTerms = templateSettings.showPaymentTerms;
@@ -1045,7 +1041,7 @@ const CleanInvoiceTemplate = ({
     paymentTermsLabel,
     showPaymentTerms,
   );
-  const legalFooterLine2 = buildFooterContactLine(config);
+  const legalFooterLine2 = buildFooterContactLine(config, dataAny);
 
   const renderRow = (item: any, i: number) => {
     const isService =
@@ -1174,6 +1170,7 @@ const CleanInvoiceTemplate = ({
   };
 
   const isCancelled = isCancelledStatus(readStatus(dataAny.status), dataAny);
+  const paginatedClean = isPaginatedDocumentType(type);
 
   return (
     <Document title={docTitleForMeta} author={companyName}>
@@ -1187,6 +1184,13 @@ const CleanInvoiceTemplate = ({
       >
         {channel === "portal" && <PortalCopyWatermark colorMode={mode} />}
         {isCancelled && <CancelledWatermark colorMode={mode} />}
+        {paginatedClean && (
+          <PaginationFurniture
+            colorMode={mode}
+            identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
+            companyName={companyName}
+          />
+        )}
         {/* Header */}
         <View
           style={{
@@ -1211,6 +1215,17 @@ const CleanInvoiceTemplate = ({
                 }}
               >
                 {companyName}
+              </Text>
+            )}
+            {!!legalName && (
+              <Text
+                style={{
+                  fontSize: 8.5 * fontScale,
+                  color: monoText(mode, "#475569"),
+                  marginBottom: 2,
+                }}
+              >
+                {legalName}
               </Text>
             )}
             {!!companyAddress && (
@@ -1244,6 +1259,17 @@ const CleanInvoiceTemplate = ({
                 }}
               >
                 {companyEmail}
+              </Text>
+            )}
+            {!!companyTaxId && (
+              <Text
+                style={{
+                  fontSize: 8.5 * fontScale,
+                  color: monoText(mode, "#64748b"),
+                  marginTop: 2,
+                }}
+              >
+                Tax ID / TPIN: {companyTaxId}
               </Text>
             )}
           </View>
@@ -1284,18 +1310,54 @@ const CleanInvoiceTemplate = ({
                 letterSpacing: 1,
               }}
             >
-              Bill To
+              {recipientSectionLabel}
             </Text>
-            <Text
-              style={{
-                fontSize: 11 * fontScale,
-                fontWeight: "bold",
-                color: monoText(mode, "#1e293b"),
-                marginBottom: 4,
-              }}
-            >
-              {resolvedRecipientName || "N/A"}
-            </Text>
+            {!!resolvedRecipientName && (
+              <Text
+                style={{
+                  fontSize: 11 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#1e293b"),
+                  marginBottom: 4,
+                }}
+              >
+                {resolvedRecipientName}
+              </Text>
+            )}
+            {!!recipientIdentity.departmentLabel && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#334155"),
+                  marginBottom: 2,
+                }}
+              >
+                Department: {recipientIdentity.departmentLabel}
+              </Text>
+            )}
+            {!!recipientIdentity.parentSchoolLabel && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#475569"),
+                  marginBottom: 2,
+                }}
+              >
+                Institution: {recipientIdentity.parentSchoolLabel}
+              </Text>
+            )}
+            {!!recipientIdentity.accountCode && (
+              <Text
+                style={{
+                  fontSize: 9 * fontScale,
+                  color: monoText(mode, "#64748b"),
+                  marginBottom: 2,
+                }}
+              >
+                Account #: {recipientIdentity.accountCode}
+              </Text>
+            )}
             {!!resolvedRecipientAddress && (
               <Text
                 style={{
@@ -1316,6 +1378,28 @@ const CleanInvoiceTemplate = ({
                 }}
               >
                 {resolvedRecipientPhone}
+              </Text>
+            )}
+            {!!resolvedRecipientEmail && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#475569"),
+                  marginTop: 2,
+                }}
+              >
+                {resolvedRecipientEmail}
+              </Text>
+            )}
+            {!!recipientIdentity.taxId && (
+              <Text
+                style={{
+                  fontSize: 9 * fontScale,
+                  color: monoText(mode, "#64748b"),
+                  marginTop: 2,
+                }}
+              >
+                Tax ID: {recipientIdentity.taxId}
               </Text>
             )}
           </View>
@@ -1511,10 +1595,7 @@ const CleanInvoiceTemplate = ({
                     textAlign: "right",
                   }}
                 >
-                  {currency}{" "}
-                  {subtotal.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                  })}
+                  {currency} {formatMoneyAmount(subtotal)}
                 </Text>
               </View>
               {discount > 0 && (
@@ -1550,7 +1631,7 @@ const CleanInvoiceTemplate = ({
                       color: monoText(mode, "#475569"),
                     }}
                   >
-                    Tax
+                    {taxRateText ? `Tax (${taxRateText})` : "Tax"}
                   </Text>
                   <Text
                     style={{
@@ -1561,8 +1642,7 @@ const CleanInvoiceTemplate = ({
                       textAlign: "right",
                     }}
                   >
-                    {currency}{" "}
-                    {tax.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    {currency} {formatMoneyAmount(tax)}
                   </Text>
                 </View>
               )}
@@ -1589,86 +1669,41 @@ const CleanInvoiceTemplate = ({
                       textAlign: "right",
                     }}
                   >
-                    {currency}{" "}
-                    {Number(dataAny.roundingDifference).toLocaleString(
-                      "en-US",
-                      { minimumFractionDigits: 2 },
-                    )}
+                    {currency} {formatMoneyAmount(dataAny.roundingDifference)}
                   </Text>
                 </View>
               ) : null}
-              {(
-                <View
+              <View
+                style={{
+                  flexDirection: "row",
+                  paddingVertical: 8,
+                  backgroundColor: monoFill(mode, accentColor + "15"),
+                  marginTop: 8,
+                  borderRadius: 4,
+                  paddingHorizontal: 8,
+                }}
+              >
+                <Text
                   style={{
-                    flexDirection: "row",
-                    paddingVertical: 4,
-                    marginTop: 4,
-                    borderTopWidth: 1,
-                    borderColor: monoLine(mode, "#e2e8f0"),
-                    paddingTop: 8,
+                    flex: 1,
+                    fontSize: 11 * fontScale,
+                    fontWeight: "bold",
+                    color: monoText(mode, accentColor),
                   }}
                 >
-                  <Text
-                    style={{
-                      flex: 1,
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#475569"),
-                    }}
-                  >
-                    Amount Paid
-                  </Text>
-                  <Text
-                    style={{
-                      flex: 1,
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#1e293b"),
-                      fontWeight: "bold",
-                      textAlign: "right",
-                    }}
-                  >
-                    {currency}{" "}
-                    {amountPaid.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
-              )}
-              {(
-                <View
+                  Total Order Amount
+                </Text>
+                <Text
                   style={{
-                    flexDirection: "row",
-                    paddingVertical: 8,
-                    backgroundColor: monoFill(mode, accentColor + "15"),
-                    marginTop: 8,
-                    borderRadius: 4,
-                    paddingHorizontal: 8,
+                    fontSize: 11 * fontScale,
+                    fontWeight: "bold",
+                    color: monoText(mode, accentColor),
+                    textAlign: "right",
                   }}
                 >
-                  <Text
-                    style={{
-                      flex: 1,
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
-                    }}
-                  >
-                    Balance Due
-                  </Text>
-                  <Text
-                    style={{
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
-                      textAlign: "right",
-                    }}
-                  >
-                    {currency}{" "}
-                    {(totalAmount - amountPaid).toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
-              )}
+                  {currency} {formatMoneyAmount(totalAmount)}
+                </Text>
+              </View>
             </View>
           </View>
         ) : (
@@ -1728,10 +1763,7 @@ const CleanInvoiceTemplate = ({
                     textAlign: "right",
                   }}
                 >
-                  {currency}{" "}
-                  {subtotal.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                  })}
+                  {currency} {formatMoneyAmount(subtotal)}
                 </Text>
               </View>
               {discount > 0 && (
@@ -1767,7 +1799,7 @@ const CleanInvoiceTemplate = ({
                       color: monoText(mode, "#475569"),
                     }}
                   >
-                    Tax
+                    {taxRateText ? `Tax (${taxRateText})` : "Tax"}
                   </Text>
                   <Text
                     style={{
@@ -1778,8 +1810,7 @@ const CleanInvoiceTemplate = ({
                       textAlign: "right",
                     }}
                   >
-                    {currency}{" "}
-                    {tax.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                    {currency} {formatMoneyAmount(tax)}
                   </Text>
                 </View>
               )}
@@ -1806,129 +1837,114 @@ const CleanInvoiceTemplate = ({
                       textAlign: "right",
                     }}
                   >
-                    {currency}{" "}
-                    {Number(dataAny.roundingDifference).toLocaleString(
-                      "en-US",
-                      { minimumFractionDigits: 2 },
-                    )}
+                    {currency} {formatMoneyAmount(dataAny.roundingDifference)}
                   </Text>
                 </View>
               ) : null}
 
-              {type !== "INVOICE" &&
-                type !== "ORDER" &&
-                type !== "QUOTATION" &&
-                type !== "SUBSCRIPTION" && (
-                  <View
-                    style={{
-                      alignSelf: "flex-end",
-                      width: 220,
-                      flexDirection: "row",
-                      justifyContent: "space-between",
-                      paddingVertical: 6,
-                      borderTopWidth: 1,
-                      borderColor: monoLine(mode, "#e2e8f0"),
-                      marginTop: 4,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11 * fontScale,
-                        fontWeight: "bold",
-                        color: monoText(mode, "#1e293b"),
-                      }}
-                    >
-                      Total Amount
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 11 * fontScale,
-                        fontWeight: "bold",
-                        color: monoText(mode, "#1e293b"),
-                        textAlign: "right",
-                      }}
-                    >
-                      {currency}{" "}
-                      {totalAmount.toLocaleString("en-US", {
-                        minimumFractionDigits: 2,
-                      })}
-                    </Text>
-                  </View>
-                )}
-
-              {(
+              {type !== "SUBSCRIPTION" && (
                 <View
                   style={{
                     flexDirection: "row",
-                    paddingVertical: 4,
-                    marginTop: type === "INVOICE" || type === "ORDER" ? 4 : 0,
-                    borderTopWidth:
-                      type === "INVOICE" || type === "ORDER" ? 1 : 0,
+                    justifyContent: "space-between",
+                    paddingVertical: 6,
+                    borderTopWidth: 1,
                     borderColor: monoLine(mode, "#e2e8f0"),
-                    paddingTop: type === "INVOICE" || type === "ORDER" ? 8 : 4,
+                    marginTop: 4,
                   }}
                 >
                   <Text
                     style={{
                       flex: 1,
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#475569"),
+                      flexShrink: 0,
+                      fontSize: 11 * fontScale,
+                      fontWeight: "bold",
+                      color: monoText(mode, "#1e293b"),
                     }}
                   >
-                    Amount Paid
+                    {type === "QUOTATION"
+                      ? "Quoted Amount"
+                      : type === "CREDIT_MEMO"
+                        ? "Credit Total"
+                        : "Total Amount"}
                   </Text>
                   <Text
                     style={{
-                      flex: 1,
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#1e293b"),
+                      fontSize: 11 * fontScale,
                       fontWeight: "bold",
+                      color: monoText(mode, "#1e293b"),
                       textAlign: "right",
                     }}
                   >
-                    {currency}{" "}
-                    {amountPaid.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                    })}
+                    {currency} {formatMoneyAmount(totalAmount)}
                   </Text>
                 </View>
               )}
 
-              {(
-                <View
-                  style={{
-                    flexDirection: "row",
-                    paddingVertical: 8,
-                    backgroundColor: monoFill(mode, accentColor + "15"),
-                    marginTop: 8,
-                    borderRadius: 4,
-                    paddingHorizontal: 8,
-                  }}
-                >
-                  <Text
+              {showPaymentSummary && type !== "SUBSCRIPTION" && (
+                <>
+                  <View
                     style={{
-                      flex: 1,
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
+                      flexDirection: "row",
+                      paddingVertical: 4,
+                      marginTop: 4,
+                      paddingTop: 4,
                     }}
                   >
-                    Balance Due
-                  </Text>
-                  <Text
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 10 * fontScale,
+                        color: monoText(mode, "#475569"),
+                      }}
+                    >
+                      Amount Paid
+                    </Text>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 10 * fontScale,
+                        color: monoText(mode, "#1e293b"),
+                        fontWeight: "bold",
+                        textAlign: "right",
+                      }}
+                    >
+                      {currency} {formatMoneyAmount(amountPaid)}
+                    </Text>
+                  </View>
+
+                  <View
                     style={{
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
-                      textAlign: "right",
+                      flexDirection: "row",
+                      paddingVertical: 8,
+                      backgroundColor: monoFill(mode, accentColor + "15"),
+                      marginTop: 8,
+                      borderRadius: 4,
+                      paddingHorizontal: 8,
                     }}
                   >
-                    {currency}{" "}
-                    {(totalAmount - amountPaid).toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, accentColor),
+                      }}
+                    >
+                      Balance Due
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, accentColor),
+                        textAlign: "right",
+                      }}
+                    >
+                      {currency} {formatMoneyAmount(Math.max(0, totalAmount - amountPaid))}
+                    </Text>
+                  </View>
+                </>
               )}
 
               {type === "SUBSCRIPTION" && (
@@ -2073,12 +2089,15 @@ const ModernInvoiceTemplate = ({
   const fontScale = templateSettings.bodyFontSize / 12;
 
   // Company Details
-  const { companyName, companyPhone, companyEmail } =
-    normalizeCompanyIdentity(config);
-  const currency =
-    config?.currencySymbol ||
-    currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-    "K";
+  const {
+    companyName,
+    legalName,
+    taxId: companyTaxId,
+    companyAddress,
+    companyPhone,
+    companyEmail,
+  } = normalizeCompanyIdentity(config, dataAny);
+  const currency = resolveDocumentCurrency(dataAny, config);
 
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const accentColor = templateSettings.accentColor || "#739F99";
@@ -2088,8 +2107,12 @@ const ModernInvoiceTemplate = ({
   if (type === "QUOTATION") docTitle = "Quotation Document";
   else if (type === "ORDER" || type === "SALES_ORDER") docTitle = "Sales Order";
   else if (type === "PO") docTitle = "Purchase Order";
+  else if (type === "BILL") docTitle = "Supplier Bill";
+  else if (type === "CREDIT_MEMO") docTitle = "Credit Memo";
+  else if (type === "SALES_RECEIPT") docTitle = "Sales Receipt";
+  else if (type === "EXAMINATION_INVOICE") docTitle = "Examination Invoice";
   else if (type === "SUBSCRIPTION") docTitle = "Recurring Invoice";
-  else if (type === "INVOICE") docTitle = "Invoice Service";
+  else if (type === "INVOICE") docTitle = "Invoice";
   else {
     const titleCased = type
       .toLowerCase()
@@ -2105,80 +2128,55 @@ const ModernInvoiceTemplate = ({
 
   const pod = dataAny.proofOfDelivery as Record<string, unknown> | undefined;
 
-  // Invoice Details
+  // Document Details
   const invoiceNumber = String(
     dataAny.invoiceNumber ||
+      dataAny.billNumber ||
+      dataAny.creditNumber ||
       dataAny.orderNumber ||
       dataAny.number ||
       dataAny.quotationNumber ||
-      new Date().getTime(),
-  );
-  const invoiceDate = String(dataAny.date || new Date().toLocaleDateString());
+      "",
+  ).trim() || "DOC-DRAFT";
+  const invoiceDate = String(dataAny.date || "").trim();
 
   const docTitleForMeta = `${docTitle} ${invoiceNumber}`;
 
-  // Recipient Details
-  const resolvedRecipientName = String(
-    dataAny.clientName ||
-      dataAny.customerName ||
-      dataAny.customer_name ||
-      dataAny.schoolName ||
-      dataAny.school_name ||
-      dataAny.recipientName ||
-      dataAny.recipient_name ||
-      dataAny.vendorName ||
-      dataAny.vendor_name ||
-      dataAny.supplierName ||
-      dataAny.supplier_name ||
-      pod?.receivedBy ||
-      dataAny.receivedBy ||
-      "",
-  ).trim();
-  const resolvedRecipientAddress = String(
-    dataAny.address ||
-      dataAny.customerAddress ||
-      dataAny.customer_address ||
-      dataAny.billingAddress ||
-      dataAny.billing_address ||
-      dataAny.shippingAddress ||
-      dataAny.shipping_address ||
-      dataAny.schoolAddress ||
-      dataAny.school_address ||
-      dataAny.vendorAddress ||
-      dataAny.vendor_address ||
-      dataAny.supplierAddress ||
-      dataAny.supplier_address ||
-      pod?.address ||
-      pod?.deliveryLocation ||
-      "",
-  ).trim();
-  const resolvedRecipientPhone = formatPhone(
-    String(
-      dataAny.phone ||
-        dataAny.customerPhone ||
-        dataAny.customer_phone ||
-        dataAny.schoolPhone ||
-        dataAny.school_phone ||
-        dataAny.vendorPhone ||
-        dataAny.vendor_phone ||
-        dataAny.supplierPhone ||
-        dataAny.supplier_phone ||
-        dataAny.recipientPhone ||
-        dataAny.recipient_phone ||
-        pod?.receiverPhone ||
-        pod?.recipientPhone ||
-        pod?.phone ||
-        "",
-    ).trim(),
-  );
+  // Recipient Details (strictly from counterparty/recipient fields)
+  const recipientIdentity = resolveRecipientIdentity(dataAny);
+  const resolvedRecipientName =
+    recipientIdentity.name ||
+    String(pod?.receivedBy || dataAny.receivedBy || "").trim();
+  const resolvedRecipientAddress =
+    recipientIdentity.address ||
+    String(pod?.address || pod?.deliveryLocation || "").trim();
+  const resolvedRecipientPhoneRaw =
+    recipientIdentity.phone ||
+    String(pod?.receiverPhone || pod?.recipientPhone || pod?.phone || "").trim();
+  const resolvedRecipientPhone = resolvedRecipientPhoneRaw
+    ? formatPhone(resolvedRecipientPhoneRaw)
+    : "";
+  const resolvedRecipientEmail = recipientIdentity.email;
+  const recipientSectionLabel =
+    type === "PO" || type === "BILL"
+      ? "VENDOR / SUPPLIER"
+      : type === "CREDIT_MEMO"
+        ? "CREDIT TO"
+        : "BILL TO";
 
   // Financials
   const items = (dataAny.items || []) as Array<Record<string, unknown>>;
-  const subtotal = Number(dataAny.subtotal) || 0;
-  const amountPaid = Number(dataAny.amountPaid) || 0;
-  const totalAmount = Number(dataAny.totalAmount) || subtotal;
-  const tax = Number(dataAny.tax) || 0;
-  const discount = Number(dataAny.discount) || 0;
+  const subtotal = toFiniteMoney(dataAny.subtotal, 0);
+  const amountPaid = toFiniteMoney(dataAny.amountPaid, 0);
+  const tax = toFiniteMoney(dataAny.taxAmount ?? dataAny.tax, 0);
+  const taxRateText = formatRateLabel(dataAny.taxRate);
+  const discount = toFiniteMoney(dataAny.discount, 0);
+  const rawTotal = dataAny.totalAmount ?? dataAny.total;
+  const totalAmount =
+    rawTotal !== undefined && rawTotal !== null && String(rawTotal).trim() !== ""
+      ? toFiniteMoney(rawTotal, 0)
+      : Math.max(0, subtotal - discount + tax);
+  const showPaymentSummary = type !== "QUOTATION" && type !== "PO";
   const discountPercentage =
     discount > 0 && subtotal > 0
       ? Number(((discount / subtotal) * 100).toFixed(2))
@@ -2195,15 +2193,21 @@ const ModernInvoiceTemplate = ({
   const showAccountSummary = templateSettings.showAccountSummary;
   const resolvedOutstandingBalance = Math.max(
     0,
-    Number(dataAny.totalAmount || 0) - Number(dataAny.amountPaid || 0),
+    totalAmount - amountPaid,
   );
   const outstandingDisplay =
     showInvoiceBalances && type === "INVOICE"
       ? resolvedOutstandingBalance
-      : totalAmount - amountPaid;
+      : Math.max(0, totalAmount - amountPaid);
   const paymentTermsLabel =
     String(dataAny.paymentTerms || "").trim() ||
     getDefaultPaymentTermsLabel(config);
+  const legalFooterLine1 = resolveFooterText(
+    config,
+    paymentTermsLabel,
+    templateSettings.showPaymentTerms,
+  );
+  const legalFooterLine2 = buildFooterContactLine(config, dataAny);
 
   const qrCodeDataUrl = resolvePdfQrCodeSource(
     String(dataAny.securityQrCodeDataUrl || ""),
@@ -2349,6 +2353,7 @@ const ModernInvoiceTemplate = ({
     readStatus(dataAny.paymentStatus) || readStatus(dataAny.status),
     dataAny,
   );
+  const paginatedModern = isPaginatedDocumentType(type);
 
   return (
     <Document title={docTitleForMeta} author={companyName}>
@@ -2357,12 +2362,20 @@ const ModernInvoiceTemplate = ({
         style={{
           paddingVertical: 45,
           paddingHorizontal: 40,
+          paddingBottom: 95,
           fontFamily: templateSettings.fontFamily,
           backgroundColor: "#FFFFFF",
         }}
       >
         {channel === "portal" && <PortalCopyWatermark colorMode={mode} />}
         {isCancelled && <CancelledWatermark colorMode={mode} />}
+        {paginatedModern && (
+          <PaginationFurniture
+            colorMode={mode}
+            identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
+            companyName={companyName}
+          />
+        )}
 
         {/* Centered Logo & Company Header */}
         <View style={{ alignItems: "center", marginBottom: 1.5 }}>
@@ -2469,6 +2482,38 @@ const ModernInvoiceTemplate = ({
                 COMPANY INFO
               </Text>
             </View>
+            <Text
+              style={{
+                fontSize: 11 * fontScale,
+                fontWeight: "bold",
+                color: monoText(mode, "#111111"),
+                marginBottom: 3,
+              }}
+            >
+              {companyName}
+            </Text>
+            {!!legalName && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#475569"),
+                  marginBottom: 2,
+                }}
+              >
+                {legalName}
+              </Text>
+            )}
+            {!!companyAddress && (
+              <Text
+                style={{
+                  fontSize: 10 * fontScale,
+                  color: monoText(mode, "#444444"),
+                  marginBottom: 3,
+                }}
+              >
+                {companyAddress}
+              </Text>
+            )}
             {!!companyPhone && (
               <Text
                 style={{
@@ -2489,6 +2534,30 @@ const ModernInvoiceTemplate = ({
                 }}
               >
                 {companyEmail}
+              </Text>
+            )}
+            {!!companyTaxId && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#475569"),
+                  marginBottom: 3,
+                }}
+              >
+                Tax ID / TPIN: {companyTaxId}
+              </Text>
+            )}
+            {!!dataAny.status && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, accentColor),
+                  marginTop: 4,
+                  textTransform: "uppercase",
+                }}
+              >
+                Status: {String(dataAny.status).toUpperCase()}
               </Text>
             )}
           </View>
@@ -2514,20 +2583,47 @@ const ModernInvoiceTemplate = ({
                   letterSpacing: 1,
                 }}
               >
-                BILL TO
+                {recipientSectionLabel}
               </Text>
             </View>
             <View style={{ alignItems: "flex-end" }}>
-              <Text
-                style={{
-                  fontSize: 12 * fontScale,
-                  fontWeight: "bold",
-                  color: monoText(mode, "#111111"),
-                  marginBottom: 4,
-                }}
-              >
-                {resolvedRecipientName}
-              </Text>
+              {!!resolvedRecipientName && (
+                <Text
+                  style={{
+                    fontSize: 12 * fontScale,
+                    fontWeight: "bold",
+                    color: monoText(mode, "#111111"),
+                    marginBottom: 4,
+                  }}
+                >
+                  {resolvedRecipientName}
+                </Text>
+              )}
+              {!!recipientIdentity.departmentLabel && (
+                <Text
+                  style={{
+                    fontSize: 9.5 * fontScale,
+                    fontWeight: "bold",
+                    color: monoText(mode, "#334155"),
+                    textAlign: "right",
+                    marginBottom: 2,
+                  }}
+                >
+                  Department: {recipientIdentity.departmentLabel}
+                </Text>
+              )}
+              {!!recipientIdentity.parentSchoolLabel && (
+                <Text
+                  style={{
+                    fontSize: 9.5 * fontScale,
+                    color: monoText(mode, "#475569"),
+                    textAlign: "right",
+                    marginBottom: 2,
+                  }}
+                >
+                  Institution: {recipientIdentity.parentSchoolLabel}
+                </Text>
+              )}
               {!!resolvedRecipientAddress && (
                 <Text
                   style={{
@@ -2550,6 +2646,30 @@ const ModernInvoiceTemplate = ({
                   }}
                 >
                   {resolvedRecipientPhone}
+                </Text>
+              )}
+              {!!resolvedRecipientEmail && (
+                <Text
+                  style={{
+                    fontSize: 9.5 * fontScale,
+                    color: monoText(mode, "#475569"),
+                    textAlign: "right",
+                    marginTop: 2,
+                  }}
+                >
+                  {resolvedRecipientEmail}
+                </Text>
+              )}
+              {!!recipientIdentity.taxId && (
+                <Text
+                  style={{
+                    fontSize: 9 * fontScale,
+                    color: monoText(mode, "#64748b"),
+                    textAlign: "right",
+                    marginTop: 2,
+                  }}
+                >
+                  Tax ID: {recipientIdentity.taxId}
                 </Text>
               )}
             </View>
@@ -2629,7 +2749,7 @@ const ModernInvoiceTemplate = ({
           </View>
           {items.map(renderRow)}
 
-          {/* Total Payment Gray Row */}
+          {/* Subtotal Gray Row */}
           <View
             style={{
               flexDirection: "row",
@@ -2660,7 +2780,7 @@ const ModernInvoiceTemplate = ({
                 color: monoText(mode, "#111111"),
               }}
             >
-              Total Payment
+              Subtotal
             </Text>
             <Text
               style={{
@@ -2694,8 +2814,7 @@ const ModernInvoiceTemplate = ({
                 textAlign: "right",
               }}
             >
-              {currency}{" "}
-              {subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              {currency} {formatMoneyAmount(subtotal)}
             </Text>
           </View>
         </View>
@@ -2759,7 +2878,7 @@ const ModernInvoiceTemplate = ({
                     fontSize: 11 * fontScale,
                   }}
                 >
-                  Tax
+                  {taxRateText ? `Tax (${taxRateText})` : "Tax"}
                 </Text>
                 <Text
                   style={{
@@ -2767,8 +2886,7 @@ const ModernInvoiceTemplate = ({
                     fontSize: 11 * fontScale,
                   }}
                 >
-                  {currency}{" "}
-                  {tax.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {currency} {formatMoneyAmount(tax)}
                 </Text>
               </View>
             )}
@@ -2795,10 +2913,7 @@ const ModernInvoiceTemplate = ({
                     fontSize: 11 * fontScale,
                   }}
                 >
-                  -{currency}{" "}
-                  {discount.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                  })}
+                  -{currency} {formatMoneyAmount(discount)}
                 </Text>
               </View>
             )}
@@ -2826,75 +2941,104 @@ const ModernInvoiceTemplate = ({
                     fontSize: 11 * fontScale,
                   }}
                 >
-                  {currency}{" "}
-                  {Number(dataAny.roundingDifference).toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                  })}
+                  {currency} {formatMoneyAmount(dataAny.roundingDifference)}
                 </Text>
               </View>
             ) : null}
-            {amountPaid > 0 && (
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  paddingVertical: 6,
-                  paddingRight: 4,
-                }}
-              >
-                <Text
-                  style={{
-                    color: monoText(mode, "#333333"),
-                    fontSize: 11 * fontScale,
-                  }}
-                >
-                  Amount Paid
-                </Text>
-                <Text
-                  style={{
-                    color: monoText(mode, "#333333"),
-                    fontSize: 11 * fontScale,
-                  }}
-                >
-                  -{currency}{" "}
-                  {amountPaid.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                  })}
-                </Text>
-              </View>
-            )}
             <View
               style={{
                 flexDirection: "row",
                 justifyContent: "space-between",
-                backgroundColor: monoFill(mode, "#Dce1e1"),
-                paddingVertical: 8,
-                paddingHorizontal: 6,
-                marginTop: 4,
+                paddingVertical: 6,
+                paddingRight: 4,
+                borderTopWidth: 1,
+                borderTopColor: monoLine(mode, "#CBD5E1"),
               }}
             >
               <Text
                 style={{
                   color: monoText(mode, "#111111"),
                   fontWeight: "bold",
-                  fontSize: 12 * fontScale,
+                  fontSize: 11 * fontScale,
+                  flexShrink: 0,
                 }}
               >
-                Balance Due
+                {type === "QUOTATION"
+                  ? "Quoted Amount"
+                  : type === "CREDIT_MEMO"
+                    ? "Credit Total"
+                    : "Total Amount"}
               </Text>
               <Text
                 style={{
                   color: monoText(mode, "#111111"),
                   fontWeight: "bold",
-                  fontSize: 12 * fontScale,
+                  fontSize: 11 * fontScale,
                 }}
               >
-                {currency}{" "}
-                {(totalAmount - amountPaid).toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                {currency} {formatMoneyAmount(totalAmount)}
               </Text>
             </View>
+            {showPaymentSummary && (
+              <>
+                {amountPaid > 0 && (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      paddingVertical: 6,
+                      paddingRight: 4,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: monoText(mode, "#333333"),
+                        fontSize: 11 * fontScale,
+                      }}
+                    >
+                      Amount Paid
+                    </Text>
+                    <Text
+                      style={{
+                        color: monoText(mode, "#333333"),
+                        fontSize: 11 * fontScale,
+                      }}
+                    >
+                      -{currency} {formatMoneyAmount(amountPaid)}
+                    </Text>
+                  </View>
+                )}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    backgroundColor: monoFill(mode, "#Dce1e1"),
+                    paddingVertical: 8,
+                    paddingHorizontal: 6,
+                    marginTop: 4,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: monoText(mode, "#111111"),
+                      fontWeight: "bold",
+                      fontSize: 12 * fontScale,
+                    }}
+                  >
+                    Balance Due
+                  </Text>
+                  <Text
+                    style={{
+                      color: monoText(mode, "#111111"),
+                      fontWeight: "bold",
+                      fontSize: 12 * fontScale,
+                    }}
+                  >
+                    {currency} {formatMoneyAmount(outstandingDisplay)}
+                  </Text>
+                </View>
+              </>
+            )}
           </View>
         </View>
 
@@ -2943,152 +3087,102 @@ const ModernInvoiceTemplate = ({
             );
           })()}
 
-        {/* Footer info (QR and Signature) */}
-        <View
-          wrap={false}
-          style={{
-            flexDirection: "row",
-            justifyContent: "space-between",
-            alignItems: "flex-start",
-            marginTop: 15,
-            flex: 1,
-            gap: 20,
-          }}
-        >
-          <View style={{ flexDirection: "column", flex: 1 }}>
-            {showAccountSummary ? (
-              <InvoiceInfoPanel
-                colorMode={mode}
-                type="account_summary"
-                settings={templateSettings}
-                data={dataAny}
-                config={config}
-                fontScale={fontScale}
-              />
-            ) : templateSettings.showPaymentTerms ? (
-              <InvoiceInfoPanel
-                colorMode={mode}
-                type="payment_terms"
-                settings={templateSettings}
-                data={dataAny}
-                config={config}
-                fontScale={fontScale}
-              />
-            ) : null}
+        {/* Footer info (Terms, Signature, and Security Verification Footer) */}
+        <View wrap={false} style={{ marginTop: 15, flex: 1 }}>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              gap: 20,
+            }}
+          >
+            <View style={{ flexDirection: "column", flex: 1 }}>
+              {showAccountSummary ? (
+                <InvoiceInfoPanel
+                  colorMode={mode}
+                  type="account_summary"
+                  settings={templateSettings}
+                  data={dataAny}
+                  config={config}
+                  fontScale={fontScale}
+                />
+              ) : templateSettings.showPaymentTerms ? (
+                <InvoiceInfoPanel
+                  colorMode={mode}
+                  type="payment_terms"
+                  settings={templateSettings}
+                  data={dataAny}
+                  config={config}
+                  fontScale={fontScale}
+                />
+              ) : null}
+            </View>
 
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "flex-start",
-                marginTop: 10,
-                gap: 12,
-              }}
-            >
-              <View>
-                {renderQrImage(qrCodeDataUrl, 56, false) || (
-                  <View
-                    style={{
-                      width: 56,
-                      height: 56,
-                      backgroundColor: monoFill(mode, "#eeeeee"),
-                    }}
-                  />
-                )}
-              </View>
-              <View style={{ justifyContent: "center", flex: 1 }}>
+            <View style={{ alignItems: "center", minWidth: 160 }}>
+              <Text
+                style={{
+                  fontSize: 11 * fontScale,
+                  color: monoText(mode, "#222222"),
+                  marginBottom: 8,
+                }}
+              >
+                {showDueDate && dueDate
+                  ? `Due Date: ${formatDateOnly(dueDate)}`
+                  : invoiceDate
+                    ? `Date: ${invoiceDate}`
+                    : ""}
+              </Text>
+              <View
+                style={{
+                  width: "100%",
+                  height: 30,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
                 <Text
                   style={{
-                    fontWeight: "bold",
-                    fontSize: 11 * fontScale,
+                    fontFamily: templateSettings.fontFamily,
+                    fontStyle: "italic",
+                    fontSize: 22,
                     color: monoText(mode, "#111111"),
-                    marginBottom: 4,
                   }}
                 >
-                  More Info:
+                  {companyName.split(" ")[0]}
                 </Text>
-                {!!companyPhone && (
-                  <Text
-                    style={{
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#333333"),
-                      marginBottom: 2,
-                    }}
-                  >
-                    {companyPhone}
-                  </Text>
-                )}
-                {!!companyEmail && (
-                  <Text
-                    style={{
-                      fontSize: 10 * fontScale,
-                      color: monoText(mode, "#333333"),
-                    }}
-                  >
-                    {companyEmail}
-                  </Text>
-                )}
               </View>
-            </View>
-          </View>
-
-          <View style={{ alignItems: "center", minWidth: 160 }}>
-            <Text
-              style={{
-                fontSize: 11 * fontScale,
-                color: monoText(mode, "#222222"),
-                marginBottom: 8,
-              }}
-            >
-              {showDueDate && dueDate
-                ? `Due Date: ${formatDateOnly(dueDate)}`
-                : `Date: ${invoiceDate}`}
-            </Text>
-            <View
-              style={{
-                width: "100%",
-                height: 30,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text
+              <View
                 style={{
-                  fontFamily: templateSettings.fontFamily,
-                  fontStyle: "italic",
-                  fontSize: 22,
-                  color: monoText(mode, "#111111"),
+                  width: "100%",
+                  height: 1.5,
+                  backgroundColor: monoFill(mode, "#444444"),
+                  marginTop: 8,
+                  marginBottom: 4,
                 }}
-              >
-                {companyName.split(" ")[0]}
-              </Text>
+              />
+              {!!invoiceNumber && (
+                <Text
+                  style={{
+                    fontSize: 8 * fontScale,
+                    color: monoText(mode, "#666666"),
+                  }}
+                >
+                  Ref: {invoiceNumber}
+                </Text>
+              )}
             </View>
-            <View
-              style={{
-                width: "100%",
-                height: 1.5,
-                backgroundColor: monoFill(mode, "#444444"),
-                marginTop: 8,
-                marginBottom: 4,
-              }}
-            />
-            {dataAny.createdAtIso || dataAny.createdAt ? (
-              <Text
-                style={{
-                  fontSize: 8 * fontScale,
-                  color: monoText(mode, "#666666"),
-                }}
-              >
-                Ref:{" "}
-                {String(
-                  dataAny.invoiceNumber ||
-                    dataAny.orderNumber ||
-                    dataAny.number ||
-                    "N/A",
-                )}
-              </Text>
-            ) : null}
           </View>
         </View>
+        <SecurityFooter
+          colorMode={mode}
+          data={dataAny}
+          companyName={companyName}
+          legalFooterLine1={legalFooterLine1}
+          legalFooterLine2={legalFooterLine2}
+          fontScale={fontScale}
+          flowing
+        />
       </Page>
     </Document>
   );
@@ -3115,15 +3209,14 @@ const ProfessionalInvoiceTemplate = ({
   // Company Details
   const {
     companyName,
+    legalName,
+    taxId: companyTaxId,
     companyAddress,
     formattedPhone,
     companyPhone,
     companyEmail,
-  } = normalizeCompanyIdentity(config);
-  const currency =
-    config?.currencySymbol ||
-    currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-    "K";
+  } = normalizeCompanyIdentity(config, dataAny);
+  const currency = resolveDocumentCurrency(dataAny, config);
 
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const accentColor = templateSettings.accentColor || "#E8450A";
@@ -3132,85 +3225,64 @@ const ProfessionalInvoiceTemplate = ({
   if (type === "QUOTATION") docTitle = "QUOTATION";
   else if (type === "ORDER" || type === "SALES_ORDER") docTitle = "SALES ORDER";
   else if (type === "PO") docTitle = "PURCHASE ORDER";
+  else if (type === "BILL") docTitle = "SUPPLIER BILL";
+  else if (type === "CREDIT_MEMO") docTitle = "CREDIT MEMO";
+  else if (type === "SALES_RECEIPT") docTitle = "SALES RECEIPT";
+  else if (type === "EXAMINATION_INVOICE") docTitle = "EXAMINATION INVOICE";
   else if (type === "SUBSCRIPTION") docTitle = "RECURRING INVOICE";
 
   const pod = dataAny.proofOfDelivery as Record<string, unknown> | undefined;
 
-  // Invoice Details
+  // Document Details
   const invoiceNumber = String(
     dataAny.invoiceNumber ||
+      dataAny.billNumber ||
+      dataAny.creditNumber ||
       dataAny.orderNumber ||
       dataAny.number ||
       dataAny.quotationNumber ||
-      new Date().getTime(),
-  );
-  const invoiceDate = String(dataAny.date || new Date().toLocaleDateString());
+      "",
+  ).trim() || "DOC-DRAFT";
+  const invoiceDate = String(dataAny.date || "").trim();
   const dueDate = dataAny.dueDate ? String(dataAny.dueDate) : undefined;
 
   const docTitleForMeta = `${docTitle} ${invoiceNumber}`;
 
   // Recipient Details
-  const resolvedRecipientName = String(
-    dataAny.clientName ||
-      dataAny.customerName ||
-      dataAny.customer_name ||
-      dataAny.schoolName ||
-      dataAny.school_name ||
-      dataAny.recipientName ||
-      dataAny.recipient_name ||
-      dataAny.vendorName ||
-      dataAny.vendor_name ||
-      dataAny.supplierName ||
-      dataAny.supplier_name ||
-      pod?.receivedBy ||
-      dataAny.receivedBy ||
-      "",
-  ).trim();
-  const resolvedRecipientAddress = String(
-    dataAny.address ||
-      dataAny.customerAddress ||
-      dataAny.customer_address ||
-      dataAny.billingAddress ||
-      dataAny.billing_address ||
-      dataAny.shippingAddress ||
-      dataAny.shipping_address ||
-      dataAny.schoolAddress ||
-      dataAny.school_address ||
-      dataAny.vendorAddress ||
-      dataAny.vendor_address ||
-      dataAny.supplierAddress ||
-      dataAny.supplier_address ||
-      pod?.address ||
-      pod?.deliveryLocation ||
-      "",
-  ).trim();
-  const resolvedRecipientPhone = formatPhone(
-    String(
-      dataAny.phone ||
-        dataAny.customerPhone ||
-        dataAny.customer_phone ||
-        dataAny.schoolPhone ||
-        dataAny.school_phone ||
-        dataAny.vendorPhone ||
-        dataAny.vendor_phone ||
-        dataAny.supplierPhone ||
-        dataAny.supplier_phone ||
-        dataAny.recipientPhone ||
-        dataAny.recipient_phone ||
-        pod?.receiverPhone ||
-        pod?.recipientPhone ||
-        pod?.phone ||
-        "",
-    ).trim(),
-  );
+  const recipientIdentity = resolveRecipientIdentity(dataAny);
+  const resolvedRecipientName =
+    recipientIdentity.name ||
+    String(pod?.receivedBy || dataAny.receivedBy || "").trim();
+  const resolvedRecipientAddress =
+    recipientIdentity.address ||
+    String(pod?.address || pod?.deliveryLocation || "").trim();
+  const resolvedRecipientPhoneRaw =
+    recipientIdentity.phone ||
+    String(pod?.receiverPhone || pod?.recipientPhone || pod?.phone || "").trim();
+  const resolvedRecipientPhone = resolvedRecipientPhoneRaw
+    ? formatPhone(resolvedRecipientPhoneRaw)
+    : "";
+  const resolvedRecipientEmail = recipientIdentity.email;
+  const recipientSectionLabel =
+    type === "PO" || type === "BILL"
+      ? "Vendor / Supplier"
+      : type === "CREDIT_MEMO"
+        ? "Credit To"
+        : "Client";
 
   // Financials
   const items = (dataAny.items || []) as Array<Record<string, unknown>>;
-  const subtotal = Number(dataAny.subtotal) || 0;
-  const amountPaid = Number(dataAny.amountPaid) || 0;
-  const totalAmount = Number(dataAny.totalAmount) || subtotal;
-  const tax = Number(dataAny.tax) || 0;
-  const discount = Number(dataAny.discount) || 0;
+  const subtotal = toFiniteMoney(dataAny.subtotal, 0);
+  const amountPaid = toFiniteMoney(dataAny.amountPaid, 0);
+  const tax = toFiniteMoney(dataAny.taxAmount ?? dataAny.tax, 0);
+  const taxRateText = formatRateLabel(dataAny.taxRate);
+  const discount = toFiniteMoney(dataAny.discount, 0);
+  const rawTotal = dataAny.totalAmount ?? dataAny.total;
+  const totalAmount =
+    rawTotal !== undefined && rawTotal !== null && String(rawTotal).trim() !== ""
+      ? toFiniteMoney(rawTotal, 0)
+      : Math.max(0, subtotal - discount + tax);
+  const showPaymentSummary = type !== "QUOTATION" && type !== "PO";
   const discountPercentage =
     discount > 0 && subtotal > 0
       ? Number(((discount / subtotal) * 100).toFixed(2))
@@ -3220,14 +3292,11 @@ const ProfessionalInvoiceTemplate = ({
 
   const showDueDate = templateSettings.showDueDate;
   const showInvoiceBalances = templateSettings.showOutstandingAndWalletBalances;
-  const resolvedOutstandingBalance = Math.max(
-    0,
-    Number(dataAny.totalAmount || 0) - Number(dataAny.amountPaid || 0),
-  );
+  const resolvedOutstandingBalance = Math.max(0, totalAmount - amountPaid);
   const outstandingDisplay =
     showInvoiceBalances && type === "INVOICE"
       ? resolvedOutstandingBalance
-      : totalAmount - amountPaid;
+      : Math.max(0, totalAmount - amountPaid);
 
   const renderRow = (item: any, i: number) => {
     const isService =
@@ -3355,6 +3424,7 @@ const ProfessionalInvoiceTemplate = ({
   };
 
   const isCancelled = isCancelledStatus(readStatus(dataAny.status), dataAny);
+  const paginatedProfessional = isPaginatedDocumentType(type);
 
   return (
     <Document title={docTitleForMeta} author={companyName}>
@@ -3362,12 +3432,20 @@ const ProfessionalInvoiceTemplate = ({
         size="A4"
         style={{
           padding: 40,
+          paddingBottom: 95,
           fontFamily: templateSettings.fontFamily,
           backgroundColor: "#ffffff",
         }}
       >
         {channel === "portal" && <PortalCopyWatermark colorMode={mode} />}
         {isCancelled && <CancelledWatermark colorMode={mode} />}
+        {paginatedProfessional && (
+          <PaginationFurniture
+            colorMode={mode}
+            identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
+            companyName={companyName}
+          />
+        )}
         {/* Top Row */}
         <View
           style={{
@@ -3403,6 +3481,17 @@ const ProfessionalInvoiceTemplate = ({
             >
               {companyName}
             </Text>
+            {!!legalName && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#555555"),
+                  lineHeight: 1.35,
+                }}
+              >
+                {legalName}
+              </Text>
+            )}
             {!!companyAddress && (
               <Text
                 style={{
@@ -3436,6 +3525,17 @@ const ProfessionalInvoiceTemplate = ({
                 {companyEmail}
               </Text>
             )}
+            {!!companyTaxId && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#555555"),
+                  lineHeight: 1.35,
+                }}
+              >
+                Tax ID / TPIN: {companyTaxId}
+              </Text>
+            )}
           </View>
         </View>
 
@@ -3458,18 +3558,43 @@ const ProfessionalInvoiceTemplate = ({
                 marginBottom: 4,
               }}
             >
-              Client
+              {recipientSectionLabel}
             </Text>
-            <Text
-              style={{
-                fontSize: 14 * fontScale,
-                fontWeight: "bold",
-                color: monoText(mode, "#111111"),
-                marginBottom: 2,
-              }}
-            >
-              {resolvedRecipientName}
-            </Text>
+            {!!resolvedRecipientName && (
+              <Text
+                style={{
+                  fontSize: 14 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#111111"),
+                  marginBottom: 2,
+                }}
+              >
+                {resolvedRecipientName}
+              </Text>
+            )}
+            {!!recipientIdentity.departmentLabel && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#333333"),
+                  marginBottom: 2,
+                }}
+              >
+                Department: {recipientIdentity.departmentLabel}
+              </Text>
+            )}
+            {!!recipientIdentity.parentSchoolLabel && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#555555"),
+                  marginBottom: 2,
+                }}
+              >
+                Institution: {recipientIdentity.parentSchoolLabel}
+              </Text>
+            )}
             {!!resolvedRecipientAddress && (
               <Text
                 style={{
@@ -3481,11 +3606,44 @@ const ProfessionalInvoiceTemplate = ({
                 {resolvedRecipientAddress}
               </Text>
             )}
+            {!!resolvedRecipientPhone && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#555555"),
+                  marginTop: 2,
+                }}
+              >
+                {resolvedRecipientPhone}
+              </Text>
+            )}
+            {!!resolvedRecipientEmail && (
+              <Text
+                style={{
+                  fontSize: 9.5 * fontScale,
+                  color: monoText(mode, "#555555"),
+                  marginTop: 2,
+                }}
+              >
+                {resolvedRecipientEmail}
+              </Text>
+            )}
+            {!!recipientIdentity.taxId && (
+              <Text
+                style={{
+                  fontSize: 9 * fontScale,
+                  color: monoText(mode, "#666666"),
+                  marginTop: 2,
+                }}
+              >
+                Tax ID: {recipientIdentity.taxId}
+              </Text>
+            )}
           </View>
-          <View>
+          <View style={{ alignItems: "flex-end" }}>
             <Text
               style={{
-                fontSize: 32 * fontScale,
+                fontSize: 28 * fontScale,
                 fontWeight: "bold",
                 color: monoText(mode, "#cccccc"),
                 letterSpacing: 2,
@@ -3493,6 +3651,19 @@ const ProfessionalInvoiceTemplate = ({
             >
               {docTitle}
             </Text>
+            {!!dataAny.status && (
+              <Text
+                style={{
+                  fontSize: 10 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, accentColor),
+                  marginTop: 4,
+                  textTransform: "uppercase",
+                }}
+              >
+                {String(dataAny.status).toUpperCase()}
+              </Text>
+            )}
           </View>
         </View>
 
@@ -3513,7 +3684,7 @@ const ProfessionalInvoiceTemplate = ({
               justifyContent: "center",
             }}
           >
-            {type !== "QUOTATION" && type !== "SUBSCRIPTION" ? (
+            {showPaymentSummary && type !== "SUBSCRIPTION" && type !== "CREDIT_MEMO" ? (
               <Text
                 style={{
                   fontSize: 16 * fontScale,
@@ -3525,10 +3696,7 @@ const ProfessionalInvoiceTemplate = ({
                 {type === "INVOICE" && showInvoiceBalances
                   ? "OUTSTANDING"
                   : "DUE"}{" "}
-                — {currency}{" "}
-                {outstandingDisplay.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                — {currency} {formatMoneyAmount(outstandingDisplay)}
               </Text>
             ) : (
               <Text
@@ -3539,10 +3707,7 @@ const ProfessionalInvoiceTemplate = ({
                   letterSpacing: 1,
                 }}
               >
-                TOTAL — {currency}{" "}
-                {totalAmount.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                TOTAL — {currency} {formatMoneyAmount(totalAmount)}
               </Text>
             )}
           </View>
@@ -3754,7 +3919,7 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 10 * fontScale,
                 }}
               >
-                Tax —
+                {taxRateText ? `Tax (${taxRateText}) —` : "Tax —"}
               </Text>
               <Text
                 style={{
@@ -3762,8 +3927,7 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 10 * fontScale,
                 }}
               >
-                {currency}{" "}
-                {tax.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                {currency} {formatMoneyAmount(tax)}
               </Text>
             </View>
           )}
@@ -3789,8 +3953,7 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 10 * fontScale,
                 }}
               >
-                -{currency}{" "}
-                {discount.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                -{currency} {formatMoneyAmount(discount)}
               </Text>
             </View>
           )}
@@ -3817,14 +3980,45 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 10 * fontScale,
                 }}
               >
-                {currency}{" "}
-                {Number(dataAny.roundingDifference).toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                {currency} {formatMoneyAmount(dataAny.roundingDifference)}
               </Text>
             </View>
           ) : null}
-          {amountPaid > 0 && (
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              paddingVertical: 4,
+              borderTopWidth: 0.5,
+              borderTopColor: monoLine(mode, "#dddddd"),
+              marginTop: 2,
+            }}
+          >
+            <Text
+              style={{
+                color: monoText(mode, "#333333"),
+                fontWeight: "bold",
+                fontSize: 10.5 * fontScale,
+                flexShrink: 0,
+              }}
+            >
+              {type === "QUOTATION"
+                ? "Quoted Amount —"
+                : type === "CREDIT_MEMO"
+                  ? "Credit Total —"
+                  : "Total Amount —"}
+            </Text>
+            <Text
+              style={{
+                color: monoText(mode, "#111111"),
+                fontWeight: "bold",
+                fontSize: 10.5 * fontScale,
+              }}
+            >
+              {currency} {formatMoneyAmount(totalAmount)}
+            </Text>
+          </View>
+          {showPaymentSummary && amountPaid > 0 && (
             <View
               style={{
                 flexDirection: "row",
@@ -3846,16 +4040,13 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 10 * fontScale,
                 }}
               >
-                -{currency}{" "}
-                {amountPaid.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                -{currency} {formatMoneyAmount(amountPaid)}
               </Text>
             </View>
           )}
-          {type === "INVOICE" ||
-          type === "ORDER" ||
-          (type as string) === "SALES_ORDER" ? (
+          {showPaymentSummary &&
+          type !== "SUBSCRIPTION" &&
+          type !== "CREDIT_MEMO" ? (
             <View
               style={{
                 flexDirection: "row",
@@ -3882,46 +4073,10 @@ const ProfessionalInvoiceTemplate = ({
                   fontSize: 12 * fontScale,
                 }}
               >
-                {currency}{" "}
-                {(totalAmount - amountPaid).toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
+                {currency} {formatMoneyAmount(outstandingDisplay)}
               </Text>
             </View>
-          ) : (
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                marginTop: 3,
-                paddingTop: 6,
-                borderTopWidth: 0.5,
-                borderTopColor: monoLine(mode, "#dddddd"),
-              }}
-            >
-              <Text
-                style={{
-                  color: monoText(mode, accentColor),
-                  fontWeight: "bold",
-                  fontSize: 12 * fontScale,
-                }}
-              >
-                Total Grand —
-              </Text>
-              <Text
-                style={{
-                  color: monoText(mode, accentColor),
-                  fontWeight: "bold",
-                  fontSize: 12 * fontScale,
-                }}
-              >
-                {currency}{" "}
-                {totalAmount.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}
-              </Text>
-            </View>
-          )}
+          ) : null}
         </View>
 
         {/* Bottom Row */}
@@ -4030,34 +4185,19 @@ const ProfessionalInvoiceTemplate = ({
                 </View>
               )}
 
-            <View style={{ alignItems: "flex-start", width: "100%" }}>
-              <Text
-                style={{
-                  fontSize: 8 * fontScale,
-                  color: monoText(mode, "#aaaaaa"),
-                  lineHeight: 1.4,
-                  textAlign: "left",
-                  marginTop: 4,
-                }}
-              >
-                {resolveFooterText(
-                  config,
-                  getDefaultPaymentTermsLabel(config),
-                  templateSettings.showPaymentTerms,
-                )}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 8 * fontScale,
-                  color: monoText(mode, "#aaaaaa"),
-                  lineHeight: 1.4,
-                  textAlign: "left",
-                  marginTop: 1,
-                }}
-              >
-                {buildFooterContactLine(config)}
-              </Text>
-            </View>
+            <SecurityFooter
+              colorMode={mode}
+              data={dataAny}
+              companyName={companyName}
+              legalFooterLine1={resolveFooterText(
+                config,
+                getDefaultPaymentTermsLabel(config),
+                templateSettings.showPaymentTerms,
+              )}
+              legalFooterLine2={buildFooterContactLine(config, dataAny)}
+              fontScale={fontScale}
+              flowing
+            />
           </View>
         </View>
       </Page>
@@ -4081,6 +4221,9 @@ export const PrimeDocument = ({
   const s = mode === "mono" ? docStylesMono : docStyles;
   const isFinancial =
     type === "INVOICE" ||
+    type === "BILL" ||
+    type === "CREDIT_MEMO" ||
+    type === "SALES_RECEIPT" ||
     type === "PO" ||
     type === "QUOTATION" ||
     type === "ORDER" ||
@@ -4141,11 +4284,13 @@ export const PrimeDocument = ({
     getDefaultPaymentTermsLabel(config);
   const {
     companyName,
+    legalName,
+    taxId: companyTaxId,
     companyAddress,
     formattedPhone,
     companyPhone,
     companyEmail,
-  } = normalizeCompanyIdentity(config);
+  } = normalizeCompanyIdentity(config, dataAny);
 
   const companyContact = [formattedPhone, companyEmail]
     .filter(Boolean)
@@ -4158,11 +4303,8 @@ export const PrimeDocument = ({
     paymentTermsLabel,
     showPaymentTerms,
   );
-  const legalFooterLine2 = buildFooterContactLine(config);
-  const currency =
-    config?.currencySymbol ||
-    currencyService.getCurrency(currencyService.getBaseCurrency())?.symbol ||
-    "K";
+  const legalFooterLine2 = buildFooterContactLine(config, dataAny);
+  const currency = resolveDocumentCurrency(dataAny, config);
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const showInvoiceBalances = templateSettings.showOutstandingAndWalletBalances;
   const resolvedWalletBalance = Number(dataAny?.walletBalance || 0);
@@ -4227,6 +4369,9 @@ export const PrimeDocument = ({
 
   const isRightAligned = [
     "INVOICE",
+    "BILL",
+    "CREDIT_MEMO",
+    "SALES_RECEIPT",
     "QUOTATION",
     "ORDER",
     "SALES_ORDER",
@@ -4238,6 +4383,9 @@ export const PrimeDocument = ({
   ].includes(type);
   const recipientSectionEnabledTypes = [
     "INVOICE",
+    "BILL",
+    "CREDIT_MEMO",
+    "SALES_RECEIPT",
     "PO",
     "WORK_ORDER",
     "DELIVERY_NOTE",
@@ -4247,59 +4395,19 @@ export const PrimeDocument = ({
     "SALES_ORDER",
     "SUBSCRIPTION",
   ];
-  const resolvedRecipientName = String(
-    dataAny.clientName ||
-      dataAny.customerName ||
-      dataAny.customer_name ||
-      dataAny.schoolName ||
-      dataAny.school_name ||
-      dataAny.recipientName ||
-      dataAny.recipient_name ||
-      dataAny.vendorName ||
-      dataAny.vendor_name ||
-      dataAny.supplierName ||
-      dataAny.supplier_name ||
-      pod?.receivedBy ||
-      dataAny.receivedBy ||
-      "",
-  ).trim();
-  const resolvedRecipientAddress = String(
-    dataAny.address ||
-      dataAny.customerAddress ||
-      dataAny.customer_address ||
-      dataAny.billingAddress ||
-      dataAny.billing_address ||
-      dataAny.shippingAddress ||
-      dataAny.shipping_address ||
-      dataAny.schoolAddress ||
-      dataAny.school_address ||
-      dataAny.vendorAddress ||
-      dataAny.vendor_address ||
-      dataAny.supplierAddress ||
-      dataAny.supplier_address ||
-      pod?.address ||
-      pod?.deliveryLocation ||
-      "",
-  ).trim();
-  const resolvedRecipientPhone = formatPhone(
-    String(
-      dataAny.phone ||
-        dataAny.customerPhone ||
-        dataAny.customer_phone ||
-        dataAny.schoolPhone ||
-        dataAny.school_phone ||
-        dataAny.vendorPhone ||
-        dataAny.vendor_phone ||
-        dataAny.supplierPhone ||
-        dataAny.supplier_phone ||
-        dataAny.recipientPhone ||
-        dataAny.recipient_phone ||
-        pod?.receiverPhone ||
-        pod?.recipientPhone ||
-        pod?.phone ||
-        "",
-    ).trim(),
-  );
+  const classicRecipientIdentity = resolveRecipientIdentity(dataAny);
+  const resolvedRecipientName =
+    classicRecipientIdentity.name ||
+    String(pod?.receivedBy || dataAny.receivedBy || "").trim();
+  const resolvedRecipientAddress =
+    classicRecipientIdentity.address ||
+    String(pod?.address || pod?.deliveryLocation || "").trim();
+  const resolvedRecipientPhoneRaw =
+    classicRecipientIdentity.phone ||
+    String(pod?.receiverPhone || pod?.recipientPhone || pod?.phone || "").trim();
+  const resolvedRecipientPhone = resolvedRecipientPhoneRaw
+    ? formatPhone(resolvedRecipientPhoneRaw)
+    : "";
   const shouldRenderRecipientSection = Boolean(
     recipientSectionEnabledTypes.includes(type) ||
     resolvedRecipientName ||
@@ -4307,11 +4415,13 @@ export const PrimeDocument = ({
     resolvedRecipientPhone,
   );
   const recipientLabel =
-    type === "PO"
+    type === "PO" || type === "BILL"
       ? "To Vendor"
-      : type === "EXAMINATION_INVOICE"
-        ? "Customer"
-        : "Bill To:";
+      : type === "CREDIT_MEMO"
+        ? "Credit To"
+        : type === "EXAMINATION_INVOICE"
+          ? "Customer"
+          : "Bill To:";
   const resolveConversionSourceNumber = (doc: any) => {
     if (!doc?.conversionDetails) return "N/A";
     if (doc.conversionDetails.sourceNumber === "N/A" && "invoiceNumber" in doc)
@@ -4384,24 +4494,28 @@ export const PrimeDocument = ({
               <Text style={{ fontSize: 12, fontWeight: "bold" }}>
                 {String(d.customerName)}
               </Text>
-              <Text
-                style={{
-                  fontSize: 10,
-                  color: monoText(mode, "#475569"),
-                  marginTop: 4,
-                }}
-              >
-                {resolvedRecipientAddress || "N/A"}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 10,
-                  color: monoText(mode, "#475569"),
-                  marginTop: 2,
-                }}
-              >
-                {resolvedRecipientPhone || "N/A"}
-              </Text>
+              {!!resolvedRecipientAddress && (
+                <Text
+                  style={{
+                    fontSize: 10,
+                    color: monoText(mode, "#475569"),
+                    marginTop: 4,
+                  }}
+                >
+                  {resolvedRecipientAddress}
+                </Text>
+              )}
+              {!!resolvedRecipientPhone && (
+                <Text
+                  style={{
+                    fontSize: 10,
+                    color: monoText(mode, "#475569"),
+                    marginTop: 2,
+                  }}
+                >
+                  {resolvedRecipientPhone}
+                </Text>
+              )}
             </View>
             <View style={{ flex: 1 }}>
               <Text
@@ -4425,12 +4539,13 @@ export const PrimeDocument = ({
               <Text style={s.colDesc}>Description</Text>
               <Text style={[s.colQty, { width: 60 }]}>Returned</Text>
               <Text style={[s.colQty, { width: 60 }]}>Replaced</Text>
+              <Text style={s.colTotal}>Price Diff</Text>
             </View>
             {items.map((item: Record<string, unknown>, i: number) => (
               <View key={i} style={s.row}>
                 <Text style={[s.colSn, { fontSize: 10 }]}>{i + 1}</Text>
                 <Text style={[s.colDesc, { fontSize: 10 }]}>
-                  {String(item.desc || "N/A")}
+                  {String(item.desc || "")}
                 </Text>
                 <Text style={[s.colQty, { width: 60, fontSize: 10 }]}>
                   {Number(item.qtyReturned)}
@@ -4522,8 +4637,8 @@ export const PrimeDocument = ({
               colorMode={mode}
               data={d}
               companyName={companyName}
-              legalFooterLine1="This is a computer-generated Sales Exchange Note. No signature required. For enquiries contact Prime Printing Service, Along M5 Road, Mtakataka, Phone +265992528222."
-              legalFooterLine2={`All exchanges are subject to ${companyName} Return & Exchange Policy.`}
+              legalFooterLine1={`This is a computer-generated Sales Exchange Note issued by ${companyName}.`}
+              legalFooterLine2={buildFooterContactLine(config, d)}
               fontScale={fontScale}
               flowing
             />
@@ -8304,7 +8419,7 @@ export const PrimeDocument = ({
                 color: monoText(mode, "#111111"),
               }}
             >
-              <Text style={{ fontWeight: "bold" }}>Customer Name: </Text>
+              <Text style={{ fontWeight: "bold" }}>Supplier Name: </Text>
               {sp.supplierName}
             </Text>
           </View>
@@ -8531,8 +8646,8 @@ export const PrimeDocument = ({
               colorMode={mode}
               data={sp}
               companyName={companyName}
-              legalFooterLine1="This is a computer-generated payment voucher. For enquiries contact Prime Printing Service, Along M5 Road, Mtakataka, Phone +265992528222."
-              legalFooterLine2={`Issued securely by ${companyName}.`}
+              legalFooterLine1={`This is a computer-generated supplier payment voucher issued by ${companyName}.`}
+              legalFooterLine2={buildFooterContactLine(config, sp as unknown as Record<string, unknown>)}
               fontScale={fontScale}
               flowing
             />
@@ -8543,7 +8658,7 @@ export const PrimeDocument = ({
   }
   if (type === "POS_RECEIPT") {
     const r = data as PosReceiptDoc;
-    const isCancelled = isCancelledStatus(undefined, r);
+    const isCancelled = isCancelledStatus((r as { status?: string }).status, r);
 
     // POS sizing follows the invoice template settings (bodyFontSize, like every
     // other document via fontScale) plus a 30% uplift for receipt readability.
@@ -8553,8 +8668,11 @@ export const PrimeDocument = ({
     const largeFontSize = 10 * scale;
     const smallFontSize = 6.4 * scale;
     const mediumFontSize = 8.4 * scale;
-    // Address is the street line only (no city/country suffix).
-    const posReceiptAddress = buildReceiptCompanyAddress(config);
+    // Address is the street line only (no city/country suffix). Fall back to
+    // the issuer address resolved from the document's company snapshot when
+    // the stored PDF config carries no street line (POS previews pass the
+    // company via the document, not the stored config).
+    const posReceiptAddress = buildReceiptCompanyAddress(config) || companyAddress;
 
     return (
       <Document title={`Receipt - ${r.receiptNumber}`} author={companyName}>
@@ -8583,6 +8701,8 @@ export const PrimeDocument = ({
             ]}
           >
             <View style={{ alignItems: "center", marginBottom: 12 * scale }}>
+              {/* POS receipts intentionally print no company logo — the
+                  company name, address and contact line head the slip. */}
               <Text
                 style={{
                   fontWeight: "bold",
@@ -9017,6 +9137,15 @@ export const PrimeDocument = ({
     title = "Invoice";
   } else {
     switch (type as string) {
+      case "BILL":
+        title = "Supplier Bill";
+        break;
+      case "CREDIT_MEMO":
+        title = "Credit Memo";
+        break;
+      case "SALES_RECEIPT":
+        title = "Sales Receipt";
+        break;
       case "ORDER":
         title = "Sales Order";
         break;
@@ -9113,7 +9242,10 @@ export const PrimeDocument = ({
                             Due Date: {formatDateOnly(String(data.dueDate))}
                           </Text>
                         )}
-                      {showConversionHistory && isFromQuotation && (
+                      {showConversionHistory &&
+                        isFromQuotation &&
+                        conversionDetails?.sourceNumber &&
+                        conversionDetails.sourceNumber !== "N/A" && (
                         <Text
                           style={{
                             fontSize: 8,
@@ -9121,11 +9253,13 @@ export const PrimeDocument = ({
                             marginTop: 2,
                           }}
                         >
-                          Order Ref:{" "}
-                          {String(conversionDetails?.sourceNumber || "N/A")}
+                          Order Ref: {String(conversionDetails.sourceNumber)}
                         </Text>
                       )}
-                      {showConversionHistory && isFromOrder && (
+                      {showConversionHistory &&
+                        isFromOrder &&
+                        conversionDetails?.sourceNumber &&
+                        conversionDetails.sourceNumber !== "N/A" && (
                         <Text
                           style={{
                             fontSize: 8,
@@ -9133,8 +9267,7 @@ export const PrimeDocument = ({
                             marginTop: 2,
                           }}
                         >
-                          Original Order:{" "}
-                          {String(conversionDetails?.sourceNumber || "N/A")}
+                          Original Order: {String(conversionDetails.sourceNumber)}
                         </Text>
                       )}
                     </>
@@ -9324,15 +9457,46 @@ export const PrimeDocument = ({
                 {recipientLabel}
               </Text>
               <View style={s.recipientInfoText}>
-                <Text style={s.recipientName}>
-                  {resolvedRecipientName || "N/A"}
-                </Text>
-                <Text style={s.recipientDetail}>
-                  {resolvedRecipientAddress || "N/A"}
-                </Text>
-                <Text style={s.recipientPhone}>
-                  {resolvedRecipientPhone || "N/A"}
-                </Text>
+                {!!resolvedRecipientName && (
+                  <Text style={s.recipientName}>
+                    {resolvedRecipientName}
+                  </Text>
+                )}
+                {!!classicRecipientIdentity.departmentLabel && (
+                  <Text style={s.recipientDetail}>
+                    Department: {classicRecipientIdentity.departmentLabel}
+                  </Text>
+                )}
+                {!!classicRecipientIdentity.parentSchoolLabel && (
+                  <Text style={s.recipientDetail}>
+                    Institution: {classicRecipientIdentity.parentSchoolLabel}
+                  </Text>
+                )}
+                {!!classicRecipientIdentity.accountCode && (
+                  <Text style={s.recipientDetail}>
+                    Account #: {classicRecipientIdentity.accountCode}
+                  </Text>
+                )}
+                {!!resolvedRecipientAddress && (
+                  <Text style={s.recipientDetail}>
+                    {resolvedRecipientAddress}
+                  </Text>
+                )}
+                {!!resolvedRecipientPhone && (
+                  <Text style={s.recipientPhone}>
+                    {resolvedRecipientPhone}
+                  </Text>
+                )}
+                {!!classicRecipientIdentity.email && (
+                  <Text style={s.recipientDetail}>
+                    {classicRecipientIdentity.email}
+                  </Text>
+                )}
+                {!!classicRecipientIdentity.taxId && (
+                  <Text style={s.recipientDetail}>
+                    Tax ID: {classicRecipientIdentity.taxId}
+                  </Text>
+                )}
               </View>
             </View>
 
@@ -9565,27 +9729,41 @@ export const PrimeDocument = ({
                           const itemsSum =
                             itemsArr.length > 0
                               ? itemsArr.reduce(
-                                  (s: number, i: Record<string, unknown>) =>
-                                    s + Number(i.total || 0),
+                                  (sum: number, item: Record<string, unknown>) =>
+                                    sum + Number(item.total || 0),
                                   0,
                                 )
                               : null;
                           const displaySubtotal =
-                            itemsSum !== null
-                              ? itemsSum
-                              : "subtotal" in data
-                                ? Number(data.subtotal)
-                                : 0;
+                            "subtotal" in data &&
+                            dataAny.subtotal !== undefined &&
+                            dataAny.subtotal !== null
+                              ? toFiniteMoney(dataAny.subtotal, 0)
+                              : itemsSum ?? 0;
                           const displayDiscount =
-                            "discount" in data ? Number(data.discount) : 0;
+                            "discount" in data
+                              ? toFiniteMoney(dataAny.discount, 0)
+                              : 0;
+                          const displayTax = toFiniteMoney(
+                            dataAny.taxAmount ?? dataAny.tax,
+                            0,
+                          );
+                          const displayTaxRateText = formatRateLabel(dataAny.taxRate);
+                          const rawDisplayTotal = dataAny.totalAmount ?? dataAny.total;
                           const displayTotal =
-                            itemsSum !== null
-                              ? itemsSum - displayDiscount
-                              : "totalAmount" in data
-                                ? Number(data.totalAmount)
-                                : 0;
-                          const displayAmountPaid =
-                            "amountPaid" in data ? Number(data.amountPaid) : 0;
+                            rawDisplayTotal !== undefined &&
+                            rawDisplayTotal !== null &&
+                            String(rawDisplayTotal).trim() !== ""
+                              ? toFiniteMoney(rawDisplayTotal, 0)
+                              : Math.max(0, displaySubtotal - displayDiscount + displayTax);
+                          const displayAmountPaid = toFiniteMoney(
+                            dataAny.amountPaid,
+                            0,
+                          );
+                          const displayBalanceDue = Math.max(
+                            0,
+                            displayTotal - displayAmountPaid,
+                          );
                           const displayDiscountPct =
                             displaySubtotal > 0
                               ? Number(
@@ -9599,6 +9777,10 @@ export const PrimeDocument = ({
                             displayDiscountPct > 0
                               ? `Discount (${displayDiscountPct}%)`
                               : "Discount";
+                          const showBalanceRows =
+                            type !== "QUOTATION" &&
+                            type !== "PO" &&
+                            type !== "SUBSCRIPTION";
 
                           return (
                             <>
@@ -9622,9 +9804,22 @@ export const PrimeDocument = ({
                                 </View>
                               )}
 
-                              {type === "QUOTATION" && (
+                              {displayTax > 0 && (
+                                <View style={s.summaryRow}>
+                                  <Text style={{ flex: 1 }}>
+                                    {displayTaxRateText
+                                      ? `Tax (${displayTaxRateText})`
+                                      : "Tax"}
+                                  </Text>
+                                  <Text style={{ textAlign: "right" }}>
+                                    {currency} {formatAmount(displayTax)}
+                                  </Text>
+                                </View>
+                              )}
+
+                              {type === "QUOTATION" ? (
                                 <View style={s.totalRow}>
-                                  <Text style={{ flex: 1, fontWeight: "bold" }}>
+                                  <Text style={{ flex: 1, flexShrink: 0, fontWeight: "bold" }}>
                                     Quoted Amount:
                                   </Text>
                                   <Text
@@ -9636,72 +9831,55 @@ export const PrimeDocument = ({
                                     {currency} {formatAmount(displayTotal)}
                                   </Text>
                                 </View>
+                              ) : type === "SUBSCRIPTION" ? (
+                                <View style={s.totalRow}>
+                                  <Text style={{ flex: 1, fontWeight: "bold" }}>
+                                    Recurring Total
+                                  </Text>
+                                  <Text style={{ textAlign: "right" }}>
+                                    {currency} {formatAmount(displayTotal)}
+                                  </Text>
+                                </View>
+                              ) : (
+                                <View style={s.summaryRow}>
+                                  <Text style={{ flex: 1, fontWeight: "bold" }}>
+                                    {type === "CREDIT_MEMO"
+                                      ? "Credit Total"
+                                      : "Total Amount"}
+                                  </Text>
+                                  <Text style={{ textAlign: "right" }}>
+                                    {currency} {formatAmount(displayTotal)}
+                                  </Text>
+                                </View>
                               )}
 
-                              {type !== "QUOTATION" &&
-                                type !== "SUBSCRIPTION" && (
-                                  <>
-                                    <View style={s.summaryRow}>
-                                      <Text
-                                        style={{ flex: 1, fontWeight: "bold" }}
-                                      >
-                                        Amount Paid
-                                      </Text>
-                                      <Text style={{ textAlign: "right" }}>
-                                        {currency}{" "}
-                                        {formatAmount(displayAmountPaid)}
-                                      </Text>
-                                    </View>
-                                    <View style={s.totalRow}>
-                                      <Text style={{ flex: 1 }}>
-                                        Due Balance
-                                      </Text>
-                                      <Text style={{ textAlign: "right" }}>
-                                        {currency}{" "}
-                                        {formatAmount(
-                                          ("totalAmount" in data
-                                            ? Number(data.totalAmount)
-                                            : 0) - displayAmountPaid,
-                                        )}
-                                      </Text>
-                                    </View>
-                                  </>
-                                )}
+                              {showBalanceRows && type !== "CREDIT_MEMO" && (
+                                <>
+                                  <View style={s.summaryRow}>
+                                    <Text
+                                      style={{ flex: 1, fontWeight: "bold" }}
+                                    >
+                                      Amount Paid
+                                    </Text>
+                                    <Text style={{ textAlign: "right" }}>
+                                      {currency}{" "}
+                                      {formatAmount(displayAmountPaid)}
+                                    </Text>
+                                  </View>
+                                  <View style={s.totalRow}>
+                                    <Text style={{ flex: 1 }}>
+                                      Due Balance
+                                    </Text>
+                                    <Text style={{ textAlign: "right" }}>
+                                      {currency}{" "}
+                                      {formatAmount(displayBalanceDue)}
+                                    </Text>
+                                  </View>
+                                </>
+                              )}
                             </>
                           );
                         })()}
-
-                        {/* Total before payments - Hidden on Invoices, Orders, Quotations, and POs */}
-                        {type !== "INVOICE" &&
-                          type !== "ORDER" &&
-                          type !== "QUOTATION" &&
-                          type !== "SUBSCRIPTION" &&
-                          type !== "PO" && (
-                            <View style={s.summaryRow}>
-                              <Text style={{ fontWeight: "bold" }}>
-                                Total Amount
-                              </Text>
-                              <Text style={{ textAlign: "right" }}>
-                                {currency}{" "}
-                                {formatAmount(
-                                  "totalAmount" in data ? data.totalAmount : 0,
-                                )}
-                              </Text>
-                            </View>
-                          )}
-
-                        {/* Subscription Totals */}
-                        {type === "SUBSCRIPTION" && (
-                          <View style={s.totalRow}>
-                            <Text>Recurring Total</Text>
-                            <Text style={{ textAlign: "right" }}>
-                              {currency}{" "}
-                              {formatAmount(
-                                "totalAmount" in data ? data.totalAmount : 0,
-                              )}
-                            </Text>
-                          </View>
-                        )}
                       </View>
                     </View>
                   </View>
@@ -10607,7 +10785,12 @@ export const PrimeDocument = ({
               </View>
 
               {/* Transaction Rows */}
-              {data.transactions.map((txn, i) => (
+              {data.transactions.map((txn: any, i: number) => {
+                const txnDesc = String(txn.description || txn.memo || txn.reference || "—");
+                const txnBal = txn.balance ?? txn.runningBalance ?? 0;
+                const txnType = String(txn.type || txn.transactionType || (txn.debit > 0 ? "Debit" : txn.credit > 0 ? "Credit" : "—"));
+                const txnRef = String(txn.reference || txn.refNo || "—");
+                return (
                 <View
                   key={i}
                   style={{
@@ -10638,7 +10821,7 @@ export const PrimeDocument = ({
                       color: monoText(mode, "#1e293b"),
                     }}
                   >
-                    {txn.memo || txn.reference || "—"}
+                    {txnDesc}
                   </Text>
                   <Text
                     style={{
@@ -10648,17 +10831,17 @@ export const PrimeDocument = ({
                       color: monoText(mode, "#334155"),
                     }}
                   >
-                    {txn.reference || "—"}
+                    {txnRef}
                   </Text>
                   <Text
                     style={{
                       flex: 1,
                       fontSize: 8,
                       fontFamily: "Courier",
-                      color: monoText(mode, "#94a3b8"),
+                      color: monoText(mode, "#475569"),
                     }}
                   >
-                    {"—"}
+                    {txnRef}
                   </Text>
                   <Text
                     style={{
@@ -10667,7 +10850,7 @@ export const PrimeDocument = ({
                       color: monoText(mode, "#64748b"),
                     }}
                   >
-                    {"—"}
+                    {txnType}
                   </Text>
                   <Text
                     style={{
@@ -10701,10 +10884,11 @@ export const PrimeDocument = ({
                     }}
                   >
                     {currency}
-                    {formatAmount(txn.runningBalance)}
+                    {formatAmount(Number(txnBal))}
                   </Text>
                 </View>
-              ))}
+                );
+              })}
 
               {/* Totals Row */}
               <View
@@ -10746,7 +10930,7 @@ export const PrimeDocument = ({
                     DR: {currency}
                     {formatAmount(
                       Number(
-                        "totalInvoiced" in data ? dataAny.totalInvoiced : 0,
+                        dataAny.totalDebit ?? dataAny.totalInvoiced ?? 0,
                       ),
                     )}
                   </Text>
@@ -10760,7 +10944,7 @@ export const PrimeDocument = ({
                     CR: {currency}
                     {formatAmount(
                       Number(
-                        "totalReceived" in data ? dataAny.totalReceived : 0,
+                        dataAny.totalCredit ?? dataAny.totalReceived ?? 0,
                       ),
                     )}
                   </Text>
@@ -10772,7 +10956,7 @@ export const PrimeDocument = ({
                       fontWeight: "black",
                       color: monoText(
                         mode,
-                        Number("finalBalance" in data ? data.finalBalance : 0) >
+                        Number(dataAny.closingBalance ?? dataAny.finalBalance ?? 0) >
                           0
                           ? "#f87171"
                           : "#4ade80",
@@ -10781,7 +10965,7 @@ export const PrimeDocument = ({
                   >
                     {currency}
                     {formatAmount(
-                      Number("finalBalance" in data ? data.finalBalance : 0),
+                      Number(dataAny.closingBalance ?? dataAny.finalBalance ?? 0),
                     )}
                   </Text>
                 </View>
@@ -10821,7 +11005,7 @@ export const PrimeDocument = ({
                 >
                   {currency}
                   {formatAmount(
-                    Number("finalBalance" in data ? data.finalBalance : 0),
+                    Number(dataAny.closingBalance ?? dataAny.finalBalance ?? 0),
                   )}
                 </Text>
               </View>

@@ -461,6 +461,7 @@ export interface ApiPosCatalog {
     customerId: number;
     customerName: string;
     customerPhone: string;
+    cashierName: string;
     orderDate: string;
     grossSubtotal: number;
     promoCode: string | null;
@@ -486,6 +487,7 @@ export interface ApiPosCatalog {
       amount: number;
       referenceNumber: string | null;
     }>;
+    lines: Array<{ desc: string; qty: number; price: number; total: number }>;
     createdAt: string;
   }>;
 }

@@ -12,8 +12,9 @@ import { WifiOff, Wifi } from 'lucide-react';
  * External-provider actions (AI, Twilio, QR generation) are always online-only
  * and fail closed server-side; this banner covers the shared "offline" state.
  */
-export const OnlineStatusBanner: React.FC<{ scope?: string }> = ({
+export const OnlineStatusBanner: React.FC<{ scope?: string; compact?: boolean }> = ({
   scope = 'POS checkout, refunds and inventory actions',
+  compact = false,
 }) => {
   const [online, setOnline] = useState<boolean>(
     typeof navigator === 'undefined' ? true : navigator.onLine
@@ -29,6 +30,27 @@ export const OnlineStatusBanner: React.FC<{ scope?: string }> = ({
       window.removeEventListener('offline', off);
     };
   }, []);
+
+  if (compact) {
+    return online ? (
+      <span
+        className="inline-flex shrink-0 items-center gap-1.5 text-2xs font-semibold text-brand-700 dark:text-brand-300"
+        title={`${scope} are available and post to the server immediately.`}
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-brand-600 dark:bg-brand-400" aria-hidden="true" />
+        Online
+      </span>
+    ) : (
+      <span
+        role="status"
+        className="inline-flex shrink-0 items-center gap-1.5 text-2xs font-semibold text-amber-700 dark:text-amber-300"
+        title={`Offline — ${scope} are unavailable. Reconnect to continue; nothing has been lost.`}
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+        Offline
+      </span>
+    );
+  }
 
   if (online) {
     return (
