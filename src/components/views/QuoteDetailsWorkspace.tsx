@@ -13,6 +13,7 @@ import {
 } from '../../transaction-interaction';
 import type { TransactionRef } from '../../transaction-interaction';
 import { openQuotationPreview, downloadQuotationPdf } from './quotationDocument';
+import { SendDocumentModal } from '../modals/SendDocumentModal';
 import {
   LineEditor,
   emptyLine,
@@ -127,6 +128,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [versionNo, setVersionNo] = useState<number>(q.current_version);
   const [showRevisionForm, setShowRevisionForm] = useState(initialEdit && canWrite);
+  const [sendMode, setSendMode] = useState<'send' | 'resend' | null>(null);
   const [newVersionLines, setNewVersionLines] = useState<LineDraft[]>([emptyLine()]);
   const [showCommercialForm, setShowCommercialForm] = useState(false);
   const [commercialForm, setCommercialForm] = useState({
@@ -140,6 +142,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
   useEffect(() => {
     setVersionNo(detail.quote.current_version);
     setShowRevisionForm(Boolean(initialEdit));
+    setSendMode(null);
     setNewVersionLines([emptyLine()]);
     setShowCommercialForm(false);
     setError(null);
@@ -196,12 +199,18 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
       triggerShortcutNotice(`Quotation ${q.quote_number} marked ${statusLabel(status)}`);
     });
 
-  const handleResend = () =>
-    run(async () => {
+  const handleSendViaModal = async () => {
+    if (sendMode === 'resend') {
       const updated = await quoteApi.resend(q.id);
       await onUpdated(updated);
       triggerShortcutNotice(`Quotation ${q.quote_number} resent`);
-    });
+      return;
+    }
+    const updated = await quoteApi.setStatus(q.id, 'sent');
+    await onUpdated(updated);
+    await reloadList();
+    triggerShortcutNotice(`Quotation ${q.quote_number} marked ${statusLabel('sent')}`);
+  };
 
   const handleRenew = () =>
     run(async () => {
@@ -218,14 +227,26 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
       triggerShortcutNotice(`Duplicated as ${created.quote.quote_number}`);
     });
 
+  // Conversion is only offered once the quotation has been sent — never from
+  // draft. The backend only converts `accepted` quotes, so a merely-sent
+  // quote is marked accepted first; the audit trail records both steps.
+  const ensureAcceptedForConvert = async () => {
+    if (q.status === 'sent') {
+      await quoteApi.setStatus(q.id, 'accepted');
+    }
+  };
+
   const handleConvert = () =>
     run(async () => {
       const ok = await appDialog.confirm({
         title: 'Convert to invoice',
-        message: `Create an invoice from ${q.quote_number}? The quotation will be locked against further edits.`,
+        message: q.status === 'sent'
+          ? `Create an invoice from ${q.quote_number}? The quotation will be marked accepted and locked against further edits.`
+          : `Create an invoice from ${q.quote_number}? The quotation will be locked against further edits.`,
         confirmLabel: 'Convert',
       });
       if (!ok) return;
+      await ensureAcceptedForConvert();
       const res = await quoteApi.convert(q.id);
       const refreshed = await quoteApi.get(q.id);
       await onUpdated(refreshed);
@@ -244,10 +265,13 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
     run(async () => {
       const ok = await appDialog.confirm({
         title: 'Convert to sales order',
-        message: `Create a sales order from ${q.quote_number}? The quotation will be locked against further edits.`,
+        message: q.status === 'sent'
+          ? `Create a sales order from ${q.quote_number}? The quotation will be marked accepted and locked against further edits.`
+          : `Create a sales order from ${q.quote_number}? The quotation will be locked against further edits.`,
         confirmLabel: 'Convert',
       });
       if (!ok) return;
+      await ensureAcceptedForConvert();
       const res = await quoteApi.convertToSalesOrder(q.id);
       const so = (res as any)?.salesOrder;
       const refreshed = await quoteApi.get(q.id);
@@ -362,7 +386,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
   const statusActions = (
     <div className="flex flex-wrap items-center gap-2">
       {canWrite && q.status === 'draft' && (
-        <button type="button" onClick={() => handleStatus('sent')} disabled={busy} className="btn btn-primary">
+        <button type="button" onClick={() => setSendMode('send')} disabled={busy} className="btn btn-primary">
           <Send className="w-4 h-4" /> Send
         </button>
       )}
@@ -374,7 +398,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
           <button type="button" onClick={() => handleStatus('declined')} disabled={busy} className="btn btn-secondary">
             <Ban className="w-4 h-4" /> Decline
           </button>
-          <button type="button" onClick={handleResend} disabled={busy} className="btn btn-secondary">
+          <button type="button" onClick={() => setSendMode('resend')} disabled={busy} className="btn btn-secondary">
             <Send className="w-4 h-4" /> Resend
           </button>
         </>
@@ -384,7 +408,7 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
           <Pencil className="w-4 h-4" /> Edit
         </button>
       )}
-      {canWrite && q.status === 'accepted' && (
+      {canWrite && ['sent', 'accepted'].includes(q.status) && (
         <>
           {canConvertInvoice && (
             <button type="button" onClick={handleConvert} disabled={busy} className="btn btn-primary">
@@ -394,10 +418,12 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
           <button type="button" onClick={handleConvertToSalesOrder} disabled={busy} className="btn btn-secondary">
             <ShoppingCart className="w-4 h-4" /> Convert to Sales Order
           </button>
-          <button type="button" onClick={handleDuplicate} disabled={busy} className="btn btn-secondary">
-            <Copy className="w-4 h-4" /> Duplicate
-          </button>
         </>
+      )}
+      {canWrite && q.status === 'accepted' && (
+        <button type="button" onClick={handleDuplicate} disabled={busy} className="btn btn-secondary">
+          <Copy className="w-4 h-4" /> Duplicate
+        </button>
       )}
       {canWrite && q.status === 'declined' && (
         <button type="button" onClick={handleDuplicate} disabled={busy} className="btn btn-secondary">
@@ -958,12 +984,49 @@ export const QuoteDetailsWorkspace: React.FC<QuoteDetailsWorkspaceProps> = ({
                 </div>
               )}
               {!['converted', 'converted_to_sales_order'].includes(q.status) && (
-                <div className="text-2xs text-slate-400">Not yet converted — conversion links appear here after acceptance.</div>
+                <div className="text-2xs text-slate-400">
+                  Not yet converted — send the quotation first, then convert it to an invoice or a sales order.
+                </div>
               )}
             </div>
           </Panel>
         </div>
       </div>
+
+      <SendDocumentModal
+        open={Boolean(sendMode)}
+        onClose={() => setSendMode(null)}
+        document={
+          sendMode
+            ? {
+                sourceModule: 'quote_workspace',
+                documentType: 'Quotation',
+                documentKind: 'quote',
+                documentId: q.id,
+                documentNumber: q.quote_number,
+                title: q.title,
+                customerId: customer?.id ?? q.customer_id ?? undefined,
+                recipientName: customerName === '—' ? undefined : customerName,
+                recipientEmail: customer?.email || undefined,
+                recipientPhone: customer?.phone || undefined,
+                amountLabel: formatCurrency(Number(selectedVersion?.total ?? q.total ?? 0), currency),
+                statusLabel: statusLabel(q.status),
+                dateLabel: shortDate(q.valid_until || q.created_at),
+                summaryText: [
+                  `Quotation ${q.quote_number} (${q.title})`,
+                  selectedVersion ? `Version: v${selectedVersion.version_no}` : null,
+                  q.valid_until ? `Valid until: ${shortDate(q.valid_until)}` : null,
+                  q.payment_terms ? `Payment terms: ${q.payment_terms}` : null,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+                onCustomSend: async () => {
+                  await handleSendViaModal();
+                },
+              }
+            : null
+        }
+      />
     </div>
   );
 };

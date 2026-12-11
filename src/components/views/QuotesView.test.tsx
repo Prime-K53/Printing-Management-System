@@ -105,6 +105,33 @@ vi.mock('../modals/NewInvoiceModal', () => ({
   NewInvoiceModal: () => null,
 }));
 
+// Stub the WhatsApp dispatch modal: "Confirm dispatch" runs the payload's
+// onCustomSend (the quote status flip) exactly as Confirm Sent does.
+vi.mock('../modals/SendDocumentModal', async () => {
+  const React = await import('react');
+  return {
+    SendDocumentModal: ({ open, document: doc, onClose }: any) =>
+      !open || !doc
+        ? null
+        : React.createElement(
+            'div',
+            null,
+            React.createElement('span', null, `Send ${doc.documentType}`),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                onClick: async () => {
+                  await doc.onCustomSend?.({ channel: 'whatsapp', recipient: '', subject: '', body: '' });
+                  onClose();
+                },
+              },
+              'Confirm dispatch'
+            )
+          ),
+  };
+});
+
 vi.mock('./quotationDocument', () => ({
   openQuotationPreview: (...args: any[]) => mocks.openQuotationPreview(...args),
   downloadQuotationPdf: (...args: any[]) => mocks.downloadQuotationPdf(...args),
@@ -254,6 +281,11 @@ beforeEach(() => {
     quote: makeQuote('converted', { invoice_id: 9, invoice_number: 'INV-0009' }),
     invoice: { id: 9, invoiceNumber: 'INV-0009' },
   });
+  mocks.quoteApi.setStatus.mockResolvedValue(makeDetail('sent'));
+  mocks.quoteApi.resend.mockResolvedValue(makeDetail('sent'));
+  mocks.quoteApi.convertToSalesOrder.mockResolvedValue({
+    salesOrder: { id: 21, salesOrderNumber: 'SO-0021' },
+  });
   mocks.commercialApi.listInventory.mockResolvedValue([]);
   mocks.requestJson.mockImplementation(async () => ({ logs: mocks.state.auditLogs }));
   mocks.appDialogConfirm.mockResolvedValue(true);
@@ -356,12 +388,12 @@ describe('status-aware actions', () => {
     [
       'draft',
       ['Send', 'Edit', 'Delete', 'Print', 'Download'],
-      ['Accept', 'Decline', 'Resend', 'Convert to Invoice', 'Duplicate', 'Renew', 'View linked invoice', 'Open sales order'],
+      ['Accept', 'Decline', 'Resend', 'Convert to Invoice', 'Convert to Sales Order', 'Duplicate', 'Renew', 'View linked invoice', 'Open sales order'],
     ],
     [
       'sent',
-      ['Accept', 'Decline', 'Resend', 'Edit', 'Delete', 'Print', 'Download'],
-      ['Send', 'Convert to Invoice', 'Duplicate', 'Renew'],
+      ['Accept', 'Decline', 'Resend', 'Convert to Invoice', 'Convert to Sales Order', 'Edit', 'Delete', 'Print', 'Download'],
+      ['Send', 'Duplicate', 'Renew'],
     ],
     [
       'accepted',
@@ -538,5 +570,63 @@ describe('convert to invoice', () => {
 
     expect(mocks.quoteApi.convert).not.toHaveBeenCalled();
     expect(mocks.openPrimePreview).not.toHaveBeenCalled();
+  });
+
+  it('marks a sent (not yet accepted) quotation accepted before converting to invoice', async () => {
+    mocks.quoteApi.get.mockImplementation(async () => makeDetail('sent'));
+    mocks.quoteApi.setStatus.mockResolvedValue(makeDetail('accepted'));
+    await openWorkspace();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Convert to Invoice' }));
+
+    await waitFor(() => expect(mocks.quoteApi.convert).toHaveBeenCalledWith(7));
+    expect(mocks.quoteApi.setStatus).toHaveBeenCalledWith(7, 'accepted');
+    const acceptOrder = mocks.quoteApi.setStatus.mock.invocationCallOrder[0];
+    const convertOrder = mocks.quoteApi.convert.mock.invocationCallOrder[0];
+    expect(acceptOrder).toBeLessThan(convertOrder);
+  });
+});
+
+// ── List-level Send → Resend lifecycle ──────────────────────────────────────
+
+describe('list send/resend actions', () => {
+  it('draft row offers Send; after dispatch the status is sent and the action reads Resend', async () => {
+    let listCalls = 0;
+    mocks.quoteApi.list.mockImplementation(async () => {
+      listCalls += 1;
+      return [makeListQuote({ status: listCalls > 1 ? 'sent' : 'draft' })];
+    });
+
+    render(<QuotesView />);
+    await screen.findByTestId('quote-row-7');
+
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resend' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Convert to SO' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm dispatch' }));
+
+    await waitFor(() => expect(mocks.quoteApi.setStatus).toHaveBeenCalledWith(7, 'sent'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Resend' })).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+    // Once sent, conversion becomes available from the list row.
+    expect(screen.getByRole('button', { name: 'Convert to SO' })).toBeInTheDocument();
+  });
+
+  it('sent row menu offers Resend, Accept and both conversions; draft conversion stays hidden', async () => {
+    mocks.quoteApi.list.mockImplementation(async () => [
+      makeListQuote({ status: 'sent' }),
+    ]);
+
+    render(<QuotesView />);
+    await screen.findByTestId('quote-row-7');
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for QT-0007' }));
+
+    expect(await screen.findByRole('menuitem', { name: 'Resend quotation' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Accept quotation' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Convert to Invoice' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Convert to Sales Order' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Send quotation' })).toBeNull();
   });
 });

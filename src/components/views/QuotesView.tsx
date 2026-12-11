@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
+import { downloadSafeCsv } from '../../utils/csv';
 import { useAuth } from '../../context/AuthContext';
 import { formatCurrency } from '../../utils/currency';
 import { quoteApi, ApiQuote, ApiQuoteDetail } from '../../services/quoteApi';
+import { ACCOUNTING_UPDATED_EVENT } from '../../services/accountingApi';
 import { commercialApi } from '../../services/commercialApi';
 import {
   OPEN_QUOTE_EVENT,
@@ -13,6 +15,8 @@ import {
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import { appDialog } from '../../design-system';
 import {
+  Ban,
+  Check,
   Loader2,
   Plus,
   FileText,
@@ -24,11 +28,14 @@ import {
   Download,
   Copy,
   Receipt,
+  Send,
   ShoppingCart,
 } from 'lucide-react';
 import { Button, EmptyState, InlineAlert, LoadingState, PageHeader, PageShell } from '../common/ui';
 import { RowActionMenu, RowActionItem } from '../common/RowActionMenu';
+import { TableSelectionBar } from '../common/TableSelectionBar';
 import { NewInvoiceModal } from '../modals/NewInvoiceModal';
+import { SendDocumentModal } from '../modals/SendDocumentModal';
 import { QuoteDetailsWorkspace } from './QuoteDetailsWorkspace';
 import { openQuotationPreview, downloadQuotationPdf } from './quotationDocument';
 import { STATUS_TONE, statusLabel } from './quoteEditorParts';
@@ -52,6 +59,10 @@ export const QuotesView: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
 
   const [detail, setDetail] = useState<ApiQuoteDetail | null>(null);
+  // Quotation targeted by the list-level Send/Resend dispatch modal. Drafts
+  // dispatch as "Send"; once the quote is `sent` the same action is "Resend".
+  const [sendTarget, setSendTarget] = useState<ApiQuote | null>(null);
+  const [rowBusyId, setRowBusyId] = useState<number | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [editOnOpen, setEditOnOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -72,13 +83,20 @@ export const QuotesView: React.FC = () => {
     try {
       setQuotes(await quoteApi.list());
     } catch (err: any) {
-      setError(err?.message || 'Failed to load quotes');
+      const msg = err?.message || 'Failed to load quotes';
+      setError(msg);
+      triggerShortcutNotice(msg, 'error', { actionLabel: 'Retry', onAction: () => { void load(); } });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [triggerShortcutNotice]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const handler = () => { void load(); };
+    window.addEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+  }, [load]);
 
   useEffect(() => {
     const applyQuoteTarget = (target: GenericRecordOpenTarget | null): boolean => {
@@ -197,14 +215,77 @@ export const QuotesView: React.FC = () => {
     }
   };
 
+  // Conversion is only offered once a quotation has been sent (never from
+  // draft). The backend only converts `accepted` quotes, so a merely-sent
+  // quote is marked accepted first — the audit trail records both steps.
+  const ensureAcceptedForConvert = async (id: number) => {
+    const current = quotes.find(q => q.id === id);
+    if (current?.status === 'sent') {
+      await quoteApi.setStatus(id, 'accepted');
+    }
+  };
+
+  const rowAccept = async (id: number) => {
+    setRowBusyId(id);
+    setError(null);
+    try {
+      await quoteApi.setStatus(id, 'accepted');
+      triggerShortcutNotice('Quotation marked Accepted');
+      await load();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to accept quotation');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const rowDecline = async (q: ApiQuote) => {
+    const ok = await appDialog.confirm({
+      title: 'Decline quotation',
+      message: `Decline ${q.quote_number}? The customer will no longer be able to accept it.`,
+      confirmLabel: 'Decline',
+      destructive: true,
+    });
+    if (!ok) return;
+    setRowBusyId(q.id);
+    setError(null);
+    try {
+      await quoteApi.setStatus(q.id, 'declined');
+      triggerShortcutNotice(`Quotation ${q.quote_number} marked Declined`);
+      await load();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to decline quotation');
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  // Runs when the dispatch modal confirms the document was actually sent:
+  // a draft flips to `sent` (its action then reads "Resend"), an already-sent
+  // quote records a resend.
+  const handleListSendDispatch = async (target: ApiQuote) => {
+    if (target.status === 'sent') {
+      await quoteApi.resend(target.id);
+      triggerShortcutNotice(`Quotation ${target.quote_number} resent`);
+    } else {
+      await quoteApi.setStatus(target.id, 'sent');
+      triggerShortcutNotice(`Quotation ${target.quote_number} marked ${statusLabel('sent')}`);
+    }
+    await load();
+  };
+
   const rowConvertToInvoice = async (id: number) => {
+    const quote = quotes.find(q => q.id === id);
     const ok = await appDialog.confirm({
       title: 'Convert to invoice',
-      message: 'Create an invoice from this quotation? It will be locked against further edits.',
+      message: quote?.status === 'sent'
+        ? 'Create an invoice from this quotation? It will be marked accepted and locked against further edits.'
+        : 'Create an invoice from this quotation? It will be locked against further edits.',
       confirmLabel: 'Convert',
     });
     if (!ok) return;
     try {
+      await ensureAcceptedForConvert(id);
       const res = await quoteApi.convert(id);
       triggerShortcutNotice(
         res?.idempotentReplay ? 'Already converted — no duplicate invoice created' : 'Quotation converted to invoice'
@@ -217,6 +298,7 @@ export const QuotesView: React.FC = () => {
 
   const rowConvertToSalesOrder = async (id: number) => {
     try {
+      await ensureAcceptedForConvert(id);
       const res = await quoteApi.convertToSalesOrder(id);
       const so = (res as any)?.salesOrder;
       triggerShortcutNotice(`Quotation #${id} converted to Sales Order ${so?.salesOrderNumber || ''}`);
@@ -246,7 +328,17 @@ export const QuotesView: React.FC = () => {
     }
     items.push({ id: 'print', label: 'Print', icon: <Printer className="w-3.5 h-3.5" />, onClick: () => void rowPrint(q.id) });
     items.push({ id: 'download', label: 'Download PDF', icon: <Download className="w-3.5 h-3.5" />, onClick: () => void rowDownload(q.id) });
-    if (canWrite && q.status === 'accepted') {
+    // Send is shown only while the quotation is a draft; once sent, the same
+    // action is offered as Resend (status stays `sent`, audit records resend).
+    if (canWrite && q.status === 'draft') {
+      items.push({ id: 'send', label: 'Send quotation', icon: <Send className="w-3.5 h-3.5" />, onClick: () => setSendTarget(q) });
+    }
+    if (canWrite && q.status === 'sent') {
+      items.push({ id: 'resend', label: 'Resend quotation', icon: <Send className="w-3.5 h-3.5" />, onClick: () => setSendTarget(q) });
+      items.push({ id: 'accept', label: 'Accept quotation', icon: <Check className="w-3.5 h-3.5" />, onClick: () => void rowAccept(q.id) });
+      items.push({ id: 'decline', label: 'Decline quotation', icon: <Ban className="w-3.5 h-3.5" />, danger: true, onClick: () => void rowDecline(q) });
+    }
+    if (canWrite && ['sent', 'accepted'].includes(q.status)) {
       if (canConvertInvoice) {
         items.push({ id: 'convert-invoice', label: 'Convert to Invoice', icon: <Receipt className="w-3.5 h-3.5" />, onClick: () => void rowConvertToInvoice(q.id) });
       }
@@ -359,13 +451,21 @@ export const QuotesView: React.FC = () => {
             </Button>
           )}
         </div>
-        {Object.values(selectedIds).some(Boolean) && (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-white/10 dark:bg-white/[0.03]">
-            <span className="font-semibold">{Object.values(selectedIds).filter(Boolean).length} selected</span>
-            <Button type="button" variant="secondary" size="sm" onClick={() => { const ids = Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => Number(k)); const rows = quotes.filter(q => ids.includes(q.id)); const csv = ['Quote,Customer,Status,Total', ...rows.map(r => `"${r.quote_number}","${r.customer_name || ''}","${r.status}","${r.total}"`)].join('\n'); const blob = new Blob([csv], { type: 'text/csv' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'quotations.csv'; a.click(); }}>Export CSV</Button>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedIds({})}>Clear</Button>
-          </div>
-        )}
+        <TableSelectionBar
+          count={Object.values(selectedIds).filter(Boolean).length}
+          onExportCsv={() => {
+            const ids = Object.entries(selectedIds)
+              .filter(([, v]) => v)
+              .map(([k]) => Number(k));
+            const rows = quotes.filter(q => ids.includes(q.id));
+            downloadSafeCsv(
+              'quotations.csv',
+              ['Quote', 'Customer', 'Status', 'Total'],
+              rows.map(r => [r.quote_number, r.customer_name || '', r.status, r.total])
+            );
+          }}
+          onClear={() => setSelectedIds({})}
+        />
       </div>
       {error && (
         <InlineAlert tone="error" onDismiss={() => setError(null)}>
@@ -384,6 +484,37 @@ export const QuotesView: React.FC = () => {
         }}
       />
 
+      <SendDocumentModal
+        open={Boolean(sendTarget)}
+        onClose={() => setSendTarget(null)}
+        document={
+          sendTarget
+            ? {
+                sourceModule: 'quote_list',
+                documentType: 'Quotation',
+                documentKind: 'quote',
+                documentId: sendTarget.id,
+                documentNumber: sendTarget.quote_number,
+                title: sendTarget.title,
+                customerId: sendTarget.customer_id,
+                recipientName: sendTarget.customer_name || undefined,
+                amountLabel: formatCurrency(Number(sendTarget.total || 0), currency),
+                statusLabel: statusLabel(sendTarget.status),
+                dateLabel: sendTarget.valid_until ? String(sendTarget.valid_until).slice(0, 10) : undefined,
+                summaryText: [
+                  `Quotation ${sendTarget.quote_number} (${sendTarget.title})`,
+                  sendTarget.valid_until ? `Valid until: ${String(sendTarget.valid_until).slice(0, 10)}` : null,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+                onCustomSend: async () => {
+                  await handleListSendDispatch(sendTarget);
+                },
+              }
+            : null
+        }
+      />
+
       {detailLoading ? (
         <div className="surface">
           <LoadingState label="Opening quotation..." rows={3} />
@@ -396,7 +527,7 @@ export const QuotesView: React.FC = () => {
         <div className="surface">
           <EmptyState
             title="No quotes yet"
-            description="Create a commercial quotation to calculate pricing and convert accepted deals to sales orders."
+            description="Create a commercial quotation, send it to the customer, then convert it to a sales order or invoice."
             icon={<FileText className="h-5 w-5" />}
             action={<Button type="button" variant="primary" onClick={() => setShowForm(true)} icon={<Plus className="h-3.5 w-3.5" />}>Create first quotation</Button>}
           />
@@ -464,7 +595,10 @@ export const QuotesView: React.FC = () => {
                   <td className="text-right">
                     <div className="flex justify-end gap-1.5" onClick={e => e.stopPropagation()}>
                       <button type="button" onClick={() => void openQuote(q.id)} className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-2xs font-semibold">View</button>
-                      {canWrite && q.status === 'accepted' && <button type="button" onClick={() => void rowConvertToSalesOrder(q.id)} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Convert to SO</button>}
+                      {canWrite && q.status === 'draft' && <button type="button" disabled={rowBusyId === q.id} onClick={() => setSendTarget(q)} className="px-2 py-1 rounded bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300 text-2xs font-semibold">Send</button>}
+                      {canWrite && q.status === 'sent' && <button type="button" disabled={rowBusyId === q.id} onClick={() => setSendTarget(q)} className="px-2 py-1 rounded bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300 text-2xs font-semibold">Resend</button>}
+                      {canWrite && q.status === 'accepted' && canConvertInvoice && <button type="button" disabled={rowBusyId === q.id} onClick={() => void rowConvertToInvoice(q.id)} className="px-2 py-1 rounded bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-300 text-2xs font-semibold">Convert to Invoice</button>}
+                      {canWrite && ['sent', 'accepted'].includes(q.status) && <button type="button" disabled={rowBusyId === q.id} onClick={() => void rowConvertToSalesOrder(q.id)} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Convert to SO</button>}
                       {q.status === 'converted_to_sales_order' && <button type="button" onClick={() => setCurrentView('sales-orders')} className="px-2 py-1 rounded bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300 text-2xs font-semibold">Open SO</button>}
                       {canWrite && ['draft', 'sent', 'declined', 'expired'].includes(q.status) && <button type="button" onClick={() => void handleDelete(q.id).catch(() => undefined)} className="px-2 py-1 rounded text-rose-600 text-2xs font-semibold">Delete</button>}
                       <RowActionMenu items={rowMenuItems(q)} label={`Actions for ${q.quote_number}`} />
