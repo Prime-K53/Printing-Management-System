@@ -1378,21 +1378,15 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
 
   const pagedInvoices = pageSlice(filteredInvoices, page, pageSize);
 
+  // No tab switcher: Invoices & Receipts is the default (and only tabbed)
+  // section here; Payments, Credit Memos, Recurring, and Reminders & Log
+  // live in standalone modules (see PaymentsView / CreditMemosView / etc.).
   const salesTabs: Array<{
     id: SalesTab;
     label: string;
     icon: React.ReactNode;
     badge: number;
-  }> = [
-    {
-      id: 'invoices',
-      label: 'Invoices & Receipts',
-      icon: <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />,
-      badge: invoices.length,
-    },
-    // Payments, Credit Memos, Recurring, and Reminders & Log now live in
-    // standalone modules (see PaymentsView / CreditMemosView / etc.).
-  ];
+  }> = [];
 
   const openModalFor = (mode: 'invoice' | 'sales_receipt' | 'estimate') => {
     setDocMode(mode);
@@ -2509,12 +2503,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
           Header strip only — the section table below is the module's single card. */}
       {!lockedTab && (
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-1 pb-3 dark:border-slate-800">
-        <Tabs
-          tabs={salesTabs}
-          value={activeTab}
-          onChange={setActiveTab}
-          ariaLabel="Sales ledger sections"
-        />
+        {salesTabs.length > 0 && (
+          <Tabs
+            tabs={salesTabs}
+            value={activeTab}
+            onChange={setActiveTab}
+            ariaLabel="Sales ledger sections"
+          />
+        )}
         <div className="relative w-full sm:w-64">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
           <input
