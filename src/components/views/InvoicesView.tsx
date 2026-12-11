@@ -2505,9 +2505,10 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
         onRetry={loadData}
       />
 
-      {/* Unified Tabs + Search Toolbar (hidden in locked standalone sections) */}
+      {/* Unified Tabs + Search Toolbar (hidden in locked standalone sections).
+          Header strip only — the section table below is the module's single card. */}
       {!lockedTab && (
-      <div className="surface flex flex-wrap items-center justify-between gap-3 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-1 pb-3 dark:border-slate-800">
         <Tabs
           tabs={salesTabs}
           value={activeTab}
@@ -2524,6 +2525,38 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
             className="app-input pl-9"
           />
         </div>
+        {activeTab === 'invoices' && (
+          <div className="flex w-full flex-wrap items-center gap-1.5 text-xs">
+            {(['all', 'open', 'paid', 'receipts', 'voided'] as const).map(f => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setInvoiceFilter(f)}
+                className={`px-3 py-1 rounded-md border text-2xs font-semibold capitalize transition-colors ${
+                  invoiceFilter === f
+                    ? 'bg-brand-600 text-white border-brand-600'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {f === 'receipts' ? 'Sales Receipts' : f}
+              </button>
+            ))}
+            {activeFinancialYear && (
+              <span className="ml-auto inline-flex items-center gap-2 text-2xs text-slate-500 dark:text-slate-400">
+                <span>
+                  Period: <strong className="font-mono text-slate-700 dark:text-slate-200">{activeFinancialYear.code}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveFinancialYearId('all')}
+                  className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
+                >
+                  Show all years
+                </button>
+              </span>
+            )}
+          </div>
+        )}
       </div>
       )}
 
@@ -2534,38 +2567,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
       ) : (
         <>
           {activeTab === 'invoices' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {(['all', 'open', 'paid', 'receipts', 'voided'] as const).map(f => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setInvoiceFilter(f)}
-                    className={`px-3 py-1 rounded-md border text-2xs font-semibold capitalize transition-colors ${
-                      invoiceFilter === f
-                        ? 'bg-brand-600 text-white border-brand-600'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {f === 'receipts' ? 'Sales Receipts' : f}
-                  </button>
-                ))}
-                {activeFinancialYear && (
-                  <span className="ml-auto inline-flex items-center gap-2 text-2xs text-slate-500 dark:text-slate-400">
-                    <span>
-                      Period: <strong className="font-mono text-slate-700 dark:text-slate-200">{activeFinancialYear.code}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveFinancialYearId('all')}
-                      className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
-                    >
-                      Show all years
-                    </button>
-                  </span>
-                )}
-              </div>
-
+            <div>
               <InvoicesTable
                 rows={pagedInvoices}
                 colSpan={9}
