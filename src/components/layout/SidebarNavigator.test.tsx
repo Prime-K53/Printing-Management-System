@@ -144,38 +144,21 @@ describe('SidebarNavigator (Hub-Based)', () => {
     );
   });
 
-  it('searches hubs, modules, and aliases with parent hub labels, keyboard navigation, and empty state', () => {
+  it('does not render Quick Action or sidebar navigation search', () => {
     render(<SidebarNavigator />);
 
-    const search = screen.getByLabelText('Search hubs and modules');
-    fireEvent.change(search, { target: { value: 'purchase order' } });
-
-    const poOption = screen.getByRole('option', { name: /Purchase Orders/ });
-    expect(poOption).toBeInTheDocument();
-    expect(poOption).toHaveTextContent('Purchasing & Suppliers');
-
-    fireEvent.keyDown(search, { key: 'Enter' });
-    expect(accountingState.setCurrentView).toHaveBeenCalledWith('bills', {
-      tab: 'purchaseOrders',
-    });
-
-    fireEvent.change(search, { target: { value: 'zzzz-no-match' } });
-    expect(screen.getByRole('status')).toHaveTextContent(/No hubs or modules match/);
-    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-    expect((search as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('button', { name: 'Quick Action' })).toBeNull();
+    expect(screen.queryByLabelText('Search hubs and modules')).toBeNull();
+    expect(screen.queryByPlaceholderText(/Search hubs & modules/)).toBeNull();
   });
 
-  it('filters hubs and search results strictly by user permissions', () => {
+  it('filters hubs strictly by user permissions', () => {
     authState.permissions = ['invoices:read'];
     render(<SidebarNavigator />);
 
     expect(screen.getByRole('button', { name: /Customers & Sales/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /People & Compliance/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Administration/ })).toBeNull();
-
-    const search = screen.getByLabelText('Search hubs and modules');
-    fireEvent.change(search, { target: { value: 'payroll' } });
-    expect(screen.getByRole('status')).toHaveTextContent(/No hubs or modules match/);
   });
 
   it('renders consolidated badge counts on hubs and supports collapsed mode with tooltips', () => {
@@ -197,11 +180,9 @@ describe('SidebarNavigator (Hub-Based)', () => {
     });
     expect(collapsedPurchasing).toHaveAttribute('data-tooltip', 'Purchasing & Suppliers');
     expect(collapsedPurchasing.querySelector('.nav-count-dot')).not.toBeNull();
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Expand sidebar and search hubs and modules' })
-    );
-    expect(accountingState.setIsSidebarCollapsed).toHaveBeenCalledWith(false);
+    expect(
+      screen.queryByRole('button', { name: 'Expand sidebar and search hubs and modules' })
+    ).toBeNull();
   });
 
   it('renders organisation and financial year controls and shows switcher only for multi-company access', () => {

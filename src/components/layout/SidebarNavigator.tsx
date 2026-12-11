@@ -1,32 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Building2,
-  Check,
-  ChevronRight,
-  ChevronsUpDown,
-  Coins,
-  FileSpreadsheet,
-  FileText,
-  Landmark,
-  Plus,
-  Printer,
-  Receipt,
-  Scale,
-  Search,
-  X,
-} from 'lucide-react';
+import { Building2, Check, ChevronRight, ChevronsUpDown, Printer, X } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
 import { useCompanyIdentity } from '../../hooks/useCompanyIdentity';
 import { useNavigationBadges } from '../../hooks/useNavigationBadges';
-import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
+import { parseWorkspaceLocation, type WorkspaceRouteQuery } from '../../routing/workspaceRoutes';
 import {
   getAuthorizedGlobalItems,
   getAuthorizedHubs,
   getHubActionableBadgeCount,
   resolveHubForView,
-  searchNavigation,
-  type NavigationSearchResult,
 } from '../../config/navigationConfig';
 import { FinancialYearSwitcher } from './header/FinancialYearSwitcher';
 
@@ -34,11 +17,6 @@ export const SidebarNavigator: React.FC = () => {
   const {
     currentView,
     setCurrentView,
-    setIsNewInvoiceOpen,
-    setIsReceivePaymentOpen,
-    setIsEnterBillOpen,
-    setIsWriteCheckOpen,
-    setIsPosModalOpen,
     isSidebarCollapsed,
     setIsSidebarCollapsed,
     isMobileDrawerOpen,
@@ -54,15 +32,6 @@ export const SidebarNavigator: React.FC = () => {
   const companyIdentity = useCompanyIdentity(activeCompany?.id);
   const badges = useNavigationBadges(currentView);
 
-  const [isQuickMenuOpen, setIsQuickMenuOpen] = useState(false);
-  const [quickActiveIndex, setQuickActiveIndex] = useState(0);
-  const quickMenuRef = useRef<HTMLDivElement>(null);
-  const quickButtonRef = useRef<HTMLButtonElement>(null);
-  const quickItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeSearchIndex, setActiveSearchIndex] = useState(0);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const navScrollRef = useRef<HTMLElement>(null);
 
   const [isFyOpen, setIsFyOpen] = useState(false);
@@ -80,30 +49,6 @@ export const SidebarNavigator: React.FC = () => {
     () => resolveHubForView(currentView, currentRouteQuery),
     [currentView, currentRouteQuery]
   );
-
-  // Close Quick Action menu on outside click / Escape
-  useEffect(() => {
-    if (!isQuickMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (quickMenuRef.current && !quickMenuRef.current.contains(e.target as Node)) {
-        setIsQuickMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsQuickMenuOpen(false);
-        quickButtonRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    const focusTimer = window.setTimeout(() => quickItemRefs.current[0]?.focus(), 0);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [isQuickMenuOpen]);
 
   // Close Company switcher menu on outside click / Escape
   useEffect(() => {
@@ -126,31 +71,8 @@ export const SidebarNavigator: React.FC = () => {
     };
   }, [isCompanyMenuOpen]);
 
-  // "/" focuses navigation search when expanded and focus is not inside an input
-  useEffect(() => {
-    if (isSidebarCollapsed) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      e.preventDefault();
-      searchInputRef.current?.focus();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [isSidebarCollapsed]);
-
   // Keep active item visible inside scrollable nav
   useEffect(() => {
-    if (searchQuery.trim()) return;
     const root = navScrollRef.current;
     if (!root) return;
     const activeTargetId = activeHubMatch ? activeHubMatch.hub.id : currentView;
@@ -160,7 +82,7 @@ export const SidebarNavigator: React.FC = () => {
     } catch {
       // jsdom / older engines
     }
-  }, [activeHubMatch, currentView, isSidebarCollapsed, searchQuery]);
+  }, [activeHubMatch, currentView, isSidebarCollapsed]);
 
   // Accessible mobile drawer focus trap & background scroll lock
   const drawerRef = useRef<HTMLElement>(null);
@@ -229,115 +151,9 @@ export const SidebarNavigator: React.FC = () => {
     [permissions]
   );
 
-  const isSearching = searchQuery.trim().length > 0;
-  const searchResults = useMemo(
-    () => (isSearching ? searchNavigation(searchQuery, permissions) : []),
-    [isSearching, searchQuery, permissions]
-  );
-
-  useEffect(() => {
-    setActiveSearchIndex(0);
-  }, [searchQuery]);
-
-  const handleNavigate = (
-    viewId: string,
-    queryParams?: NavigationSearchResult['queryParams']
-  ) => {
+  const handleNavigate = (viewId: string, queryParams?: WorkspaceRouteQuery) => {
     setCurrentView(viewId, queryParams);
     setIsMobileDrawerOpen(false);
-  };
-
-  const handleSelectSearchResult = (result: NavigationSearchResult) => {
-    setCurrentView(result.routeViewId, result.queryParams);
-    setSearchQuery('');
-    setIsMobileDrawerOpen(false);
-  };
-
-  const sidebarQuickItems = [
-    {
-      label: 'Point of Sale',
-      icon: Coins,
-      tone: 'text-brand-600 dark:text-brand-400',
-      action: () => setIsPosModalOpen(true),
-    },
-    {
-      label: 'New Invoice',
-      icon: FileSpreadsheet,
-      tone: 'text-amber-600 dark:text-amber-400',
-      action: () => setIsNewInvoiceOpen(true),
-    },
-    {
-      label: 'Receive Payment',
-      icon: Receipt,
-      tone: 'text-emerald-600 dark:text-emerald-400',
-      action: () => setIsReceivePaymentOpen(true),
-    },
-    {
-      label: 'Enter Bill',
-      icon: FileText,
-      tone: 'text-rose-600 dark:text-rose-400',
-      action: () => setIsEnterBillOpen(true),
-    },
-    {
-      label: 'Write Check',
-      icon: Landmark,
-      tone: 'text-sky-600 dark:text-sky-400',
-      action: () => setIsWriteCheckOpen(true),
-    },
-    {
-      label: 'Bank Reconcile',
-      icon: Scale,
-      tone: 'text-brand-600 dark:text-brand-400',
-      action: () => setCurrentView('reconciliation'),
-    },
-  ];
-
-  const onQuickMenuKeyDown = (e: React.KeyboardEvent) => {
-    const count = sidebarQuickItems.length;
-    const focusAt = (idx: number) => {
-      const wrapped = ((idx % count) + count) % count;
-      setQuickActiveIndex(wrapped);
-      quickItemRefs.current[wrapped]?.focus();
-    };
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      focusAt(quickActiveIndex + 1);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      focusAt(quickActiveIndex - 1);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      focusAt(0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      focusAt(count - 1);
-    } else if (e.key === 'Tab') {
-      setIsQuickMenuOpen(false);
-    }
-  };
-
-  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      if (searchQuery) {
-        setSearchQuery('');
-      } else {
-        e.currentTarget.blur();
-      }
-      return;
-    }
-    if (!isSearching || searchResults.length === 0) return;
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveSearchIndex(prev => (prev + 1) % searchResults.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveSearchIndex(prev => (prev - 1 + searchResults.length) % searchResults.length);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      const chosen = searchResults[activeSearchIndex] ?? searchResults[0];
-      if (chosen) handleSelectSearchResult(chosen);
-    }
   };
 
   const orgDisplayName =
@@ -369,184 +185,13 @@ export const SidebarNavigator: React.FC = () => {
         </button>
       </div>
 
-      {/* Quick Action CTA */}
-      <div ref={quickMenuRef} className={`sidebar-quick-wrap ${collapsed ? 'is-collapsed' : ''}`}>
-        <button
-          ref={quickButtonRef}
-          type="button"
-          onClick={() => {
-            setQuickActiveIndex(0);
-            setIsQuickMenuOpen(v => !v);
-          }}
-          aria-expanded={isQuickMenuOpen}
-          aria-haspopup="menu"
-          title={collapsed ? 'Quick Action' : undefined}
-          aria-label="Quick Action"
-          className={`sidebar-quick-btn ${collapsed ? 'is-collapsed' : ''}`}
-        >
-          <Plus
-            className={`h-4 w-4 shrink-0 transition-transform duration-200 ${isQuickMenuOpen ? 'rotate-45' : ''}`}
-            aria-hidden="true"
-          />
-          {!collapsed && <span>Quick Action</span>}
-        </button>
-
-        {isQuickMenuOpen && (
-          <div
-            role="menu"
-            aria-label="Quick Actions"
-            className="sidebar-quick-menu"
-            onKeyDown={onQuickMenuKeyDown}
-          >
-            <div className="sidebar-quick-accent" aria-hidden="true" />
-            <div className="sidebar-quick-heading">Quick Actions</div>
-            <div className="sidebar-quick-list">
-              {sidebarQuickItems.map((item, idx) => {
-                const QIcon = item.icon;
-                return (
-                  <button
-                    key={item.label}
-                    ref={el => {
-                      quickItemRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="menuitem"
-                    tabIndex={idx === quickActiveIndex ? 0 : -1}
-                    className="sidebar-quick-item"
-                    onMouseEnter={() => setQuickActiveIndex(idx)}
-                    onFocus={() => setQuickActiveIndex(idx)}
-                    onClick={() => {
-                      item.action();
-                      setIsQuickMenuOpen(false);
-                      setIsMobileDrawerOpen(false);
-                    }}
-                  >
-                    <QIcon className={`h-4 w-4 shrink-0 ${item.tone}`} aria-hidden="true" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Global Navigation Search */}
-      {!collapsed ? (
-        <div className="sidebar-filter">
-          <Search className="sidebar-filter-icon" aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            className="sidebar-filter-input"
-            placeholder="Search hubs & modules…  (/)"
-            aria-label="Search hubs and modules"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            onKeyDown={onSearchKeyDown}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              className="sidebar-filter-clear"
-              aria-label="Clear navigation search"
-              onClick={() => {
-                setSearchQuery('');
-                searchInputRef.current?.focus();
-              }}
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="px-2 pt-1">
-          <button
-            type="button"
-            className="nav-item nav-item-collapsed sidebar-collapsed-search"
-            title="Search hubs & modules"
-            aria-label="Expand sidebar and search hubs and modules"
-            onClick={() => {
-              setIsSidebarCollapsed?.(false);
-              window.setTimeout(() => searchInputRef.current?.focus(), 60);
-            }}
-          >
-            <Search className="nav-icon" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       {/* Primary Scrollable Navigation */}
       <nav
         ref={navScrollRef}
         className="flex-1 space-y-1 overflow-y-auto px-2 py-2.5"
-        aria-label="Workspace navigation"
+        aria-label="Prime Printing Enterprise Suite"
       >
-        {!collapsed && isSearching ? (
-          <div className="space-y-1" role="region" aria-label="Search results">
-            <div className="sidebar-section-label">
-              Search Results ({searchResults.length})
-            </div>
-
-            {searchResults.length > 0 ? (
-              <div role="listbox" aria-label="Matching hubs and modules" className="space-y-0.5">
-                {searchResults.map((result, idx) => {
-                  const RIcon = result.icon;
-                  const isHighlighted = idx === activeSearchIndex;
-                  const isActive =
-                    result.kind === 'hub'
-                      ? currentView === result.id
-                      : currentView === result.routeViewId &&
-                        (!result.queryParams?.tab ||
-                          currentRouteQuery?.tab === result.queryParams.tab);
-
-                  return (
-                    <button
-                      key={`${result.kind}-${result.id}`}
-                      type="button"
-                      role="option"
-                      aria-selected={isHighlighted}
-                      onMouseEnter={() => setActiveSearchIndex(idx)}
-                      onClick={() => handleSelectSearchResult(result)}
-                      className={`sidebar-search-item ${isHighlighted ? 'is-highlighted' : ''} ${
-                        isActive ? 'is-active' : ''
-                      }`}
-                    >
-                      <RIcon className="nav-icon mt-0.5 shrink-0" aria-hidden="true" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[12.5px] font-semibold">
-                          {result.label}
-                        </span>
-                        <span className="sidebar-search-meta block truncate">
-                          {result.kind === 'module'
-                            ? result.parentHubTitle
-                            : result.kind === 'hub'
-                              ? 'Business Hub'
-                              : 'Global Workspace'}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="sidebar-empty" role="status">
-                <p>No hubs or modules match “{searchQuery}”.</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  className="sidebar-empty-reset"
-                >
-                  Clear search
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
+        <>
             {/* Section 1: Global Workspace */}
             {authorizedGlobals.length > 0 && (
               <div className="nav-group" role="group" aria-label="Global Workspace">
@@ -659,8 +304,7 @@ export const SidebarNavigator: React.FC = () => {
                 })}
               </div>
             )}
-          </>
-        )}
+        </>
       </nav>
 
       {/* Organisation & Financial-Year Context Footer */}
@@ -782,7 +426,7 @@ export const SidebarNavigator: React.FC = () => {
             className="app-sidebar animate-pop-enter relative z-10 flex h-full w-[248px] max-w-[82vw] flex-col overflow-hidden shadow-pop"
           >
             <div className="sidebar-drawer-head">
-              <span className="sidebar-drawer-title">Workspace Navigation</span>
+              <span className="sidebar-drawer-title">Prime Printing Enterprise Suite</span>
               <button
                 ref={drawerCloseRef}
                 type="button"
