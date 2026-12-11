@@ -850,14 +850,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
     setCurrentView,
     setNewInvoiceMode,
     setIsNewInvoiceOpen,
-    setIsReceivePaymentOpen,
     activeFinancialYear,
     setActiveFinancialYearId,
   } = useAccounting();
   const { activeCompany, hasPermission, authenticated, permissions } = useAuth();
   const currency = companyProfile.currency || 'K';
   const canWrite = hasPermission('invoices:write');
-  const canWriteEst = hasPermission('estimates:write');
   const { options: fxOptions, baseCurrency, rateFor: fxRateFor } = useFxRates();
 
   const [activeTab, setActiveTab] = useState<SalesTab>(() => {
@@ -865,14 +863,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
     const pending = consumePendingViewTabTarget('invoices');
     const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
     const reqTab = pending?.tab ?? urlQuery?.tab;
-    if (
-      reqTab === 'invoices' ||
-      reqTab === 'payments' ||
-      reqTab === 'creditMemos' ||
-      reqTab === 'estimates' ||
-      reqTab === 'recurring' ||
-      reqTab === 'collections'
-    ) {
+    if (reqTab === 'invoices' || reqTab === 'estimates') {
       return reqTab;
     }
     return 'invoices';
@@ -898,14 +889,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
       if (lockedTab) return;
       const detail = (e as CustomEvent<ViewTabTarget>).detail;
       if (!detail || detail.view !== 'invoices') return;
-      if (
-        detail.tab === 'invoices' ||
-        detail.tab === 'payments' ||
-        detail.tab === 'creditMemos' ||
-        detail.tab === 'estimates' ||
-        detail.tab === 'recurring' ||
-        detail.tab === 'collections'
-      ) {
+      if (detail.tab === 'invoices' || detail.tab === 'estimates') {
         setActiveTab(detail.tab);
       }
       if (
@@ -1233,39 +1217,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
         return false;
       }
 
+      // Payments / credit memos live in standalone modules now: hand the
+      // pending target over to those views (they highlight on mount).
       if (target.tab === 'payments' || target.paymentId || target.paymentNumber) {
-        const pmt = payments.find(
-          (p) =>
-            (target.paymentId != null && p.id === target.paymentId) ||
-            (target.paymentNumber &&
-              String(p.paymentNumber).trim().toUpperCase() === String(target.paymentNumber).trim().toUpperCase())
-        );
-        if (!pmt) return false;
-        setWorkspaceData(null);
-        setActiveTab('payments');
-        setSearchQuery('');
-        setHighlightedInvoiceId(null);
-        setHighlightedCreditMemoId(null);
-        setHighlightedPaymentId(pmt.id);
-        scrollRowIntoView(`tr[data-record-id="payment-${pmt.id}"]`);
+        setCurrentView('payments');
         return true;
       }
-
       if (target.tab === 'creditMemos' || target.creditMemoId || target.creditNumber) {
-        const cm = creditMemos.find(
-          (c) =>
-            (target.creditMemoId != null && c.id === target.creditMemoId) ||
-            (target.creditNumber &&
-              String(c.creditNumber).trim().toUpperCase() === String(target.creditNumber).trim().toUpperCase())
-        );
-        if (!cm) return false;
-        setWorkspaceData(null);
-        setActiveTab('creditMemos');
-        setSearchQuery('');
-        setHighlightedInvoiceId(null);
-        setHighlightedPaymentId(null);
-        setHighlightedCreditMemoId(cm.id);
-        scrollRowIntoView(`tr[data-record-id="cm-${cm.id}"]`);
+        setCurrentView('credit-memos');
         return true;
       }
 
@@ -1431,31 +1390,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
       icon: <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />,
       badge: invoices.length,
     },
-    {
-      id: 'payments',
-      label: 'Payments',
-      icon: <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} />,
-      badge: payments.length,
-    },
-    {
-      id: 'creditMemos',
-      label: 'Credit Memos',
-      icon: <Scissors className="h-3.5 w-3.5" strokeWidth={1.75} />,
-      badge: creditMemos.length,
-    },
-
-    {
-      id: 'recurring',
-      label: 'Recurring',
-      icon: <Repeat className="h-3.5 w-3.5" strokeWidth={1.75} />,
-      badge: recurringList.length,
-    },
-    {
-      id: 'collections',
-      label: 'Reminders & Log',
-      icon: <Mail className="h-3.5 w-3.5" strokeWidth={1.75} />,
-      badge: comms.remindersSent.length,
-    },
+    // Payments, Credit Memos, Recurring, and Reminders & Log now live in
+    // standalone modules (see PaymentsView / CreditMemosView / etc.).
   ];
 
   const openModalFor = (mode: 'invoice' | 'sales_receipt' | 'estimate') => {
@@ -2527,19 +2463,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
             >
               Export Excel
             </Button>
-            {canWriteEst && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setNewInvoiceMode('quote');
-                  setIsNewInvoiceOpen(true);
-                }}
-                icon={<FileText className="h-3.5 w-3.5" strokeWidth={1.75} />}
-              >
-                New Quotation
-              </Button>
-            )}
             {canWrite && (
               <>
                 <Button
@@ -2552,14 +2475,6 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
                   icon={<CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} />}
                 >
                   Sales Receipt
-                </Button>
-                <Button
-                  variant="emerald"
-                  size="sm"
-                  onClick={() => setIsReceivePaymentOpen(true)}
-                  icon={<DollarSign className="h-3.5 w-3.5" strokeWidth={1.75} />}
-                >
-                  Receive Payment
                 </Button>
                 <Button
                   variant="primary"
