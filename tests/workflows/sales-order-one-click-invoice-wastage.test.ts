@@ -197,10 +197,23 @@ async function main() {
       });
       assert.equal(res.status, 201, res.text);
       assert.equal(res.json.salesOrder.status, 'fulfilled');
-      assert.equal(res.json.deliveryNote.status, 'delivered');
+      assert.equal(res.json.deliveryNote.status, 'prepared');
       assert.ok(res.json.invoice.id > 0);
       assert.equal(Number(res.json.wastage.totalWasteCost), 400);
       assert.equal(res.json.printingJobIds.length, 1);
+
+      // Dispatch & complete POD on the generated Prepared delivery note without double-deducting stock!
+      const dnId = Number(res.json.deliveryNote.id);
+      const dispDn = await admin.req('POST', `/api/delivery/notes/${dnId}/dispatch`, {});
+      assert.equal(dispDn.status, 200, dispDn.text);
+      const testSig = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d4948445200000040000000200806000000aa6971de' + '00'.repeat(90), 'hex').toString('base64');
+      const podDn = await admin.req('POST', `/api/delivery/notes/${dnId}/deliver`, {
+        recipientName: 'School Bursar',
+        signatureDataUrl: testSig,
+        gps: { latitude: -13.9626, longitude: 33.7741, accuracyMeters: 10 },
+      });
+      assert.equal(podDn.status, 200, podDn.text);
+      assert.equal(podDn.json.deliveryNote.status, 'delivered');
 
       // Verify exact stock balances & on_hand (NO double deduction!)
       const stockCheck = await db.withCompanyDb(companyId, async tx => {
@@ -407,7 +420,7 @@ async function main() {
       });
       assert.equal(comp.status, 201, comp.text);
       assert.equal(comp.json.deliveryNote.id, dn1Id);
-      assert.equal(comp.json.deliveryNote.status, 'delivered');
+      assert.equal(comp.json.deliveryNote.status, 'prepared');
 
       const dnCount = await db.withCompanyDb(companyId, async tx => {
         const r = await tx.query<any>(

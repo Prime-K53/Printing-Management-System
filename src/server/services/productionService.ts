@@ -2215,15 +2215,23 @@ export async function createDeliveryNote(
     throw new AccountingError(400, 'customerId is required on delivery note');
   }
 
+  const custRes = await tx.query<{ delivery_address: string | null }>(
+    `SELECT COALESCE(NULLIF(shipping_address, ''), billing_address) AS delivery_address
+       FROM customers
+      WHERE company_id = $1 AND id = $2
+      LIMIT 1`,
+    [companyId, customerId]
+  );
+  const deliveryAddress = custRes.rows[0]?.delivery_address ?? null;
+
   const deliveryNumber = await generateNextDocNumber(tx, companyId, 'delivery_notes', 'delivery_number', 'DN');
-  const totalOrderedCheck = lockedJobs.every(l => l.prevDel4 + l.addDel4 >= parseDecimal4(l.job.ordered_qty));
-  const dnStatus = totalOrderedCheck ? 'delivered' : 'partial';
+  const dnStatus = 'prepared';
 
   const dnIns = await tx.query<{ id: number }>(
     `INSERT INTO delivery_notes (
        company_id, delivery_number, customer_id, dispatch_date, delivered_at,
-       driver_name, vehicle_reg, recipient_name, delivered_by, status, notes
-     ) VALUES ($1, $2, $3, $4::DATE, NOW(), $5, $6, $7, $8, $9, $10) RETURNING id`,
+       driver_name, vehicle_reg, recipient_name, delivery_address, delivered_by, status, notes
+     ) VALUES ($1, $2, $3, $4::DATE, NULL, $5, $6, $7, $8, NULL, $9, $10) RETURNING id`,
     [
       companyId,
       deliveryNumber,
@@ -2232,12 +2240,26 @@ export async function createDeliveryNote(
       input.driverName?.trim() || null,
       input.vehicleReg?.trim() || null,
       input.recipientName?.trim() || null,
-      actor.userId,
+      deliveryAddress,
       dnStatus,
       input.notes?.trim() || null,
     ]
   );
   const deliveryNoteId = Number(dnIns.rows[0].id);
+
+  await tx.query(
+    `INSERT INTO delivery_status_history (
+       company_id, delivery_note_id, from_status, to_status, event_type,
+       actor_user_id, actor_username, reason, metadata
+     ) VALUES ($1, $2, NULL, 'prepared', 'created', $3, $4, 'Generated from printing job', $5::jsonb)`,
+    [
+      companyId,
+      deliveryNoteId,
+      actor.userId ?? null,
+      actor.username ?? null,
+      JSON.stringify({ source: 'production_job', jobIds: lockedJobs.map(l => Number(l.job.id)) }),
+    ]
+  );
 
   for (const item of lockedJobs) {
     await tx.query(
@@ -2276,6 +2298,7 @@ export async function createDeliveryNote(
       id: deliveryNoteId,
       deliveryNumber,
       customerId,
+      deliveryAddress,
       dispatchDate,
       status: dnStatus,
       lines: lockedJobs.map(l => ({

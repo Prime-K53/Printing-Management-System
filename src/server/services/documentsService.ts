@@ -1734,19 +1734,38 @@ export async function getDocumentPreviewPayload(
 
   if (kind === 'delivery_note') {
     const res = await tx.query<any>(
-      `SELECT dn.*, c.company_name AS customer_name, c.email, c.phone, c.billing_address, c.customer_code
+      `SELECT dn.*,
+              c.company_name AS customer_name, c.email, c.phone,
+              COALESCE(NULLIF(dn.delivery_address, ''), NULLIF(c.shipping_address, ''), c.billing_address) AS effective_address,
+              c.customer_code,
+              inv.invoice_number,
+              so.sales_order_number
          FROM delivery_notes dn
          JOIN customers c ON c.company_id = dn.company_id AND c.id = dn.customer_id
+         LEFT JOIN invoices inv ON inv.company_id = dn.company_id AND inv.id = dn.invoice_id
+         LEFT JOIN sales_orders so ON so.company_id = dn.company_id AND so.id = dn.sales_order_id
         WHERE dn.company_id = $1 AND dn.id = $2 LIMIT 1`,
       [companyId, id]
     );
     if (res.rows.length === 0) throw new AccountingError(404, 'Delivery note not found', 'NOT_FOUND');
     const dn = res.rows[0];
-    const lines = await tx.query<any>(
-      `SELECT description, quantity_dispatched::text AS qty
-         FROM delivery_note_lines WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY id ASC`,
-      [companyId, id]
-    );
+    const [lines, proofRes, attemptsRes] = await Promise.all([
+      tx.query<any>(
+        `SELECT description, quantity_dispatched::text AS qty
+           FROM delivery_note_lines WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY id ASC`,
+        [companyId, id]
+      ),
+      tx.query<any>(
+        `SELECT * FROM delivery_proofs WHERE company_id = $1 AND delivery_note_id = $2 LIMIT 1`,
+        [companyId, id]
+      ),
+      tx.query<any>(
+        `SELECT attempt_number, attempted_at::text AS attempted_at, outcome, reason, notes, driver_name
+           FROM delivery_attempts WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY attempt_number ASC`,
+        [companyId, id]
+      ),
+    ]);
+    const p = proofRes.rows[0] || null;
     return {
       kind: 'delivery_note' as const,
       id: Number(dn.id),
@@ -1763,7 +1782,7 @@ export async function getDocumentPreviewPayload(
         accountCode: dn.customer_code || undefined,
         email: dn.email || '',
         phone: dn.phone || '',
-        address: dn.billing_address || '',
+        address: dn.effective_address || '',
       },
       lines: lines.rows.map(l => ({
         description: l.description,
@@ -1773,6 +1792,42 @@ export async function getDocumentPreviewPayload(
       })),
       totals: { subtotal: 0, taxAmount: 0, total: 0 },
       notes: dn.notes || '',
+      deliveryMeta: {
+        driverName: dn.driver_name || null,
+        vehicleReg: dn.vehicle_reg || null,
+        deliveryAddress: dn.effective_address || null,
+        dispatchedAt: dn.dispatched_at ? new Date(dn.dispatched_at).toISOString() : null,
+        deliveredAt: dn.delivered_at ? new Date(dn.delivered_at).toISOString() : null,
+        recipientName: dn.recipient_name || p?.recipient_name || null,
+        invoiceNumber: dn.invoice_number || null,
+        salesOrderNumber: dn.sales_order_number || null,
+        cancelledAt: dn.cancelled_at ? new Date(dn.cancelled_at).toISOString() : null,
+        cancellationReason: dn.cancellation_reason || null,
+        proof: p
+          ? {
+              recipientName: p.recipient_name,
+              signatureDataUrl: p.signature_data_url,
+              photoDataUrl: p.photo_data_url || null,
+              remarks: p.remarks || null,
+              gpsLatitude: p.gps_latitude != null ? Number(p.gps_latitude) : null,
+              gpsLongitude: p.gps_longitude != null ? Number(p.gps_longitude) : null,
+              gpsAccuracyMeters: p.gps_accuracy_meters != null ? Number(p.gps_accuracy_meters) : null,
+              gpsCapturedAt: p.gps_captured_at ? new Date(p.gps_captured_at).toISOString() : null,
+              deliveredAt: new Date(p.delivered_at).toISOString(),
+              confirmationMode: p.confirmation_mode || 'standard',
+              exceptionReason: p.exception_reason || null,
+              serverVerifiedAt: new Date(p.server_verified_at).toISOString(),
+            }
+          : null,
+        attempts: attemptsRes.rows.map((a: any) => ({
+          attemptNumber: Number(a.attempt_number),
+          attemptedAt: new Date(a.attempted_at).toISOString(),
+          outcome: a.outcome,
+          reason: a.reason,
+          notes: a.notes || null,
+          driverName: a.driver_name || null,
+        })),
+      },
       attachments: await fetchAttachmentsFor(['delivery_note'], id),
     };
   }

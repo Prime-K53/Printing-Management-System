@@ -34,13 +34,16 @@ Agent guidance for this repository.
   motion. Use tokens/utilities, never hardcoded hex (`bg-[#…]` is banned).
 - Density is compact: 32px controls, 36px table rows, 32px table headers, 248px
   sidebar, 52px top bar, 28px status bar.
-- Accent is Prime Blue `#0068c9`, restricted to primary actions, active
-  navigation, links, selection and focus. Semantic colours only for real
+- Accent is Prime forest teal (`--color-brand-*` in `tokens.css`, sidebar gold
+  indicator `#d99a3f`), restricted to primary actions, active navigation,
+  links, selection and focus. Semantic colours only for real
   success/warning/error.
 - Themes are light (default) and dark; dark is a derived token set, not an
   inversion. `classic`/`midnight` are coerced to `light`/`dark` on read.
-- Company and financial-period context live only in the top-bar company
-  control; the status bar carries sync/offline/freshness, not company data.
+- Company and financial-period context live only in the top-bar context
+  cluster (`CompanySwitcher` + `FinancialYearSwitcher` in `AppHeader`); the
+  mobile drawer mirrors them while open because it occludes the top bar. The
+  status bar and desktop sidebar footer carry no company/period data.
 - Do not add `!important`. `overrides.css` holds the remaining inline-utility
   normalisation rules; it is unlayered, so it outranks Tailwind utilities
   without `!important`.

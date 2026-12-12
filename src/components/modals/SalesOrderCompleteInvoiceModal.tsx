@@ -351,7 +351,7 @@ export const SalesOrderCompleteInvoiceModal: React.FC<SalesOrderCompleteInvoiceM
           ? ` · Wastage posted (${fmtMoney(Number(res.wastage.totalWasteCost))})`
           : '';
       const dnNote = res.deliveryNote?.deliveryNumber
-        ? ` · ${res.deliveryNote.deliveryNumber} marked delivered`
+        ? ` · ${res.deliveryNote.deliveryNumber} created (Prepared)`
         : '';
       triggerShortcutNotice(
         `Invoice ${res.invoice?.invoiceNumber || ''} created${dnNote}${wasteNote}.`,
@@ -385,8 +385,8 @@ export const SalesOrderCompleteInvoiceModal: React.FC<SalesOrderCompleteInvoiceM
         }
         subtitle={
           customer?.name
-            ? `${customer.name} · Record BOM wastage, deduct stock, mark delivery complete, and generate the invoice in one step.`
-            : 'Record BOM raw material wastage, complete delivery, and generate the invoice in one step.'
+            ? `${customer.name} · Record BOM wastage, deduct stock, generate a Prepared delivery note, and create the invoice in one step.`
+            : 'Record BOM raw material wastage, generate a Prepared delivery note, and create the invoice in one step.'
         }
         icon={<FileText className="h-4 w-4" />}
         tone="emerald"

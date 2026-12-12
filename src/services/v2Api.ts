@@ -691,6 +691,48 @@ export interface DeliverySchedule {
   status: string;
 }
 
+export interface GpsReadingPayload {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  capturedAt?: string | null;
+}
+
+export type DeliverySyncOpType =
+  | 'delivery.assign'
+  | 'delivery.dispatch'
+  | 'delivery.record_attempt'
+  | 'delivery.transit_gps'
+  | 'delivery.confirm_pod'
+  | 'delivery.cancel';
+
+export interface SyncOpItem {
+  clientOpId: string;
+  opType: DeliverySyncOpType;
+  entityId: number;
+  capturedAt?: string | null;
+  payload: Record<string, any>;
+}
+
+export interface SyncOpResult {
+  clientOpId: string;
+  opType: string;
+  entityId: number;
+  status: 'applied' | 'duplicate_replayed' | 'rejected';
+  code?: string;
+  error?: string;
+  deliveryNote?: any;
+  processedAt: string;
+}
+
+export const syncApi = {
+  pushOps: (operations: SyncOpItem[]) =>
+    requestJson<{ results: SyncOpResult[]; serverTime: string }>('/api/sync/ops', {
+      method: 'POST',
+      body: JSON.stringify({ operations }),
+    }),
+};
+
 export const deliveryApi = {
   vehicles: () => requestJson<{ vehicles: Vehicle[] }>('/api/delivery/vehicles'),
   createVehicle: (payload: {
@@ -731,11 +773,15 @@ export const deliveryApi = {
   createNote: (payload: {
     customerId: number;
     dispatchDate: string;
+    assignedDriverId?: number;
     driverName?: string;
+    assignedVehicleId?: number;
     vehicleReg?: string;
+    deliveryAddress?: string;
     notes?: string;
     deliveryCost?: number;
     invoiceId?: number;
+    salesOrderId?: number;
     idempotencyKey?: string;
     lines?: Array<{ description: string; quantityDispatched: number; printingJobId?: number; examPaperId?: number; salesOrderLineId?: number; workOrderId?: number; stockReservationId?: number }>;
   }) =>
@@ -746,9 +792,11 @@ export const deliveryApi = {
   createNoteFromInvoice: (payload: {
     invoiceId: number;
     dispatchDate?: string;
+    assignedDriverId?: number;
     driverName?: string;
+    assignedVehicleId?: number;
     vehicleReg?: string;
-    recipientName?: string;
+    deliveryAddress?: string;
     notes?: string;
     deliveryCost?: number;
     idempotencyKey?: string;
@@ -757,19 +805,104 @@ export const deliveryApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  dispatchNote: (id: number, payload?: { driverName?: string; vehicleReg?: string }) =>
+  createNoteFromSalesOrder: (payload: {
+    salesOrderId: number;
+    dispatchDate?: string;
+    assignedDriverId?: number;
+    driverName?: string;
+    assignedVehicleId?: number;
+    vehicleReg?: string;
+    deliveryAddress?: string;
+    notes?: string;
+    deliveryCost?: number;
+    idempotencyKey?: string;
+  }) =>
+    requestJson<{ deliveryNote: any }>('/api/delivery/notes/from-sales-order', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  assignNote: (
+    id: number,
+    payload: {
+      assignedDriverId?: number | null;
+      driverName?: string | null;
+      assignedVehicleId?: number | null;
+      vehicleReg?: string | null;
+      notes?: string | null;
+    }
+  ) =>
+    requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/assign`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  dispatchNote: (
+    id: number,
+    payload?: {
+      assignedDriverId?: number;
+      driverName?: string;
+      assignedVehicleId?: number;
+      vehicleReg?: string;
+      dispatchedAt?: string;
+      gps?: GpsReadingPayload | null;
+      deviceInfo?: string | null;
+      clientOpId?: string;
+    }
+  ) =>
     requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/dispatch`, {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),
-  markDelivered: (id: number, payload?: { recipientName?: string; notes?: string }) =>
+  recordAttempt: (
+    id: number,
+    payload: {
+      reason: string;
+      notes?: string | null;
+      outcome?: 'failed' | 'rescheduled';
+      attemptedAt?: string;
+      gps?: GpsReadingPayload | null;
+      clientOpId?: string;
+    }
+  ) =>
+    requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/attempts`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  recordTransitGps: (
+    id: number,
+    payload: {
+      gps: GpsReadingPayload;
+      deviceInfo?: string | null;
+      clientOpId?: string;
+    }
+  ) =>
+    requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/gps`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  markDelivered: (
+    id: number,
+    payload: {
+      recipientName: string;
+      signatureDataUrl: string;
+      photoDataUrl?: string | null;
+      remarks?: string | null;
+      notes?: string | null;
+      deliveredAt?: string | null;
+      gps?: GpsReadingPayload | null;
+      gpsException?: boolean;
+      exceptionReason?: string | null;
+      deviceInfo?: string | null;
+      clientOpId?: string;
+    }
+  ) =>
     requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/deliver`, {
       method: 'POST',
-      body: JSON.stringify(payload || {}),
+      body: JSON.stringify(payload),
     }),
-  cancelNote: (id: number) =>
+  cancelNote: (id: number, payload: { reason: string; clientOpId?: string }) =>
     requestJson<{ deliveryNote: any }>(`/api/delivery/notes/${id}/cancel`, {
       method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };
 

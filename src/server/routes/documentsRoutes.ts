@@ -233,6 +233,71 @@ export function createDocumentsRouter(db: ServerDatabase): Router {
               </div>`
             : '';
 
+        const safeImgUrl = (raw: unknown): string | null => {
+          if (typeof raw !== 'string') return null;
+          const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(raw.trim());
+          return m ? `data:image/${m[1].toLowerCase()};base64,${m[2]}` : null;
+        };
+        const dm = kind === 'delivery_note' ? preview.deliveryMeta : null;
+        const dmProof = dm?.proof || null;
+        const sigDataUrl = safeImgUrl(dmProof?.signatureDataUrl);
+        const photoDataUrl = safeImgUrl(dmProof?.photoDataUrl);
+        const gpsLat = dmProof?.gpsLatitude != null && Number.isFinite(Number(dmProof.gpsLatitude)) ? Number(dmProof.gpsLatitude) : null;
+        const gpsLng = dmProof?.gpsLongitude != null && Number.isFinite(Number(dmProof.gpsLongitude)) ? Number(dmProof.gpsLongitude) : null;
+        const osmUrl =
+          gpsLat != null && gpsLng != null
+            ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(gpsLat.toFixed(6))}&mlon=${encodeURIComponent(gpsLng.toFixed(6))}#map=16/${encodeURIComponent(gpsLat.toFixed(6))}/${encodeURIComponent(gpsLng.toFixed(6))}`
+            : null;
+        const deliveryPodHtml = dm
+          ? `<div style="margin-top:16px;padding:12px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc">
+              <div style="font-size:11px;font-weight:bold;text-transform:uppercase;color:#334155;margin-bottom:8px">Dispatch &amp; Proof of Delivery (POD)</div>
+              <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:11px">
+                <div style="flex:1;min-width:200px">
+                  <div><strong>Driver:</strong> ${esc(dm.driverName || 'Unassigned')}</div>
+                  <div><strong>Vehicle:</strong> ${esc(dm.vehicleReg || '—')}</div>
+                  ${dm.invoiceNumber ? `<div><strong>Invoice Ref:</strong> ${esc(dm.invoiceNumber)}</div>` : ''}
+                  ${dm.salesOrderNumber ? `<div><strong>Sales Order Ref:</strong> ${esc(dm.salesOrderNumber)}</div>` : ''}
+                  ${dm.dispatchedAt ? `<div><strong>Dispatched At:</strong> ${esc(new Date(dm.dispatchedAt).toLocaleString())}</div>` : ''}
+                </div>
+                <div style="flex:1;min-width:220px">
+                  <div><strong>Recipient:</strong> ${esc(dmProof?.recipientName || dm.recipientName || 'Pending signature')}</div>
+                  <div><strong>Delivered At:</strong> ${dmProof?.deliveredAt ? esc(new Date(dmProof.deliveredAt).toLocaleString()) : dm.deliveredAt ? esc(new Date(dm.deliveredAt).toLocaleString()) : '—'}</div>
+                  ${
+                    dmProof?.confirmationMode === 'gps_exception'
+                      ? `<div><strong>Location:</strong> GPS Exception (${esc(dmProof.exceptionReason || 'Authorised override')})</div>`
+                      : gpsLat != null && gpsLng != null
+                        ? `<div><strong>GPS Location:</strong> ${esc(gpsLat.toFixed(6))}, ${esc(gpsLng.toFixed(6))} (±${esc(Math.round(Number(dmProof.gpsAccuracyMeters || 0)))} m)${osmUrl ? ` · <a href="${esc(osmUrl)}" target="_blank" rel="noopener noreferrer">View Map</a>` : ''}</div>`
+                        : ''
+                  }
+                  ${dmProof?.remarks ? `<div><strong>Delivery Remarks:</strong> ${esc(dmProof.remarks)}</div>` : ''}
+                </div>
+                <div style="width:180px;text-align:center">
+                  ${
+                    sigDataUrl
+                      ? `<img src="${esc(sigDataUrl)}" alt="Recipient signature" style="max-width:170px;max-height:68px;border:1px solid #cbd5e1;background:#fff;padding:4px;border-radius:4px" />`
+                      : `<div style="height:56px;border-bottom:1px solid #94a3b8"></div>`
+                  }
+                  <div style="font-size:9px;color:#64748b;margin-top:4px">Recipient Signature</div>
+                </div>
+              </div>
+              ${
+                photoDataUrl
+                  ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0"><div style="font-size:10px;font-weight:bold;color:#475569;margin-bottom:4px">Delivery Photo</div><img src="${esc(photoDataUrl)}" alt="Delivery photo" style="max-height:140px;border:1px solid #cbd5e1;border-radius:4px" /></div>`
+                  : ''
+              }
+              ${
+                dm.cancellationReason
+                  ? `<div style="margin-top:8px;color:#b91c1c;font-size:11px"><strong>Cancellation Reason:</strong> ${esc(dm.cancellationReason)}</div>`
+                  : ''
+              }
+              ${
+                Array.isArray(dm.attempts) && dm.attempts.length > 0
+                  ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;color:#475569"><strong>Delivery Attempts (${dm.attempts.length}):</strong> ${dm.attempts.map((a: any) => `#${a.attemptNumber} ${esc(a.outcome)} (${esc(a.reason)})`).join(' · ')}</div>`
+                  : ''
+              }
+            </div>`
+          : '';
+
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(company.name || 'Document')} — ${esc(preview.documentNumber || kind)}</title>
 <style>
   @page { size: A4; margin: 18mm 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9px; color: #64748b; } }
@@ -290,11 +355,12 @@ export function createDocumentsRouter(db: ServerDatabase): Router {
   </div>
   <div style="text-align:right">
     ${preview.terms ? `<div class="legal"><strong>Terms:</strong> ${esc(preview.terms)}</div>` : ''}
-    <div class="legal"><strong>Currency:</strong> ${esc(String(preview.currencyCode || cur).trim().toUpperCase() === 'MWK' ? 'K' : (preview.currencyCode || cur))}</div>
+    ${kind !== 'delivery_note' ? `<div class="legal"><strong>Currency:</strong> ${esc(String(preview.currencyCode || cur).trim().toUpperCase() === 'MWK' ? 'K' : (preview.currencyCode || cur))}</div>` : ''}
   </div>
 </div>
 ${linesHtml}
-${totalsHtml}
+${kind !== 'delivery_note' ? totalsHtml : ''}
+${deliveryPodHtml}
 ${preview.notes ? `<div class="notes"><strong>Notes & Terms:</strong> ${esc(preview.notes)}</div>` : ''}
 <div class="footer">
   <div class="meta">

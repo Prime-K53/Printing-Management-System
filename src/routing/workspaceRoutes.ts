@@ -178,6 +178,41 @@ export function dispatchRecordDeepLink(route: ParsedWorkspaceRoute): void {
         tab: 'bills',
       });
       break;
+    case 'purchase-orders':
+      openBillRecord({
+        poId: recordId ?? undefined,
+        poNumber: !recordId ? recordRef ?? undefined : undefined,
+        tab: 'purchaseOrders',
+      });
+      break;
+    case 'requisitions':
+      openBillRecord({
+        requisitionId: recordId ?? undefined,
+        requisitionNumber: !recordId ? recordRef ?? undefined : undefined,
+        tab: 'requisitions',
+      });
+      break;
+    case 'goods-receipts':
+      openBillRecord({
+        goodsReceiptId: recordId ?? undefined,
+        receiptNumber: !recordId ? recordRef ?? undefined : undefined,
+        tab: 'goodsReceipts',
+      });
+      break;
+    case 'bill-payments':
+      openBillRecord({
+        paymentId: recordId ?? undefined,
+        paymentNumber: !recordId ? recordRef ?? undefined : undefined,
+        tab: 'billPayments',
+      });
+      break;
+    case 'vendor-credits':
+      openBillRecord({
+        vendorCreditId: recordId ?? undefined,
+        creditNumber: !recordId ? recordRef ?? undefined : undefined,
+        tab: 'vendorCredits',
+      });
+      break;
     case 'contracts':
       openContractRecord({
         recordId: recordId ?? undefined,

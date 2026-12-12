@@ -80,6 +80,24 @@ const CustomersView = lazyWithRetry(() =>
 const BillsView = lazyWithRetry(() =>
   import('../views/BillsView').then(m => ({ default: m.BillsView }))
 );
+const PurchaseOrdersView = lazyWithRetry(() =>
+  import('../views/PurchaseOrdersView').then(m => ({ default: m.PurchaseOrdersView }))
+);
+const AutoReplenishView = lazyWithRetry(() =>
+  import('../views/AutoReplenishView').then(m => ({ default: m.AutoReplenishView }))
+);
+const RequisitionsView = lazyWithRetry(() =>
+  import('../views/RequisitionsView').then(m => ({ default: m.RequisitionsView }))
+);
+const GoodsReceiptsView = lazyWithRetry(() =>
+  import('../views/GoodsReceiptsView').then(m => ({ default: m.GoodsReceiptsView }))
+);
+const BillPaymentsView = lazyWithRetry(() =>
+  import('../views/BillPaymentsView').then(m => ({ default: m.BillPaymentsView }))
+);
+const VendorCreditsView = lazyWithRetry(() =>
+  import('../views/VendorCreditsView').then(m => ({ default: m.VendorCreditsView }))
+);
 const VendorsView = lazyWithRetry(() =>
   import('../views/VendorsView').then(m => ({ default: m.VendorsView }))
 );
@@ -652,6 +670,18 @@ const AppContent: React.FC = () => {
         return <CustomersView />;
       case 'bills':
         return <BillsView />;
+      case 'purchase-orders':
+        return <PurchaseOrdersView />;
+      case 'auto-replenish':
+        return <AutoReplenishView />;
+      case 'requisitions':
+        return <RequisitionsView />;
+      case 'goods-receipts':
+        return <GoodsReceiptsView />;
+      case 'bill-payments':
+        return <BillPaymentsView />;
+      case 'vendor-credits':
+        return <VendorCreditsView />;
       case 'vendors':
         return <VendorsView />;
       case 'banking':

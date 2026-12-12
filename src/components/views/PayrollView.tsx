@@ -622,12 +622,12 @@ export const PayrollView: React.FC = () => {
 
       {/* 4. SALARY ADVANCES */}
       {activeTab === 'advances' && (
-        <SalaryAdvanceModal onClose={() => setActiveTab('runs')} />
+        <SalaryAdvanceModal embedded onClose={() => setActiveTab('runs')} />
       )}
 
       {/* 5. DEDUCTION RULES */}
       {activeTab === 'deductions' && (
-        <DeductionRulesView />
+        <DeductionRulesView embedded />
       )}
 
       {/* 6. STATUTORY CONFIG */}

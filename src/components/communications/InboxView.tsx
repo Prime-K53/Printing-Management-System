@@ -10,6 +10,7 @@ import {
   Check,
   X,
   ExternalLink,
+  Megaphone,
 } from 'lucide-react';
 import {
   commsApi,
@@ -20,7 +21,7 @@ import {
 } from '../../services/v2Api';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
-import { InlineAlert, Panel, StatCard, StatusBadge } from '../common/ui';
+import { Button, InlineAlert, PageHeader, PageShell, Panel, StatCard, StatusBadge, Tabs } from '../common/ui';
 import { normalizePhoneToInternational } from '../../shared/whatsapp';
 import {
   deliverViaWhatsApp,
@@ -207,7 +208,22 @@ export const InboxView: React.FC = () => {
       : 'neutral';
 
   return (
-    <div className="space-y-6">
+    <PageShell>
+      <PageHeader
+        title="Communications Inbox"
+        subtitle="Track SMS, WhatsApp, and email logs with delivery states and failures."
+        icon={<Megaphone className="h-4 w-4" strokeWidth={1.75} />}
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={load}
+            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />}
+          >
+            Refresh
+          </Button>
+        }
+      />
       <div className="grid gap-4 sm:grid-cols-3">
         <StatCard
           label="Messages"
@@ -232,44 +248,22 @@ export const InboxView: React.FC = () => {
         />
       </div>
 
-      <div className="flex w-fit flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        {(
-          [
-            { id: 'inbox', label: 'Inbox', icon: MessageSquare },
-            { id: 'templates', label: 'Templates', icon: FileText },
-            { id: 'suppressions', label: 'Suppressions', icon: Ban },
-          ] as Array<{ id: Tab; label: string; icon: React.ElementType }>
-        ).map(item => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition-colors ${
-                tab === item.id
-                  ? 'bg-brand-800 text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+      <Tabs<Tab>
+        ariaLabel="Communications sections"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'inbox', label: 'Inbox', icon: <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.75} /> },
+          { id: 'templates', label: 'Templates', icon: <FileText className="h-3.5 w-3.5" strokeWidth={1.75} /> },
+          { id: 'suppressions', label: 'Suppressions', icon: <Ban className="h-3.5 w-3.5" strokeWidth={1.75} /> },
+        ]}
+      />
 
       {tab === 'inbox' && (
         <Panel
           title="Send a message"
           description="SMS and WhatsApp dispatch through the configured provider; email is queued for the mailer."
           icon={<Send className="h-4 w-4 text-emerald-600" />}
-          actions={
-            <button type="button" onClick={load} className="btn btn-secondary py-1.5 text-xs">
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-          }
         >
           <div className="grid gap-3 sm:grid-cols-4">
             <label className="block text-xs">
@@ -591,6 +585,6 @@ export const InboxView: React.FC = () => {
       )}
 
       {loading && <InlineAlert tone="info">Loading…</InlineAlert>}
-    </div>
+    </PageShell>
   );
 };

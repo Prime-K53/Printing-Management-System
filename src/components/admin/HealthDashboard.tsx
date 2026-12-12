@@ -8,7 +8,7 @@ import {
   MinusCircle,
 } from 'lucide-react';
 import { adminApi, HealthCheck, SystemHealth } from '../../services/v2Api';
-import { EmptyState, Panel, StatCard, StatusBadge } from '../common/ui';
+import { Button, EmptyState, PageHeader, PageShell, Panel, StatCard, StatusBadge } from '../common/ui';
 
 const formatUptime = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -29,7 +29,7 @@ const checkIcon = (status: HealthCheck['status']) => {
 const checkTone = (status: HealthCheck['status']) =>
   status === 'ok' ? 'success' : status === 'error' ? 'danger' : 'neutral';
 
-export const HealthDashboard: React.FC = () => {
+export const HealthDashboard: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -56,29 +56,25 @@ export const HealthDashboard: React.FC = () => {
   const failing = checks.filter(c => c.status === 'error');
   const degraded = health?.status === 'degraded' || failing.length > 0;
 
-  return (
-    <div className="space-y-4">
-      <Panel
-        title="System health"
-        description="Live status of each subsystem. Refreshes every 30 seconds."
-        icon={<Activity className="h-4 w-4 text-brand-600" />}
-        actions={
-          <div className="flex items-center gap-2">
-            <StatusBadge tone={degraded ? 'warning' : 'success'}>
-              {loading ? 'Checking…' : degraded ? 'Degraded' : 'All systems operational'}
-            </StatusBadge>
-            <button
-              type="button"
-              onClick={load}
-              disabled={loading}
-              className="btn btn-secondary py-1.5 text-xs"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-          </div>
-        }
+  const statusActions = (
+    <div className="flex items-center gap-2">
+      <StatusBadge tone={degraded ? 'warning' : 'success'}>
+        {loading ? 'Checking…' : degraded ? 'Degraded' : 'All systems operational'}
+      </StatusBadge>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={load}
+        disabled={loading}
+        icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />}
       >
+        Refresh
+      </Button>
+    </div>
+  );
+
+  const summaryBody = (
+    <>
         {error && (
           <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-body text-rose-800 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -112,17 +108,11 @@ export const HealthDashboard: React.FC = () => {
             loading={loading}
           />
         </div>
-      </Panel>
+    </>
+  );
 
-      <Panel
-        title="Subsystem checks"
-        icon={<CheckCircle2 className="h-4 w-4 text-slate-500" />}
-        actions={
-          <span className="text-2xs text-slate-500 dark:text-slate-400">
-            {checks.filter(c => c.status === 'ok').length}/{checks.length} healthy
-          </span>
-        }
-      >
+  const checksBody = (
+    <>
         {checks.length === 0 && !loading ? (
           <EmptyState
             title="No checks reported"
@@ -154,7 +144,49 @@ export const HealthDashboard: React.FC = () => {
             ))}
           </ul>
         )}
-      </Panel>
-    </div>
+    </>
+  );
+
+  const checksPanel = (
+    <Panel
+      title="Subsystem checks"
+      icon={<CheckCircle2 className="h-4 w-4 text-slate-500" />}
+      actions={
+        <span className="text-2xs text-slate-500 dark:text-slate-400">
+          {checks.filter(c => c.status === 'ok').length}/{checks.length} healthy
+        </span>
+      }
+    >
+      {checksBody}
+    </Panel>
+  );
+
+  if (embedded) {
+    return (
+      <div className="space-y-4">
+        <Panel
+          title="System health"
+          description="Live status of each subsystem. Refreshes every 30 seconds."
+          icon={<Activity className="h-4 w-4 text-brand-600" />}
+          actions={statusActions}
+        >
+          {summaryBody}
+        </Panel>
+        {checksPanel}
+      </div>
+    );
+  }
+
+  return (
+    <PageShell>
+      <PageHeader
+        title="System Health & Diagnostics"
+        subtitle="Live status of each subsystem. Refreshes every 30 seconds."
+        icon={<Activity className="h-4 w-4" strokeWidth={1.75} />}
+        actions={statusActions}
+      />
+      <Panel>{summaryBody}</Panel>
+      {checksPanel}
+    </PageShell>
   );
 };

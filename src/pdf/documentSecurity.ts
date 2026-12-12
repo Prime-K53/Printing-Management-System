@@ -118,13 +118,15 @@ export const buildSecurityQrPayload = (data: any, companyName?: string) => {
 };
 
 async function generateQrDataUrl(payload: string): Promise<string> {
+  const errorCorrectionLevel = payload.length > 100 ? 'L' : 'M';
   const dataUrl = await QRCode.toDataURL(payload, {
-    errorCorrectionLevel: 'M',
-    // 288px raster for the 72-76pt printed QR (~3.8-4.0px/pt, crisp in print) with
-    // a full 4-module quiet zone — required for reliable phone-camera
-    // scanning of verification URLs from paper or screen.
-    margin: 4,
-    width: 288,
+    errorCorrectionLevel,
+    // 384px high-contrast PNG with 2-module quiet zone (paired with white
+    // container padding in PDF) keeps individual modules larger and crisp
+    // so cameras scan reliably even when printed compactly.
+    margin: 2,
+    width: 384,
+    color: { dark: '#000000', light: '#ffffff' },
   });
   if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
     throw new Error('QR raster generation returned an invalid PNG payload.');

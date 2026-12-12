@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Truck,
   Plus,
@@ -7,21 +7,42 @@ import {
   Clock,
   AlertTriangle,
   FileText,
-  User,
-  Calendar,
   X,
   Send,
   CheckSquare,
   Search,
+  MapPin,
+  UserCheck,
+  Navigation,
+  WifiOff,
+  CloudUpload,
+  Ban,
+  Printer,
+  ShieldAlert,
 } from 'lucide-react';
 import { PageHeader } from '../common/ui';
-import { deliveryApi, Driver, Vehicle } from '../../services/v2Api';
+import { deliveryApi, Driver, GpsReadingPayload, Vehicle } from '../../services/v2Api';
 import { commercialApi } from '../../services/commercialApi';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
-import { formatCurrency } from '../../utils/currency';
 import { appDialog, StatusBadge } from '../../design-system';
 import { DeliveryNoteDetailsWorkspace } from '../documents/DeliveryNoteDetailsWorkspace';
+import {
+  captureBrowserGps,
+  DriverDeliveryConfirmationModal,
+} from './DriverDeliveryConfirmationModal';
+import {
+  applyLocalDeliveryOverlays,
+  DELIVERY_SYNC_CHANGED_EVENT,
+  dismissFailedSyncOp,
+  enqueueAndTrySyncDeliveryOp,
+  flushDeliverySyncQueue,
+  generateClientOpId,
+  listDeliveryOutbox,
+  QueuedDeliveryOp,
+  retryFailedSyncOps,
+} from '../../services/deliveryOfflineSync';
+import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
 
 interface DeliveryNoteLine {
   id?: number;
@@ -34,29 +55,66 @@ interface DeliveryNote {
   companyId: number;
   deliveryNumber: string;
   customerId: number;
+  customerName?: string | null;
+  deliveryAddress?: string | null;
+  salesOrderId?: number | null;
+  salesOrderNumber?: string | null;
   invoiceId: number | null;
   invoiceNumber?: string | null;
   dispatchDate: string;
+  dispatchedAt?: string | null;
+  dispatchedByUsername?: string | null;
   deliveredAt: string | null;
+  assignedDriverId?: number | null;
   driverName: string | null;
+  assignedVehicleId?: number | null;
   vehicleReg: string | null;
   recipientName: string | null;
   status: 'prepared' | 'in_transit' | 'delivered' | 'partial' | 'cancelled';
   notes: string | null;
   deliveryCost: string | number;
+  cancelledAt?: string | null;
+  cancelledByUsername?: string | null;
+  cancellationReason?: string | null;
+  syncStatus?: string;
+  localPendingSync?: boolean;
+  attemptCount?: number;
+  podSummary?: {
+    proofId: number;
+    recipientName: string;
+    confirmationMode: 'standard' | 'gps_exception';
+    gpsLatitude: number | null;
+    gpsLongitude: number | null;
+    gpsAccuracyMeters: number | null;
+    gpsCapturedAt: string | null;
+    deliveredAt: string;
+    serverVerifiedAt: string;
+    hasSignature: boolean;
+    hasPhoto: boolean;
+    exceptionReason: string | null;
+  } | null;
   createdAt: string;
   lines?: DeliveryNoteLine[];
 }
 
 export const DeliveryNotesView: React.FC = () => {
-  const { customers, companyProfile, triggerShortcutNotice } = useAccounting();
-  const { hasPermission } = useAuth();
+  const { customers, triggerShortcutNotice } = useAccounting();
+  const { activeCompany, hasPermission } = useAuth();
+  const companyId = activeCompany?.id ?? 1;
   const canWrite = hasPermission('delivery:write');
-  const currency = companyProfile.currency || 'K';
+  const canAssign = hasPermission('delivery:assign');
+  const canCancelInTransit = hasPermission('delivery:cancel_in_transit');
+  const canOverrideGps = hasPermission('delivery:override_gps');
 
   const [notes, setNotes] = useState<DeliveryNote[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [outboxOps, setOutboxOps] = useState<QueuedDeliveryOp[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -74,26 +132,69 @@ export const DeliveryNotesView: React.FC = () => {
     setSelectedNoteId(id);
   }, []);
 
-  // Modals
+  // Create Modals
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showFromInvoiceModal, setShowFromInvoiceModal] = useState(false);
   const [invoiceOptions, setInvoiceOptions] = useState<any[]>([]);
-  const [fromInvoiceForm, setFromInvoiceForm] = useState({ invoiceId: '', dispatchDate: new Date().toISOString().slice(0, 10), notes: '' });
-  const [deliverModalNote, setDeliverModalNote] = useState<DeliveryNote | null>(null);
-  const [recipientName, setRecipientName] = useState('');
-  const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [fromInvoiceForm, setFromInvoiceForm] = useState({
+    invoiceId: '',
+    dispatchDate: new Date().toISOString().slice(0, 10),
+    notes: '',
+  });
+
+  // Lifecycle Action Modals
+  const [podConfirmNote, setPodConfirmNote] = useState<DeliveryNote | null>(null);
+
+  const [assignModalNote, setAssignModalNote] = useState<DeliveryNote | null>(null);
+  const [assignForm, setAssignForm] = useState({
+    assignedDriverId: '',
+    assignedVehicleId: '',
+    notes: '',
+  });
+  const [assignSaving, setAssignSaving] = useState(false);
+
+  const [dispatchModalNote, setDispatchModalNote] = useState<DeliveryNote | null>(null);
+  const [dispatchForm, setDispatchForm] = useState({
+    assignedDriverId: '',
+    assignedVehicleId: '',
+    captureGps: true,
+  });
+  const [dispatchSaving, setDispatchSaving] = useState(false);
+
+  const [attemptModalNote, setAttemptModalNote] = useState<DeliveryNote | null>(null);
+  const [attemptForm, setAttemptForm] = useState<{
+    outcome: 'failed' | 'rescheduled';
+    reason: string;
+    notes: string;
+    captureGps: boolean;
+  }>({ outcome: 'failed', reason: '', notes: '', captureGps: true });
+  const [attemptSaving, setAttemptSaving] = useState(false);
+
+  const [cancelModalNote, setCancelModalNote] = useState<DeliveryNote | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelSaving, setCancelSaving] = useState(false);
 
   // New Note Form
   const today = new Date().toISOString().slice(0, 10);
   const [newNote, setNewNote] = useState({
     customerId: customers[0]?.id ? String(customers[0].id) : '',
     dispatchDate: today,
-    driverName: '',
-    vehicleReg: '',
+    assignedDriverId: '',
+    assignedVehicleId: '',
+    deliveryAddress: '',
     notes: '',
     deliveryCost: 0,
     lines: [{ description: '', quantityDispatched: 1 }],
   });
+
+  const refreshOutbox = useCallback(async () => {
+    try {
+      const ops = await listDeliveryOutbox(companyId);
+      setOutboxOps(ops);
+    } catch {
+      // ignore read errors
+    }
+  }, [companyId]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -107,22 +208,114 @@ export const DeliveryNotesView: React.FC = () => {
       setVehicles(vRes.vehicles || []);
       setDrivers(dRes.drivers || []);
     } catch (err: any) {
-      triggerShortcutNotice(err?.message || 'Failed to load delivery data', 'error');
+      if (isOnline) {
+        triggerShortcutNotice(err?.message || 'Failed to load delivery data', 'error');
+      }
     } finally {
       setLoading(false);
     }
-  }, [triggerShortcutNotice]);
+    await refreshOutbox();
+  }, [triggerShortcutNotice, refreshOutbox, isOnline]);
+
+  const handleSyncPending = useCallback(
+    async (retryFailed = false) => {
+      if (syncingQueue) return;
+      setSyncingQueue(true);
+      try {
+        const res = retryFailed
+          ? await retryFailedSyncOps(companyId)
+          : await flushDeliverySyncQueue(companyId);
+        await refreshOutbox();
+        if (res.applied > 0 || res.replayed > 0) {
+          triggerShortcutNotice(
+            `Synced ${res.applied + res.replayed} offline delivery record${res.applied + res.replayed === 1 ? '' : 's'} with server`,
+            'success'
+          );
+          await loadData();
+          setWorkspaceRefresh(r => r + 1);
+        } else if (res.rejected > 0) {
+          triggerShortcutNotice(
+            `${res.rejected} offline operation(s) require attention — check sync banner`,
+            'error'
+          );
+        } else if (res.offlineAborted) {
+          triggerShortcutNotice('Still offline — pending records remain safe locally', 'info');
+        }
+      } catch (err: any) {
+        triggerShortcutNotice(err?.message || 'Failed to flush offline sync queue', 'error');
+      } finally {
+        setSyncingQueue(false);
+      }
+    },
+    [companyId, loadData, refreshOutbox, syncingQueue, triggerShortcutNotice]
+  );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const onSyncChange = () => {
+      void refreshOutbox();
+    };
+    const onOnline = () => {
+      setIsOnline(true);
+      void handleSyncPending(false);
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener(DELIVERY_SYNC_CHANGED_EVENT, onSyncChange);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener(DELIVERY_SYNC_CHANGED_EVENT, onSyncChange);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [handleSyncPending, refreshOutbox]);
+
+  // Merge server notes with pending IndexedDB offline ops so driver sees local progress immediately
+  const mergedNotes = useMemo(
+    () => applyLocalDeliveryOverlays(notes, outboxOps),
+    [notes, outboxOps]
+  );
+
+  const pendingOps = useMemo(() => outboxOps.filter(o => o.syncState !== 'failed'), [outboxOps]);
+  const failedOps = useMemo(() => outboxOps.filter(o => o.syncState === 'failed'), [outboxOps]);
+
+  const activeDrivers = useMemo(() => drivers.filter(d => d.status === 'active'), [drivers]);
+  const activeVehicles = useMemo(() => vehicles.filter(v => v.status === 'active'), [vehicles]);
+
+  const getCustomerName = useCallback(
+    (customerId: number, fallback?: string | null) => {
+      if (fallback) return fallback;
+      const c = customers.find(cust => Number(cust.id) === customerId);
+      return c ? c.companyName || c.name : `Customer #${customerId}`;
+    },
+    [customers]
+  );
+
+  const getCustomerAddress = useCallback(
+    (note: Pick<DeliveryNote, 'customerId' | 'deliveryAddress'>) => {
+      if (note.deliveryAddress) return note.deliveryAddress;
+      const c: any = customers.find(cust => Number(cust.id) === note.customerId);
+      return c?.shippingAddress || c?.billingAddress || c?.address || null;
+    },
+    [customers]
+  );
 
   const openFromInvoiceModal = async () => {
     try {
       const invoices = await commercialApi.listInvoices();
       const eligible = (Array.isArray(invoices) ? invoices : []).filter((inv: any) => inv.status !== 'voided');
       setInvoiceOptions(eligible);
-      setFromInvoiceForm({ invoiceId: eligible[0]?.id ? String(eligible[0].id) : '', dispatchDate: new Date().toISOString().slice(0, 10), notes: '' });
+      setFromInvoiceForm({
+        invoiceId: eligible[0]?.id ? String(eligible[0].id) : '',
+        dispatchDate: new Date().toISOString().slice(0, 10),
+        notes: '',
+      });
       setShowFromInvoiceModal(true);
     } catch (err: any) {
       triggerShortcutNotice(err?.message || 'Failed to load invoices', 'error');
@@ -143,7 +336,10 @@ export const DeliveryNotesView: React.FC = () => {
         notes: fromInvoiceForm.notes || undefined,
         idempotencyKey: `dn-from-invoice-ui-${invoiceId}-${Date.now()}`,
       });
-      triggerShortcutNotice(`Delivery note ${res.deliveryNote?.deliveryNumber || ''} created from invoice`);
+      triggerShortcutNotice(
+        `Delivery note ${res.deliveryNote?.deliveryNumber || ''} created as Prepared`,
+        'success'
+      );
       setShowFromInvoiceModal(false);
       await loadData();
     } catch (err: any) {
@@ -164,22 +360,28 @@ export const DeliveryNotesView: React.FC = () => {
     }
 
     try {
-      await deliveryApi.createNote({
+      const selectedDriver = activeDrivers.find(d => String(d.id) === newNote.assignedDriverId);
+      const selectedVehicle = activeVehicles.find(v => String(v.id) === newNote.assignedVehicleId);
+      const res = await deliveryApi.createNote({
         customerId: Number(newNote.customerId),
         dispatchDate: newNote.dispatchDate,
-        driverName: newNote.driverName || undefined,
-        vehicleReg: newNote.vehicleReg || undefined,
+        assignedDriverId: selectedDriver ? selectedDriver.id : undefined,
+        driverName: selectedDriver?.name,
+        assignedVehicleId: selectedVehicle ? selectedVehicle.id : undefined,
+        vehicleReg: selectedVehicle?.registration,
+        deliveryAddress: newNote.deliveryAddress.trim() || undefined,
         notes: newNote.notes || undefined,
         deliveryCost: Number(newNote.deliveryCost) || 0,
         lines: validLines,
       });
-      triggerShortcutNotice('Delivery note created successfully');
+      triggerShortcutNotice(`Delivery note ${res.deliveryNote?.deliveryNumber || ''} created as Prepared`, 'success');
       setShowCreateModal(false);
       setNewNote({
         customerId: customers[0]?.id ? String(customers[0].id) : '',
         dispatchDate: today,
-        driverName: '',
-        vehicleReg: '',
+        assignedDriverId: '',
+        assignedVehicleId: '',
+        deliveryAddress: '',
         notes: '',
         deliveryCost: 0,
         lines: [{ description: '', quantityDispatched: 1 }],
@@ -190,58 +392,205 @@ export const DeliveryNotesView: React.FC = () => {
     }
   };
 
-  const handleDispatch = async (note: { id: number; deliveryNumber: string }) => {
-    const confirmed = await appDialog.confirm({
-      title: 'Dispatch Delivery Note',
-      message: `Dispatch delivery note ${note.deliveryNumber} and mark it in transit?`,
-      confirmLabel: 'Dispatch',
-      tone: 'brand',
+  // Assign Driver / Vehicle (keeps status as 'prepared')
+  const openAssignModal = (note: DeliveryNote) => {
+    setAssignModalNote(note);
+    setAssignForm({
+      assignedDriverId: note.assignedDriverId ? String(note.assignedDriverId) : '',
+      assignedVehicleId: note.assignedVehicleId ? String(note.assignedVehicleId) : '',
+      notes: note.notes || '',
     });
-    if (!confirmed) return;
+  };
+
+  const handleAssignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignModalNote || assignSaving) return;
+    if (!assignForm.assignedDriverId && !assignForm.assignedVehicleId) {
+      triggerShortcutNotice('Select a driver or vehicle to assign', 'error');
+      return;
+    }
+    setAssignSaving(true);
     try {
-      await deliveryApi.dispatchNote(note.id);
-      triggerShortcutNotice(`Delivery note ${note.deliveryNumber} marked in transit`);
+      const d = activeDrivers.find(dr => String(dr.id) === assignForm.assignedDriverId);
+      const v = activeVehicles.find(vh => String(vh.id) === assignForm.assignedVehicleId);
+      await deliveryApi.assignNote(assignModalNote.id, {
+        assignedDriverId: d ? d.id : null,
+        driverName: d?.name || null,
+        assignedVehicleId: v ? v.id : null,
+        vehicleReg: v?.registration || null,
+        notes: assignForm.notes.trim() || null,
+      });
+      triggerShortcutNotice(
+        `Driver/vehicle assigned to ${assignModalNote.deliveryNumber} (Status remains Prepared)`,
+        'success'
+      );
+      setAssignModalNote(null);
+      await loadData();
+      setWorkspaceRefresh(r => r + 1);
+    } catch (err: any) {
+      triggerShortcutNotice(err?.message || 'Failed to assign driver/vehicle', 'error');
+    } finally {
+      setAssignSaving(false);
+    }
+  };
+
+  // Dispatch (Prepared -> In Transit)
+  const openDispatchModal = (note: DeliveryNote) => {
+    setDispatchModalNote(note);
+    setDispatchForm({
+      assignedDriverId: note.assignedDriverId ? String(note.assignedDriverId) : '',
+      assignedVehicleId: note.assignedVehicleId ? String(note.assignedVehicleId) : '',
+      captureGps: true,
+    });
+  };
+
+  const handleDispatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispatchModalNote || dispatchSaving) return;
+    setDispatchSaving(true);
+    try {
+      let gps: GpsReadingPayload | null = null;
+      if (dispatchForm.captureGps) {
+        gps = await captureBrowserGps(5000).catch(() => null);
+      }
+      const d = activeDrivers.find(dr => String(dr.id) === dispatchForm.assignedDriverId);
+      const v = activeVehicles.find(vh => String(vh.id) === dispatchForm.assignedVehicleId);
+      const dispatchedAt = new Date().toISOString();
+
+      const outcome = await enqueueAndTrySyncDeliveryOp({
+        clientOpId: generateClientOpId(`dispatch-${dispatchModalNote.id}`),
+        companyId,
+        opType: 'delivery.dispatch',
+        entityId: dispatchModalNote.id,
+        capturedAt: dispatchedAt,
+        payload: {
+          assignedDriverId: d ? d.id : dispatchModalNote.assignedDriverId || undefined,
+          driverName: d?.name || dispatchModalNote.driverName || undefined,
+          assignedVehicleId: v ? v.id : dispatchModalNote.assignedVehicleId || undefined,
+          vehicleReg: v?.registration || dispatchModalNote.vehicleReg || undefined,
+          dispatchedAt,
+          gps,
+        },
+      });
+
+      triggerShortcutNotice(
+        outcome.status === 'queued_offline'
+          ? `${dispatchModalNote.deliveryNumber} dispatched locally (Pending Offline Sync)`
+          : `${dispatchModalNote.deliveryNumber} dispatched — now In Transit`,
+        outcome.status === 'queued_offline' ? 'info' : 'success'
+      );
+      setDispatchModalNote(null);
       await loadData();
       setWorkspaceRefresh(r => r + 1);
     } catch (err: any) {
       triggerShortcutNotice(err?.message || 'Failed to dispatch delivery note', 'error');
+    } finally {
+      setDispatchSaving(false);
     }
   };
 
-  const handleConfirmDelivery = async (e: React.FormEvent) => {
+  // Failed Delivery Attempt (In Transit -> keeps In Transit, increments attempts)
+  const openAttemptModal = (note: DeliveryNote) => {
+    setAttemptModalNote(note);
+    setAttemptForm({ outcome: 'failed', reason: '', notes: '', captureGps: true });
+  };
+
+  const handleRecordAttemptSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deliverModalNote) return;
+    if (!attemptModalNote || attemptSaving) return;
+    if (attemptForm.reason.trim().length < 3) {
+      triggerShortcutNotice('Enter a reason for the unsuccessful delivery attempt (min 3 chars)', 'error');
+      return;
+    }
+    setAttemptSaving(true);
     try {
-      await deliveryApi.markDelivered(deliverModalNote.id, {
-        recipientName: recipientName.trim() || undefined,
-        notes: deliveryNotes.trim() || undefined,
+      let gps: GpsReadingPayload | null = null;
+      if (attemptForm.captureGps) {
+        gps = await captureBrowserGps(5000).catch(() => null);
+      }
+      const attemptedAt = new Date().toISOString();
+      const outcome = await enqueueAndTrySyncDeliveryOp({
+        clientOpId: generateClientOpId(`attempt-${attemptModalNote.id}`),
+        companyId,
+        opType: 'delivery.record_attempt',
+        entityId: attemptModalNote.id,
+        capturedAt: attemptedAt,
+        payload: {
+          outcome: attemptForm.outcome,
+          reason: attemptForm.reason.trim(),
+          notes: attemptForm.notes.trim() || null,
+          attemptedAt,
+          gps,
+        },
       });
-      triggerShortcutNotice(`Delivery confirmed for ${deliverModalNote.deliveryNumber}`);
-      setDeliverModalNote(null);
-      setRecipientName('');
-      setDeliveryNotes('');
+
+      triggerShortcutNotice(
+        outcome.status === 'queued_offline'
+          ? `Delivery attempt logged offline for ${attemptModalNote.deliveryNumber} (Pending Sync)`
+          : `Delivery attempt recorded for ${attemptModalNote.deliveryNumber}`,
+        outcome.status === 'queued_offline' ? 'info' : 'success'
+      );
+      setAttemptModalNote(null);
       await loadData();
       setWorkspaceRefresh(r => r + 1);
     } catch (err: any) {
-      triggerShortcutNotice(err?.message || 'Failed to confirm delivery', 'error');
+      triggerShortcutNotice(err?.message || 'Failed to record delivery attempt', 'error');
+    } finally {
+      setAttemptSaving(false);
     }
   };
 
-  const handleCancelNote = async (note: { id: number; deliveryNumber: string }) => {
-    const confirmed = await appDialog.confirm({
-      title: 'Cancel Delivery Note',
-      message: `Cancel delivery note ${note.deliveryNumber}?`,
-      confirmLabel: 'Cancel Note',
-      destructive: true,
-    });
-    if (!confirmed) return;
+  // Transit GPS ping
+  const handleRecordTransitGps = async (note: { id: number; deliveryNumber: string }) => {
     try {
-      await deliveryApi.cancelNote(note.id);
-      triggerShortcutNotice(`Delivery note ${note.deliveryNumber} cancelled`);
+      const gps = await captureBrowserGps(10000);
+      const outcome = await enqueueAndTrySyncDeliveryOp({
+        clientOpId: generateClientOpId(`gps-${note.id}`),
+        companyId,
+        opType: 'delivery.transit_gps',
+        entityId: note.id,
+        capturedAt: gps.capturedAt || new Date().toISOString(),
+        payload: { gps },
+      });
+      triggerShortcutNotice(
+        outcome.status === 'queued_offline'
+          ? `GPS ping saved offline for ${note.deliveryNumber} (±${Math.round(gps.accuracyMeters)}m)`
+          : `Transit GPS recorded for ${note.deliveryNumber} (±${Math.round(gps.accuracyMeters)}m)`,
+        'success'
+      );
+      await refreshOutbox();
+      setWorkspaceRefresh(r => r + 1);
+    } catch (err: any) {
+      triggerShortcutNotice(err?.message || 'Unable to capture live GPS location', 'error');
+    }
+  };
+
+  // Reasoned Cancellation
+  const openCancelModal = (note: DeliveryNote) => {
+    setCancelModalNote(note);
+    setCancelReason('');
+  };
+
+  const handleCancelSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelModalNote || cancelSaving) return;
+    const reason = cancelReason.trim();
+    if (reason.length < 3) {
+      triggerShortcutNotice('A cancellation reason (min 3 characters) is required', 'error');
+      return;
+    }
+    setCancelSaving(true);
+    try {
+      await deliveryApi.cancelNote(cancelModalNote.id, { reason });
+      triggerShortcutNotice(`Delivery note ${cancelModalNote.deliveryNumber} cancelled`, 'success');
+      setCancelModalNote(null);
+      setCancelReason('');
       await loadData();
       setWorkspaceRefresh(r => r + 1);
     } catch (err: any) {
       triggerShortcutNotice(err?.message || 'Failed to cancel delivery note', 'error');
+    } finally {
+      setCancelSaving(false);
     }
   };
 
@@ -268,36 +617,40 @@ export const DeliveryNotesView: React.FC = () => {
     }));
   };
 
-  const preparedCount = notes.filter(n => n.status === 'prepared').length;
-  const inTransitCount = notes.filter(n => n.status === 'in_transit').length;
-  const deliveredCount = notes.filter(n => n.status === 'delivered').length;
-
-  const getCustomerName = (customerId: number) => {
-    const c = customers.find(cust => Number(cust.id) === customerId);
-    return c ? (c.companyName || c.name) : `Customer #${customerId}`;
-  };
+  const preparedCount = mergedNotes.filter(n => n.status === 'prepared').length;
+  const inTransitCount = mergedNotes.filter(n => n.status === 'in_transit').length;
+  const deliveredCount = mergedNotes.filter(n => n.status === 'delivered').length;
+  const cancelledCount = mergedNotes.filter(n => n.status === 'cancelled').length;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredNotes = notes.filter(n => {
-    if (filterStatus !== 'all' && n.status !== filterStatus) return false;
-    if (!normalizedQuery) return true;
-    const haystack = [
-      n.deliveryNumber,
-      n.invoiceNumber || '',
-      getCustomerName(n.customerId),
-      n.driverName || '',
-      n.vehicleReg || '',
-      n.recipientName || '',
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(normalizedQuery);
-  }).sort((a, b) => {
-    if (sortBy === 'date_asc') return String(a.dispatchDate || '').localeCompare(String(b.dispatchDate || ''));
-    if (sortBy === 'number_asc') return String(a.deliveryNumber || '').localeCompare(String(b.deliveryNumber || ''));
-    if (sortBy === 'customer_asc') return getCustomerName(a.customerId).localeCompare(getCustomerName(b.customerId));
-    return String(b.dispatchDate || '').localeCompare(String(a.dispatchDate || ''));
-  });
+  const filteredNotes = mergedNotes
+    .filter(n => {
+      if (filterStatus !== 'all' && n.status !== filterStatus) return false;
+      if (!normalizedQuery) return true;
+      const haystack = [
+        n.deliveryNumber,
+        n.invoiceNumber || '',
+        n.salesOrderNumber || '',
+        getCustomerName(n.customerId, n.customerName),
+        getCustomerAddress(n) || '',
+        n.driverName || '',
+        n.vehicleReg || '',
+        n.recipientName || '',
+        n.cancellationReason || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(normalizedQuery);
+    })
+    .sort((a, b) => {
+      if (sortBy === 'date_asc') return String(a.dispatchDate || '').localeCompare(String(b.dispatchDate || ''));
+      if (sortBy === 'number_asc') return String(a.deliveryNumber || '').localeCompare(String(b.deliveryNumber || ''));
+      if (sortBy === 'customer_asc')
+        return getCustomerName(a.customerId, a.customerName).localeCompare(
+          getCustomerName(b.customerId, b.customerName)
+        );
+      return String(b.dispatchDate || '').localeCompare(String(a.dispatchDate || ''));
+    });
 
   const renderStatusBadge = (status: string) => {
     switch (status) {
@@ -314,125 +667,365 @@ export const DeliveryNotesView: React.FC = () => {
     }
   };
 
-  const podModal = deliverModalNote && (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-label="Delivery note detail" className="modal-themed flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-[18px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(8,40,38,0.28)] dark:border-white/10 dark:bg-slate-900">
-        <div className="modal-head flex items-start justify-between gap-3 border-b border-slate-200 px-[22px] py-4 dark:border-white/10">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="head-icon grid h-10 w-10 shrink-0 place-items-center rounded-[11px] border border-white/25 bg-white/15 text-white">
-              <CheckCircle2 className="h-5 w-5" strokeWidth={1.8} />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-[22px] leading-tight tracking-[0.2px]">Proof of Delivery</h2>
-              <p className="mt-0.5 text-caption leading-relaxed opacity-80">
-                Record who received the dispatch and any condition notes
-              </p>
+  const renderLifecycleModals = () => (
+    <>
+      {/* Dedicated Driver Delivery Confirmation (POD) Modal */}
+      <DriverDeliveryConfirmationModal
+        open={Boolean(podConfirmNote)}
+        companyId={companyId}
+        note={podConfirmNote}
+        customerName={podConfirmNote ? getCustomerName(podConfirmNote.customerId, podConfirmNote.customerName) : undefined}
+        customerAddress={podConfirmNote ? getCustomerAddress(podConfirmNote) : undefined}
+        canOverrideGps={canOverrideGps}
+        onClose={() => setPodConfirmNote(null)}
+        onSubmitted={outcome => {
+          triggerShortcutNotice(
+            outcome.status === 'queued_offline'
+              ? `POD saved offline for ${outcome.deliveryNumber} — Pending Sync`
+              : `Delivery confirmed & Proof of Delivery locked for ${outcome.deliveryNumber}`,
+            outcome.status === 'queued_offline' ? 'info' : 'success'
+          );
+          void loadData();
+          setWorkspaceRefresh(r => r + 1);
+        }}
+      />
+
+      {/* Assign Driver & Vehicle Modal */}
+      {assignModalNote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label="Assign Driver and Vehicle" className="modal-themed flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-[18px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(8,40,38,0.28)] dark:border-white/10 dark:bg-slate-900">
+            <div className="modal-head flex items-start justify-between gap-3 border-b border-slate-200 px-[22px] py-4 dark:border-white/10">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="head-icon grid h-10 w-10 shrink-0 place-items-center rounded-[11px] border border-white/25 bg-white/15 text-white">
+                  <UserCheck className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[20px] leading-tight">Assign Driver &amp; Vehicle</h2>
+                  <p className="mt-0.5 text-caption opacity-85">
+                    {assignModalNote.deliveryNumber} — status remains Prepared until dispatched
+                  </p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setAssignModalNote(null)} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-[9px] text-white">
+                <X className="h-4 w-4" />
+              </button>
             </div>
+            <form onSubmit={handleAssignSubmit} className="space-y-4 p-5 text-body">
+              <div>
+                <label className="app-label">Assigned Driver</label>
+                <select
+                  value={assignForm.assignedDriverId}
+                  onChange={e => setAssignForm(prev => ({ ...prev, assignedDriverId: e.target.value }))}
+                  className="app-input"
+                >
+                  <option value="">— Select Active Driver —</option>
+                  {activeDrivers.map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.licenseNumber}{d.licenseExpiry ? ` · Exp ${String(d.licenseExpiry).slice(0, 10)}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="app-label">Assigned Vehicle</label>
+                <select
+                  value={assignForm.assignedVehicleId}
+                  onChange={e => setAssignForm(prev => ({ ...prev, assignedVehicleId: e.target.value }))}
+                  className="app-input"
+                >
+                  <option value="">— Select Active Vehicle —</option>
+                  {activeVehicles.map(v => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration} ({[v.make, v.model].filter(Boolean).join(' ') || 'Fleet'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="app-label">Dispatch Instructions / Notes</label>
+                <textarea
+                  rows={2}
+                  value={assignForm.notes}
+                  onChange={e => setAssignForm(prev => ({ ...prev, notes: e.target.value }))}
+                  className="app-input"
+                  placeholder="Optional loading or gate instructions"
+                />
+              </div>
+              <div className="modal-foot flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-white/10">
+                <button type="button" onClick={() => setAssignModalNote(null)} className="btn btn-secondary modal-btn-secondary">Cancel</button>
+                <button type="submit" disabled={assignSaving} className="btn modal-btn-primary">
+                  {assignSaving ? 'Saving…' : 'Save Assignment'}
+                </button>
+              </div>
+            </form>
           </div>
-          <button
-            type="button"
-            onClick={() => setDeliverModalNote(null)}
-            aria-label="Close"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] text-white transition-colors"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
         </div>
+      )}
 
-        <form onSubmit={handleConfirmDelivery} className="space-y-4 p-5 text-body">
-          <div className="modal-paper space-y-1 p-3">
-            <div className="font-semibold text-slate-900 dark:text-white">
-              {deliverModalNote.deliveryNumber}
-            </div>
-            <div className="text-2xs text-slate-600 dark:text-slate-500">
-              {getCustomerName(deliverModalNote.customerId)}
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="pod-recipient" className="app-label">
-              Received and signed by <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="pod-recipient"
-              type="text"
-              placeholder="e.g. John Banda (Store Manager)"
-              value={recipientName}
-              onChange={e => setRecipientName(e.target.value)}
-              className="app-input"
-              required
-            />
-          </div>
-
-          <div>
-            <label htmlFor="pod-notes" className="app-label">POD notes or condition</label>
-            <textarea
-              id="pod-notes"
-              rows={2}
-              placeholder="Received in good order and full count"
-              value={deliveryNotes}
-              onChange={e => setDeliveryNotes(e.target.value)}
-              className="app-input"
-            />
-          </div>
-
-          <div className="modal-foot flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3 dark:border-white/10">
-            <span className="modal-status">Proof is retained on the delivery note</span>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setDeliverModalNote(null)}
-                className="btn btn-secondary modal-btn-secondary"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn modal-btn-primary"
-              >
-                Save Proof of Delivery
+      {/* Dispatch Confirmation Modal */}
+      {dispatchModalNote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label="Confirm Dispatch" className="modal-themed flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-[18px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(8,40,38,0.28)] dark:border-white/10 dark:bg-slate-900">
+            <div className="modal-head flex items-start justify-between gap-3 border-b border-slate-200 px-[22px] py-4 dark:border-white/10">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="head-icon grid h-10 w-10 shrink-0 place-items-center rounded-[11px] border border-white/25 bg-white/15 text-white">
+                  <Send className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[20px] leading-tight">Start Delivery / Dispatch</h2>
+                  <p className="mt-0.5 text-caption opacity-85">
+                    Confirm departure for {dispatchModalNote.deliveryNumber} (Prepared → In Transit)
+                  </p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setDispatchModalNote(null)} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-[9px] text-white">
+                <X className="h-4 w-4" />
               </button>
             </div>
+            <form onSubmit={handleDispatchSubmit} className="space-y-4 p-5 text-body">
+              <div className="modal-paper p-3 text-xs space-y-1">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  {getCustomerName(dispatchModalNote.customerId, dispatchModalNote.customerName)}
+                </div>
+                <div className="text-slate-600 dark:text-slate-400">
+                  {getCustomerAddress(dispatchModalNote) || 'No delivery address'}
+                </div>
+              </div>
+              <div>
+                <label className="app-label">Driver</label>
+                <select
+                  value={dispatchForm.assignedDriverId}
+                  onChange={e => setDispatchForm(prev => ({ ...prev, assignedDriverId: e.target.value }))}
+                  className="app-input"
+                >
+                  <option value="">{dispatchModalNote.driverName ? `Keep: ${dispatchModalNote.driverName}` : '— Select Driver —'}</option>
+                  {activeDrivers.map(d => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.licenseNumber})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="app-label">Vehicle</label>
+                <select
+                  value={dispatchForm.assignedVehicleId}
+                  onChange={e => setDispatchForm(prev => ({ ...prev, assignedVehicleId: e.target.value }))}
+                  className="app-input"
+                >
+                  <option value="">{dispatchModalNote.vehicleReg ? `Keep: ${dispatchModalNote.vehicleReg}` : '— Select Vehicle —'}</option>
+                  {activeVehicles.map(v => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration} ({v.make} {v.model})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dispatchForm.captureGps}
+                  onChange={e => setDispatchForm(prev => ({ ...prev, captureGps: e.target.checked }))}
+                  className="rounded border-slate-300"
+                />
+                Capture departure GPS location if available
+              </label>
+              <div className="modal-foot flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-white/10">
+                <button type="button" onClick={() => setDispatchModalNote(null)} className="btn btn-secondary modal-btn-secondary">Cancel</button>
+                <button type="submit" disabled={dispatchSaving} className="btn modal-btn-primary">
+                  {dispatchSaving ? 'Dispatching…' : 'Confirm Dispatch'}
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
-      </div>
-    </div>
+        </div>
+      )}
+
+      {/* Unsuccessful Delivery Attempt Modal */}
+      {attemptModalNote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label="Record Delivery Attempt" className="modal-themed flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-[18px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(8,40,38,0.28)] dark:border-white/10 dark:bg-slate-900">
+            <div className="modal-head flex items-start justify-between gap-3 border-b border-slate-200 px-[22px] py-4 dark:border-white/10">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="head-icon grid h-10 w-10 shrink-0 place-items-center rounded-[11px] border border-white/25 bg-white/15 text-white">
+                  <AlertTriangle className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[20px] leading-tight">Record Unsuccessful Attempt</h2>
+                  <p className="mt-0.5 text-caption opacity-85">
+                    {attemptModalNote.deliveryNumber} remains In Transit for redelivery
+                  </p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setAttemptModalNote(null)} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-[9px] text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleRecordAttemptSubmit} className="space-y-4 p-5 text-body">
+              <div>
+                <label className="app-label">Attempt Outcome</label>
+                <select
+                  value={attemptForm.outcome}
+                  onChange={e => setAttemptForm(prev => ({ ...prev, outcome: e.target.value as 'failed' | 'rescheduled' }))}
+                  className="app-input"
+                >
+                  <option value="failed">Failed Attempt (Recipient unavailable / refused)</option>
+                  <option value="rescheduled">Rescheduled (New window requested)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="attempt-reason" className="app-label">
+                  Reason <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="attempt-reason"
+                  type="text"
+                  required
+                  placeholder="e.g. Premises closed on arrival, security gate locked"
+                  value={attemptForm.reason}
+                  onChange={e => setAttemptForm(prev => ({ ...prev, reason: e.target.value }))}
+                  className="app-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="attempt-notes" className="app-label">Additional Field Notes</label>
+                <textarea
+                  id="attempt-notes"
+                  rows={2}
+                  placeholder="e.g. Left callback card, customer requested retry tomorrow 09:00"
+                  value={attemptForm.notes}
+                  onChange={e => setAttemptForm(prev => ({ ...prev, notes: e.target.value }))}
+                  className="app-input"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={attemptForm.captureGps}
+                  onChange={e => setAttemptForm(prev => ({ ...prev, captureGps: e.target.checked }))}
+                  className="rounded border-slate-300"
+                />
+                Attach current GPS coordinates at attempt site
+              </label>
+              <div className="modal-foot flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-white/10">
+                <button type="button" onClick={() => setAttemptModalNote(null)} className="btn btn-secondary modal-btn-secondary">Cancel</button>
+                <button type="submit" disabled={attemptSaving} className="btn modal-btn-primary">
+                  {attemptSaving ? 'Recording…' : 'Log Delivery Attempt'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reasoned Cancellation Modal */}
+      {cancelModalNote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-label="Cancel Delivery Note" className="modal-themed flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-[18px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(8,40,38,0.28)] dark:border-white/10 dark:bg-slate-900">
+            <div className="modal-head flex items-start justify-between gap-3 border-b border-slate-200 px-[22px] py-4 dark:border-white/10">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="head-icon grid h-10 w-10 shrink-0 place-items-center rounded-[11px] border border-white/25 bg-white/15 text-white">
+                  <Ban className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[20px] leading-tight">Cancel Delivery Note</h2>
+                  <p className="mt-0.5 text-caption opacity-85">
+                    {cancelModalNote.deliveryNumber} · Reason is logged permanently
+                  </p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setCancelModalNote(null)} aria-label="Close" className="grid h-8 w-8 place-items-center rounded-[9px] text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCancelSubmit} className="space-y-4 p-5 text-body">
+              {cancelModalNote.status === 'in_transit' && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+                  Cancelling an <strong>In Transit</strong> dispatch requires supervisor authorisation and records a permanent audit entry.
+                </div>
+              )}
+              <div>
+                <label htmlFor="cancel-dn-reason" className="app-label">
+                  Mandatory Cancellation Reason <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="cancel-dn-reason"
+                  rows={3}
+                  required
+                  placeholder="e.g. Customer cancelled order prior to dispatch / vehicle breakdown returned stock"
+                  value={cancelReason}
+                  onChange={e => setCancelReason(e.target.value)}
+                  className="app-input"
+                />
+              </div>
+              <div className="modal-foot flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-white/10">
+                <button type="button" onClick={() => setCancelModalNote(null)} className="btn btn-secondary modal-btn-secondary">Back</button>
+                <button type="submit" disabled={cancelSaving} className="btn bg-rose-600 hover:bg-rose-500 text-white">
+                  {cancelSaving ? 'Cancelling…' : 'Confirm Cancellation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </>
   );
 
   if (selectedNoteId !== null) {
+    const match = mergedNotes.find(item => item.id === selectedNoteId) || null;
     return (
       <>
         <DeliveryNoteDetailsWorkspace
           noteId={selectedNoteId}
+          companyId={companyId}
           refreshSignal={workspaceRefresh}
+          outboxOps={outboxOps}
           onBack={() => setSelectedNoteId(null)}
-          onDispatch={handleDispatch}
-          onConfirmPod={n => {
-            const match = notes.find(item => item.id === n.id);
-            setDeliverModalNote(
-              match || {
+          onAssign={n =>
+            openAssignModal(
+              match || ({ ...n, companyId, dispatchDate: today, deliveredAt: null, status: 'prepared', deliveryCost: 0, createdAt: '' } as any)
+            )
+          }
+          onDispatch={n =>
+            openDispatchModal(
+              match || ({ ...n, companyId, dispatchDate: today, deliveredAt: null, status: 'prepared', deliveryCost: 0, createdAt: '' } as any)
+            )
+          }
+          onConfirmPod={n =>
+            setPodConfirmNote(
+              match || ({
                 id: n.id,
-                companyId: 0,
+                companyId,
                 deliveryNumber: n.deliveryNumber,
                 customerId: n.customerId,
+                customerName: n.customerName || null,
+                deliveryAddress: n.deliveryAddress || null,
                 invoiceId: null,
                 dispatchDate: today,
                 deliveredAt: null,
-                driverName: null,
-                vehicleReg: null,
+                driverName: n.driverName || null,
+                vehicleReg: n.vehicleReg || null,
                 recipientName: null,
                 status: 'in_transit',
                 notes: null,
                 deliveryCost: 0,
                 createdAt: '',
-              }
-            );
-            setRecipientName('');
-            setDeliveryNotes('');
-          }}
-          onCancel={handleCancelNote}
+              })
+            )
+          }
+          onRecordAttempt={n =>
+            openAttemptModal(
+              match || ({ ...n, companyId, dispatchDate: today, deliveredAt: null, status: 'in_transit', deliveryCost: 0, createdAt: '' } as any)
+            )
+          }
+          onRecordTransitGps={n => void handleRecordTransitGps(n)}
+          onCancel={n =>
+            openCancelModal(
+              match || ({ ...n, companyId, dispatchDate: today, deliveredAt: null, status: (n.status as any) || 'prepared', deliveryCost: 0, createdAt: '' } as any)
+            )
+          }
         />
-        {podModal}
+        {renderLifecycleModals()}
       </>
     );
   }
@@ -443,13 +1036,13 @@ export const DeliveryNotesView: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <PageHeader
           title="Delivery & Dispatch Management"
-          subtitle="Create delivery notes, dispatch vehicles, and record signed proof-of-delivery (POD)."
+          subtitle="Manage Prepared dispatches, In Transit tracking, GPS-verified Proof of Delivery (POD), and offline field sync."
           icon={<Truck className="h-5 w-5" />}
         />
 
         <div className="flex items-center gap-2">
           <button
-            onClick={loadData}
+            onClick={() => void loadData()}
             disabled={loading}
             className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
             title="Refresh list"
@@ -477,26 +1070,90 @@ export const DeliveryNotesView: React.FC = () => {
         </div>
       </div>
 
+      {/* Offline Queue & Sync Status Banner */}
+      {(!isOnline || pendingOps.length > 0 || failedOps.length > 0) && (
+        <div
+          className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            failedOps.length > 0
+              ? 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200'
+              : !isOnline
+              ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200'
+              : 'border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {!isOnline ? <WifiOff className="h-4 w-4 shrink-0" /> : <CloudUpload className="h-4 w-4 shrink-0" />}
+            <div>
+              <div className="font-semibold">
+                {!isOnline
+                  ? `Offline Mode Active — ${pendingOps.length} delivery confirmation/event${pendingOps.length === 1 ? '' : 's'} queued locally`
+                  : failedOps.length > 0
+                  ? `${failedOps.length} offline sync operation${failedOps.length === 1 ? '' : 's'} failed validation`
+                  : `${pendingOps.length} delivery operation${pendingOps.length === 1 ? '' : 's'} awaiting server sync`}
+              </div>
+              {failedOps.length > 0 && (
+                <div className="mt-0.5 text-[11px] opacity-90">
+                  Latest error: {failedOps[0].lastError}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {failedOps.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncPending(true)}
+                  disabled={syncingQueue || !isOnline}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-2xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                >
+                  Retry Failed
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void Promise.all(failedOps.map(op => dismissFailedSyncOp(op.clientOpId)))}
+                  className="rounded-lg border border-rose-300 px-2.5 py-1.5 text-2xs font-semibold hover:bg-rose-100 dark:border-rose-800"
+                >
+                  Dismiss
+                </button>
+              </>
+            )}
+            {pendingOps.length > 0 && isOnline && (
+              <button
+                type="button"
+                onClick={() => void handleSyncPending(false)}
+                disabled={syncingQueue}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-2xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
+                {syncingQueue ? 'Syncing…' : 'Sync Now'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div
-          onClick={() => setFilterStatus(prev => prev === 'prepared' ? 'all' : 'prepared')}
+          onClick={() => setFilterStatus(prev => (prev === 'prepared' ? 'all' : 'prepared'))}
           className={`p-4 rounded-xl bg-white dark:bg-slate-900 border transition-all cursor-pointer ${
             filterStatus === 'prepared' ? 'border-amber-500 ring-2 ring-amber-500/20' : 'border-slate-200 dark:border-slate-800'
           }`}
         >
           <div className="flex items-center justify-between">
-            <div className="text-2xs font-semibold text-slate-500 uppercase tracking-wider">Ready for Dispatch</div>
+            <div className="text-2xs font-semibold text-slate-500 uppercase tracking-wider">Prepared</div>
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
           <div className="text-2xl font-bold font-mono text-slate-900 dark:text-white mt-1 tabular-nums">
             {preparedCount}
           </div>
-          <div className="text-2xs text-slate-500 mt-1">Prepared packages awaiting departure</div>
+          <div className="text-2xs text-slate-500 mt-1">Ready for driver assignment &amp; dispatch</div>
         </div>
 
         <div
-          onClick={() => setFilterStatus(prev => prev === 'in_transit' ? 'all' : 'in_transit')}
+          onClick={() => setFilterStatus(prev => (prev === 'in_transit' ? 'all' : 'in_transit'))}
           className={`p-4 rounded-xl bg-white dark:bg-slate-900 border transition-all cursor-pointer ${
             filterStatus === 'in_transit' ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-slate-200 dark:border-slate-800'
           }`}
@@ -508,11 +1165,11 @@ export const DeliveryNotesView: React.FC = () => {
           <div className="text-2xl font-bold font-mono text-blue-600 dark:text-blue-400 mt-1 tabular-nums">
             {inTransitCount}
           </div>
-          <div className="text-2xs text-slate-500 mt-1">Out for delivery with driver</div>
+          <div className="text-2xs text-slate-500 mt-1">Dispatched with driver awaiting POD</div>
         </div>
 
         <div
-          onClick={() => setFilterStatus(prev => prev === 'delivered' ? 'all' : 'delivered')}
+          onClick={() => setFilterStatus(prev => (prev === 'delivered' ? 'all' : 'delivered'))}
           className={`p-4 rounded-xl bg-white dark:bg-slate-900 border transition-all cursor-pointer ${
             filterStatus === 'delivered' ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-slate-200 dark:border-slate-800'
           }`}
@@ -524,71 +1181,71 @@ export const DeliveryNotesView: React.FC = () => {
           <div className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
             {deliveredCount}
           </div>
-          <div className="text-2xs text-slate-500 mt-1">Proof of delivery captured</div>
+          <div className="text-2xs text-slate-500 mt-1">Signed &amp; GPS-verified POD completed</div>
         </div>
       </div>
 
       {/* Filter Tabs & Search */}
       <div className="surface overflow-hidden">
         <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
-        <div className="flex flex-nowrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium w-fit shrink-0">
-          {[
-            { id: 'all', label: `All (${notes.length})` },
-            { id: 'prepared', label: `Prepared (${preparedCount})` },
-            { id: 'in_transit', label: `In Transit (${inTransitCount})` },
-            { id: 'delivered', label: `Delivered (${deliveredCount})` },
-            { id: 'cancelled', label: 'Cancelled' },
-          ].map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setFilterStatus(tab.id)}
-              className={`px-3 py-1.5 rounded-md transition-colors whitespace-nowrap ${
-                filterStatus === tab.id
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+          <div className="flex flex-nowrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium w-fit shrink-0">
+            {[
+              { id: 'all', label: `All (${mergedNotes.length})` },
+              { id: 'prepared', label: `Prepared (${preparedCount})` },
+              { id: 'in_transit', label: `In Transit (${inTransitCount})` },
+              { id: 'delivered', label: `Delivered (${deliveredCount})` },
+              { id: 'cancelled', label: `Cancelled (${cancelledCount})` },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                onClick={() => setFilterStatus(tab.id)}
+                className={`px-3 py-1.5 rounded-md transition-colors whitespace-nowrap ${
+                  filterStatus === tab.id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex min-w-0 flex-nowrap items-center gap-2">
-        <div className="relative w-64 min-w-44">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search DN#, invoice, customer, driver…"
-            className="app-input pl-8 pr-7 text-xs"
-            aria-label="Search delivery notes"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-        <div className="w-40 min-w-28">
-          <select
-            aria-label="Sort delivery notes"
-            value={sortBy}
-            onChange={e => setSortBy(e.target.value as typeof sortBy)}
-            className="app-input"
-          >
-            <option value="date_desc">Dispatch Date (Newest)</option>
-            <option value="date_asc">Dispatch Date (Oldest)</option>
-            <option value="number_asc">DN # (A–Z)</option>
-            <option value="customer_asc">Customer (A–Z)</option>
-          </select>
-        </div>
-        </div>
+          <div className="flex min-w-0 flex-nowrap items-center gap-2">
+            <div className="relative w-64 min-w-44">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search DN#, invoice, customer, driver…"
+                className="app-input pl-8 pr-7 text-xs"
+                aria-label="Search delivery notes"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="w-40 min-w-28">
+              <select
+                aria-label="Sort delivery notes"
+                value={sortBy}
+                onChange={e => setSortBy(e.target.value as typeof sortBy)}
+                className="app-input"
+              >
+                <option value="date_desc">Dispatch Date (Newest)</option>
+                <option value="date_asc">Dispatch Date (Oldest)</option>
+                <option value="number_asc">DN # (A–Z)</option>
+                <option value="customer_asc">Customer (A–Z)</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -596,96 +1253,201 @@ export const DeliveryNotesView: React.FC = () => {
             <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
               <tr>
                 <th className="px-4 py-3">DN Number</th>
-                <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3">Dispatch Date</th>
-                <th className="px-4 py-3">Vehicle / Driver</th>
-                <th className="px-4 py-3">Recipient / POD</th>
+                <th className="px-4 py-3">Customer &amp; Address</th>
+                <th className="px-4 py-3">Dispatch / Transit</th>
+                <th className="px-4 py-3">Driver / Vehicle</th>
+                <th className="px-4 py-3">POD / Location / Outcome</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredNotes.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500 font-sans">
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     No delivery notes found matching current filters.
                   </td>
                 </tr>
               ) : (
-                filteredNotes.map(note => (
-                  <tr
-                    key={note.id}
-                    onClick={() => openNoteWorkspace(note.id)}
-                    className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50"
-                  >
-                    <td className="px-4 py-3 font-mono font-bold text-blue-600 dark:text-blue-400">
-                      <div>{note.deliveryNumber}</div>
-                      {note.invoiceNumber ? (
-                        <div className="text-2xs font-medium text-slate-400">Inv {note.invoiceNumber}</div>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                      {getCustomerName(note.customerId)}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                      {note.dispatchDate}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                      <div>{note.vehicleReg || '—'}</div>
-                      <div className="text-2xs text-slate-400">{note.driverName || 'No driver assigned'}</div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                      {note.recipientName ? (
-                        <div>
-                          <div className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                            <CheckSquare className="w-3.5 h-3.5" />
-                            {note.recipientName}
-                          </div>
-                          <div className="text-2xs text-slate-400">
-                            {note.deliveredAt ? new Date(note.deliveredAt).toLocaleDateString() : ''}
-                          </div>
+                filteredNotes.map(note => {
+                  const address = getCustomerAddress(note);
+                  const pod = note.podSummary;
+                  return (
+                    <tr
+                      key={note.id}
+                      onClick={() => openNoteWorkspace(note.id)}
+                      className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50"
+                    >
+                      <td className="px-4 py-3 font-mono font-bold text-blue-600 dark:text-blue-400 align-top">
+                        <div>{note.deliveryNumber}</div>
+                        {note.invoiceNumber && (
+                          <div className="text-2xs font-medium text-slate-400">Inv {note.invoiceNumber}</div>
+                        )}
+                        {note.salesOrderNumber && (
+                          <div className="text-2xs font-medium text-slate-400">SO {note.salesOrderNumber}</div>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {getCustomerName(note.customerId, note.customerName)}
                         </div>
-                      ) : (
-                        <span className="text-slate-400 italic">Pending delivery</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {renderStatusBadge(note.status)}
-                    </td>
-                    <td className="px-4 py-3 text-right" onClick={e => e.stopPropagation()}>
-                      <div className="flex items-center justify-end gap-1.5">
-                        {canWrite && note.status === 'prepared' && (
-                          <button
-                            onClick={() => handleDispatch(note)}
-                            className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-semibold hover:bg-blue-100 text-2xs transition-colors"
-                          >
-                            Dispatch
-                          </button>
+                        {address && (
+                          <div className="mt-0.5 flex items-start gap-1 text-2xs text-slate-500 max-w-xs">
+                            <MapPin className="h-3 w-3 mt-0.5 shrink-0 text-slate-400" />
+                            <span className="line-clamp-2">{address}</span>
+                          </div>
                         )}
-                        {canWrite && note.status === 'in_transit' && (
-                          <button
-                            onClick={() => {
-                              setDeliverModalNote(note);
-                              setRecipientName('');
-                              setDeliveryNotes('');
-                            }}
-                            className="px-2.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 font-semibold hover:bg-emerald-100 text-2xs transition-colors"
-                          >
-                            Confirm POD
-                          </button>
+                      </td>
+
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300 font-mono align-top">
+                        <div>{note.dispatchDate}</div>
+                        {note.dispatchedAt && (
+                          <div className="text-2xs text-blue-600 dark:text-blue-400">
+                            Out {new Date(note.dispatchedAt).toLocaleString()}
+                          </div>
                         )}
-                        {canWrite && ['prepared', 'in_transit'].includes(note.status) && (
-                          <button
-                            onClick={() => handleCancelNote(note)}
-                            className="px-2.5 py-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 font-semibold text-2xs transition-colors"
-                          >
-                            Cancel
-                          </button>
+                        {Number(note.attemptCount || 0) > 0 && (
+                          <div className="mt-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            {note.attemptCount} failed attempt{note.attemptCount === 1 ? '' : 's'}
+                          </div>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300 align-top">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {note.driverName || <span className="text-slate-400 italic">Unassigned driver</span>}
+                        </div>
+                        <div className="font-mono text-2xs text-slate-400">{note.vehicleReg || '—'}</div>
+                      </td>
+
+                      <td className="px-4 py-3 align-top">
+                        {note.status === 'delivered' ? (
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                              <span>{note.recipientName || pod?.recipientName || 'Signed'}</span>
+                            </div>
+                            <div className="font-mono text-2xs text-slate-500">
+                              {note.deliveredAt ? new Date(note.deliveredAt).toLocaleString() : ''}
+                            </div>
+                            {pod?.gpsLatitude != null && pod?.gpsLongitude != null ? (
+                              <a
+                                href={`https://www.openstreetmap.org/?mlat=${encodeURIComponent(String(pod.gpsLatitude))}&mlon=${encodeURIComponent(String(pod.gpsLongitude))}#map=16/${encodeURIComponent(String(pod.gpsLatitude))}/${encodeURIComponent(String(pod.gpsLongitude))}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={e => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 font-mono text-[11px] text-blue-600 hover:underline dark:text-blue-400"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                {pod.gpsLatitude.toFixed(4)}, {pod.gpsLongitude.toFixed(4)}
+                                {pod.gpsAccuracyMeters != null ? ` (±${Math.round(pod.gpsAccuracyMeters)}m)` : ''}
+                              </a>
+                            ) : pod?.confirmationMode === 'gps_exception' ? (
+                              <div className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                <ShieldAlert className="h-3 w-3" />
+                                GPS Exception
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : note.status === 'cancelled' ? (
+                          <div className="space-y-0.5 text-2xs">
+                            <div className="font-medium text-rose-700 dark:text-rose-400">
+                              {note.cancellationReason || 'Cancelled'}
+                            </div>
+                            <div className="text-slate-400">
+                              {note.cancelledByUsername ? `By ${note.cancelledByUsername}` : ''}
+                              {note.cancelledAt ? ` · ${new Date(note.cancelledAt).toLocaleString()}` : ''}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 italic">Awaiting POD confirmation</span>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 align-top space-y-1">
+                        <div>{renderStatusBadge(note.status)}</div>
+                        {note.localPendingSync || note.syncStatus === 'pending_offline_sync' ? (
+                          <div className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            <WifiOff className="h-2.5 w-2.5" />
+                            Pending Offline Sync
+                          </div>
+                        ) : note.status === 'delivered' ? (
+                          <div className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                            Server Verified
+                          </div>
+                        ) : null}
+                      </td>
+
+                      <td className="px-4 py-3 text-right align-top" onClick={e => e.stopPropagation()}>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {canAssign && note.status === 'prepared' && (
+                            <button
+                              onClick={() => openAssignModal(note)}
+                              className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-200 text-2xs transition-colors"
+                            >
+                              Assign
+                            </button>
+                          )}
+                          {canWrite && note.status === 'prepared' && (
+                            <button
+                              onClick={() => openDispatchModal(note)}
+                              className="px-2.5 py-1 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-semibold hover:bg-blue-100 text-2xs transition-colors"
+                            >
+                              Start Delivery
+                            </button>
+                          )}
+                          {canWrite && note.status === 'in_transit' && (
+                            <>
+                              <button
+                                onClick={() => setPodConfirmNote(note)}
+                                className="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold hover:bg-emerald-500 text-2xs transition-colors"
+                              >
+                                Confirm Delivery
+                              </button>
+                              <button
+                                onClick={() => openAttemptModal(note)}
+                                className="px-2.5 py-1 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-semibold hover:bg-amber-100 text-2xs transition-colors"
+                              >
+                                Failed Attempt
+                              </button>
+                              <button
+                                onClick={() => void handleRecordTransitGps(note)}
+                                title="Log current transit GPS coordinate"
+                                className="p-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 transition-colors"
+                              >
+                                <Navigation className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                          {note.status === 'delivered' && (
+                            <button
+                              onClick={() =>
+                                void printVerifiedBackendDocument('delivery_note', note.id).catch(err =>
+                                  triggerShortcutNotice(err?.message || 'Unable to print POD', 'error')
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-200 text-2xs transition-colors"
+                            >
+                              <Printer className="h-3 w-3" />
+                              Print POD
+                            </button>
+                          )}
+                          {canWrite &&
+                            (note.status === 'prepared' ||
+                              (note.status === 'in_transit' && canCancelInTransit)) && (
+                              <button
+                                onClick={() => openCancelModal(note)}
+                                className="px-2.5 py-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600 font-semibold text-2xs transition-colors"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -704,7 +1466,7 @@ export const DeliveryNotesView: React.FC = () => {
                 <div className="min-w-0">
                   <h2 className="text-[22px] leading-tight tracking-[0.2px]">New Delivery Note</h2>
                   <p className="mt-0.5 text-caption leading-relaxed opacity-80">
-                    Dispatch finished work to a customer with a signed proof of delivery
+                    Create a Prepared delivery note for dispatch and signed proof of delivery
                   </p>
                 </div>
               </div>
@@ -718,7 +1480,7 @@ export const DeliveryNotesView: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleCreateNote} className="space-y-4 p-5 text-body">
+            <form onSubmit={handleCreateNote} className="space-y-4 overflow-y-auto p-5 text-body">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">
@@ -756,13 +1518,13 @@ export const DeliveryNotesView: React.FC = () => {
                     Vehicle
                   </label>
                   <select
-                    value={newNote.vehicleReg}
-                    onChange={e => setNewNote({ ...newNote, vehicleReg: e.target.value })}
+                    value={newNote.assignedVehicleId}
+                    onChange={e => setNewNote({ ...newNote, assignedVehicleId: e.target.value })}
                     className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-850 text-slate-900 dark:text-white"
                   >
                     <option value="">— Select Vehicle —</option>
-                    {vehicles.map(v => (
-                      <option key={v.id} value={v.registration}>
+                    {activeVehicles.map(v => (
+                      <option key={v.id} value={v.id}>
                         {v.registration} ({v.make} {v.model})
                       </option>
                     ))}
@@ -774,17 +1536,30 @@ export const DeliveryNotesView: React.FC = () => {
                     Assigned Driver
                   </label>
                   <select
-                    value={newNote.driverName}
-                    onChange={e => setNewNote({ ...newNote, driverName: e.target.value })}
+                    value={newNote.assignedDriverId}
+                    onChange={e => setNewNote({ ...newNote, assignedDriverId: e.target.value })}
                     className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-850 text-slate-900 dark:text-white"
                   >
                     <option value="">— Select Driver —</option>
-                    {drivers.map(d => (
-                      <option key={d.id} value={d.name}>
+                    {activeDrivers.map(d => (
+                      <option key={d.id} value={d.id}>
                         {d.name} ({d.licenseNumber})
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-600 dark:text-slate-300 font-medium mb-1">
+                    Delivery Address (optional override)
+                  </label>
+                  <input
+                    type="text"
+                    value={newNote.deliveryAddress}
+                    onChange={e => setNewNote({ ...newNote, deliveryAddress: e.target.value })}
+                    placeholder="Defaults to customer's shipping or billing address"
+                    className="w-full p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-850 text-slate-900 dark:text-white"
+                  />
                 </div>
               </div>
 
@@ -935,8 +1710,7 @@ export const DeliveryNotesView: React.FC = () => {
         </div>
       )}
 
-      {/* Confirm POD Modal */}
-      {podModal}
+      {renderLifecycleModals()}
     </div>
   );
 };

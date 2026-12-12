@@ -40,6 +40,7 @@ import {
   type ViewTabTarget,
 } from '../../services/recordNavigation';
 import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
+import { Button, PageHeader, PageShell } from '../common/ui';
 
 type CentreTab = 'inbox' | 'all' | 'failed' | 'whatsapp' | 'rules';
 
@@ -260,17 +261,15 @@ export const NotificationsView: React.FC = () => {
 
   if (!canRead) {
     return (
-      <div className="p-6">
-        <div className="rounded border border-slate-200 bg-white p-6 text-center dark:border-white/10 dark:bg-slate-900">
+      <PageShell>
+        <div className="surface p-6 text-center">
           <Lock className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Access Restricted
-          </h2>
+          <h2 className="section-title">Access Restricted</h2>
           <p className="mt-1 text-xs text-slate-500">
             You do not have permission to view the Notification Centre.
           </p>
         </div>
-      </div>
+      </PageShell>
     );
   }
 
@@ -291,9 +290,14 @@ export const NotificationsView: React.FC = () => {
       openInvoiceRecord({ invoiceId: item.entityId, tab: 'invoices', mode: 'workspace' });
       return;
     }
-    if ((item.entityType === 'bill' || item.entityType === 'purchase_order') && item.entityId) {
+    if (item.entityType === 'bill' && item.entityId) {
       setCurrentView('bills');
-      openBillRecord({ billId: item.entityId, tab: item.entityType === 'purchase_order' ? 'purchaseOrders' : 'bills' });
+      openBillRecord({ billId: item.entityId, tab: 'bills' });
+      return;
+    }
+    if (item.entityType === 'purchase_order' && item.entityId) {
+      setCurrentView('purchase-orders');
+      openBillRecord({ poId: item.entityId, tab: 'purchaseOrders' });
       return;
     }
     if (item.entityType === 'inventory_item' && item.entityId) {
@@ -452,57 +456,50 @@ export const NotificationsView: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
-      {/* Header bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3 dark:border-white/10 dark:bg-slate-900">
-        <div className="flex items-center gap-2.5">
-          <Bell className="h-4 w-4 text-brand-600 dark:text-brand-400" />
-          <div>
-            <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Notification Centre
-            </h1>
-            <p className="text-2xs text-slate-500">
-              Internal ERP alerts, 14-day assessment reminders, and WhatsApp delivery tracking
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {tab !== 'rules' && (
-            <button
-              type="button"
-              className="btn-secondary inline-flex items-center gap-1.5 h-8 px-2.5 text-xs"
-              disabled={busyAction || counts.unread === 0}
-              onClick={() => void handleMarkAllRead()}
+    <PageShell>
+      <PageHeader
+        title="Notification Centre"
+        subtitle="Internal ERP alerts, 14-day assessment reminders, and WhatsApp delivery tracking"
+        icon={<Bell className="h-4 w-4" strokeWidth={1.75} />}
+        actions={
+          <>
+            {tab !== 'rules' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyAction || counts.unread === 0}
+                onClick={() => void handleMarkAllRead()}
+                icon={<CheckCheck className="h-3.5 w-3.5" strokeWidth={1.75} />}
+              >
+                Mark all read ({counts.unread})
+              </Button>
+            )}
+            {canManageRules && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyAction}
+                onClick={() => void handleReconcile(true)}
+                icon={<Clock className="h-3.5 w-3.5" strokeWidth={1.75} />}
+              >
+                Sync &amp; Run Due
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={loading}
+              onClick={() => void (tab === 'rules' ? loadRules() : loadNotifications())}
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />}
             >
-              <CheckCheck className="h-3.5 w-3.5" />
-              Mark all read ({counts.unread})
-            </button>
-          )}
-          {canManageRules && (
-            <button
-              type="button"
-              className="btn-secondary inline-flex items-center gap-1.5 h-8 px-2.5 text-xs"
-              disabled={busyAction}
-              onClick={() => void handleReconcile(true)}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              Sync &amp; Run Due
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn-secondary inline-flex items-center gap-1.5 h-8 px-2.5 text-xs"
-            disabled={loading}
-            onClick={() => void (tab === 'rules' ? loadRules() : loadNotifications())}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-      </div>
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
       {/* Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-5 dark:border-white/10 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-1 dark:border-slate-800">
         <nav className="flex items-center gap-1" role="tablist" aria-label="Notification sections">
           {(
             [
@@ -548,7 +545,7 @@ export const NotificationsView: React.FC = () => {
 
       {/* Feedback banners */}
       {(error || notice) && (
-        <div className="px-5 pt-3 space-y-1.5">
+        <div className="space-y-1.5">
           {error && (
             <div
               role="alert"
@@ -566,7 +563,7 @@ export const NotificationsView: React.FC = () => {
       )}
 
       {/* Body */}
-      <div className="flex-1 overflow-auto p-5">
+      <div>
         {tab === 'rules' ? (
           <div className="space-y-4">
             <div className="overflow-x-auto rounded border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
@@ -1187,6 +1184,6 @@ export const NotificationsView: React.FC = () => {
           </div>
         )}
       </div>
-    </div>
+    </PageShell>
   );
 };

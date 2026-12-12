@@ -22,6 +22,17 @@ vi.mock('./InvoicesView', () => ({
   CustomerPaymentsTable: () => null,
 }));
 
+vi.mock('./BillsView', () => ({
+  BillsView: ({ lockedTab, title, subtitle }: any) => (
+    <div
+      data-testid="bills-view"
+      data-locked-tab={lockedTab ?? ''}
+      data-title={title ?? ''}
+      data-subtitle={subtitle ?? ''}
+    />
+  ),
+}));
+
 vi.mock('./smart-ops/MarketingMessagesTab', () => ({
   MarketingMessagesTab: () => <div data-testid="marketing-messages-tab" />,
 }));
@@ -62,6 +73,12 @@ import { ReferralsView } from './ReferralsView';
 import { CashierShiftView } from './CashierShiftView';
 import { PromotionsView } from './PromotionsView';
 import { TranscriptionRedesignView } from './TranscriptionRedesignView';
+import { PurchaseOrdersView } from './PurchaseOrdersView';
+import { AutoReplenishView } from './AutoReplenishView';
+import { RequisitionsView } from './RequisitionsView';
+import { GoodsReceiptsView } from './GoodsReceiptsView';
+import { BillPaymentsView } from './BillPaymentsView';
+import { VendorCreditsView } from './VendorCreditsView';
 
 describe('standalone invoice-section module views', () => {
   it('pin their ledger section with module title/subtitle', () => {
@@ -111,5 +128,31 @@ describe('standalone Operations Hub module views', () => {
     rerender(<TranscriptionRedesignView />);
     expect(screen.getByRole('heading', { name: 'Transcription & Redesign' })).toBeInTheDocument();
     expect(screen.getByTestId('transcription-tab')).toBeInTheDocument();
+  });
+});
+
+describe('standalone purchasing module views', () => {
+  it('pin their purchasing section with module title/subtitle', () => {
+    const cases: Array<[React.ReactElement, string, string]> = [
+      [<PurchaseOrdersView key="po" />, 'purchaseOrders', 'Purchase Orders'],
+      [<AutoReplenishView key="ar" />, 'replenishment', 'Auto-Replenish'],
+      [<RequisitionsView key="req" />, 'requisitions', 'Requisitions'],
+      [<GoodsReceiptsView key="gr" />, 'goodsReceipts', 'Goods Receipts'],
+      [<BillPaymentsView key="bp" />, 'payments', 'Bill Payments'],
+      [<VendorCreditsView key="vc" />, 'vendorCredits', 'Vendor Credits'],
+    ];
+
+    const first = cases[0];
+    const { rerender } = render(first[0]);
+    let el = screen.getByTestId('bills-view');
+    expect(el.getAttribute('data-locked-tab')).toBe(first[1]);
+    expect(el.getAttribute('data-title')).toBe(first[2]);
+
+    for (const [node, tab, expectedTitle] of cases.slice(1)) {
+      rerender(node);
+      el = screen.getByTestId('bills-view');
+      expect(el.getAttribute('data-locked-tab')).toBe(tab);
+      expect(el.getAttribute('data-title')).toBe(expectedTitle);
+    }
   });
 });

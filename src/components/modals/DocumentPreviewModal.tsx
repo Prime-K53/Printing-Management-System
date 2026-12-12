@@ -108,8 +108,8 @@ function buildPrintableHtmlDocument(
     <tbody>${rowsHtml}</tbody>
   </table>
   <div class="totals">
-    <div class="totals-row"><span>Subtotal:</span><span>${escapeHtml(formatCurrency(doc.totals.subtotal, currency))}</span></div>
-    <div class="totals-row"><span>Sales Tax${escapeHtml(taxRateLabel)}:</span><span>${escapeHtml(formatCurrency(doc.totals.taxAmount, currency))}</span></div>
+    ${Number(doc.totals.taxAmount || 0) > 0 || Math.abs(Number(doc.totals.subtotal || 0) - Number(doc.totals.total || 0)) > 0.009 ? `<div class="totals-row"><span>Subtotal:</span><span>${escapeHtml(formatCurrency(doc.totals.subtotal, currency))}</span></div>` : ''}
+    ${Number(doc.totals.taxAmount || 0) > 0 ? `<div class="totals-row"><span>Sales Tax${escapeHtml(taxRateLabel)}:</span><span>${escapeHtml(formatCurrency(doc.totals.taxAmount, currency))}</span></div>` : ''}
     <div class="totals-row grand"><span>Total:</span><span>${escapeHtml(formatCurrency(doc.totals.total, currency))}</span></div>
     ${!isNonDemandDoc && doc.totals.amountPaid !== undefined ? `<div class="totals-row"><span>Paid / Applied:</span><span>-${escapeHtml(formatCurrency(doc.totals.amountPaid, currency))}</span></div>` : ''}
     ${!isNonDemandDoc && doc.totals.balanceDue !== undefined ? `<div class="totals-row grand" style="color:#1d4ed8;"><span>Balance Due:</span><span>${escapeHtml(formatCurrency(doc.totals.balanceDue, currency))}</span></div>` : ''}
@@ -1162,27 +1162,35 @@ export const DocumentPreviewModal: React.FC = () => {
           {previewDocument.kind !== 'attachment' && (
             <div className="flex justify-end pt-2">
               <div className="w-72 space-y-1.5 font-mono text-body">
-                <div className="flex justify-between">
-                  <span className="font-sans text-slate-600">Subtotal:</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(previewDocument.totals.subtotal, currency)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="font-sans text-slate-600">
-                    Sales Tax
-                    {previewDocument.totals.taxRate
-                      ? ` (${(previewDocument.totals.taxRate > 1
-                          ? previewDocument.totals.taxRate
-                          : previewDocument.totals.taxRate * 100
-                        ).toFixed(1)}%)`
-                      : ''}
-                    :
-                  </span>
-                  <span className="tabular-nums">
-                    {formatCurrency(previewDocument.totals.taxAmount, currency)}
-                  </span>
-                </div>
+                {(Number(previewDocument.totals.taxAmount || 0) > 0 ||
+                  Math.abs(
+                    Number(previewDocument.totals.subtotal || 0) -
+                      Number(previewDocument.totals.total || 0),
+                  ) > 0.009) && (
+                  <div className="flex justify-between">
+                    <span className="font-sans text-slate-600">Subtotal:</span>
+                    <span className="tabular-nums">
+                      {formatCurrency(previewDocument.totals.subtotal, currency)}
+                    </span>
+                  </div>
+                )}
+                {Number(previewDocument.totals.taxAmount || 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span className="font-sans text-slate-600">
+                      Sales Tax
+                      {previewDocument.totals.taxRate
+                        ? ` (${(previewDocument.totals.taxRate > 1
+                            ? previewDocument.totals.taxRate
+                            : previewDocument.totals.taxRate * 100
+                          ).toFixed(1)}%)`
+                        : ''}
+                      :
+                    </span>
+                    <span className="tabular-nums">
+                      {formatCurrency(previewDocument.totals.taxAmount, currency)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between font-bold text-body border-t border-slate-300 pt-1.5">
                   <span className="font-sans">Total:</span>
                   <span className="tabular-nums">

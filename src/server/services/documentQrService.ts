@@ -1231,9 +1231,10 @@ export async function generateQrToken(
         token: decryptedToken,
       });
       const qrDataUrl = await QRCode.toDataURL(verifyUrl, {
-        errorCorrectionLevel: 'M',
-        margin: 4,
-        width: 288,
+        errorCorrectionLevel: verifyUrl.length > 100 ? 'L' : 'M',
+        margin: 2,
+        width: 384,
+        color: { dark: '#000000', light: '#ffffff' },
       });
       return {
         token: decryptedToken,
@@ -1308,9 +1309,10 @@ export async function generateQrToken(
     token,
   });
   const qrDataUrl = await QRCode.toDataURL(verifyUrl, {
-    errorCorrectionLevel: 'M',
-    margin: 4,
-    width: 288,
+    errorCorrectionLevel: verifyUrl.length > 100 ? 'L' : 'M',
+    margin: 2,
+    width: 384,
+    color: { dark: '#000000', light: '#ffffff' },
   });
 
   return {

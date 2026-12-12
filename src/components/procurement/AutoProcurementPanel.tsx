@@ -24,7 +24,6 @@ import {
 import { formatCurrency } from '../../utils/currency';
 import {
   Button,
-  DataTableShell,
   EmptyState,
   FormField,
   InlineAlert,
@@ -501,11 +500,11 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
             }
           />
         ) : (
-          <DataTableShell>
-            <table className="data-table">
-              <thead>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                 <tr>
-                  <th className="w-9">
+                  <th className="px-3 py-3 w-9">
                     <input
                       type="checkbox"
                       aria-label="Select all forecast items"
@@ -517,15 +516,15 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                       }}
                     />
                   </th>
-                  <th>MATERIAL & POLICY</th>
-                  <th>NET SUPPLY POSITION</th>
-                  <th>BURN & STOCKOUT RISK</th>
-                  <th className="w-36">ORDER QTY</th>
-                  <th className="min-w-[230px]">SELECTED SUPPLIER</th>
-                  <th className="text-right">EST. COST</th>
+                  <th className="px-4 py-3">MATERIAL &amp; POLICY</th>
+                  <th className="px-4 py-3">NET SUPPLY POSITION</th>
+                  <th className="px-4 py-3">BURN &amp; STOCKOUT RISK</th>
+                  <th className="px-4 py-3 w-36">ORDER QTY</th>
+                  <th className="px-4 py-3 min-w-[230px]">SELECTED SUPPLIER</th>
+                  <th className="px-4 py-3 text-right">EST. COST</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {recommendations.map(rec => {
                   const chosenVendorId = vendorOverrides[rec.itemId] ?? rec.selectedVendor?.vendorId ?? 0;
                   const chosenVendor =
@@ -535,8 +534,8 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                   const rowTotal = Math.max(0, (Number.isFinite(qtyNum) ? qtyNum : 0) * unitPrice);
 
                   return (
-                    <tr key={rec.itemId} className="align-top">
-                      <td>
+                    <tr key={rec.itemId} className="align-top transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                      <td className="px-3 py-3">
                         <input
                           type="checkbox"
                           aria-label={`Select ${rec.name}`}
@@ -546,7 +545,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           }
                         />
                       </td>
-                      <td>
+                      <td className="px-4 py-3">
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <div className="font-semibold text-slate-900 dark:text-white">{rec.name}</div>
@@ -572,7 +571,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           {rec.minOrderPurchaseQty > 0 && <span>· MOQ: {rec.minOrderPurchaseQty}</span>}
                         </div>
                       </td>
-                      <td className="font-mono text-xs tabular-nums">
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums">
                         <div className="font-semibold text-slate-900 dark:text-white">
                           Avail: {rec.availableUsage.toLocaleString()} {rec.usageUnit}
                         </div>
@@ -587,7 +586,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           = Net: {rec.netSupplyPositionUsage.toLocaleString()}
                         </div>
                       </td>
-                      <td>
+                      <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <StatusBadge tone={rec.shortageDetected ? URGENCY_TONE[rec.urgency] : 'success'}>
                             {rec.shortageDetected ? rec.urgency.toUpperCase() : 'HEALTHY'}
@@ -610,7 +609,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           </p>
                         )}
                       </td>
-                      <td>
+                      <td className="px-4 py-3">
                         <div className="flex items-center gap-1.5">
                           <Input
                             type="number"
@@ -634,7 +633,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           {rec.usageUnit}
                         </div>
                       </td>
-                      <td>
+                      <td className="px-4 py-3">
                         {rec.candidateVendors.length === 0 ? (
                           <span className="text-xs font-medium text-rose-600 dark:text-rose-400">
                             No active supplier configured
@@ -666,7 +665,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                           </>
                         )}
                       </td>
-                      <td className="text-right font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                      <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-white">
                         {formatCurrency(rowTotal, currency)}
                       </td>
                     </tr>
@@ -674,7 +673,7 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                 })}
               </tbody>
             </table>
-          </DataTableShell>
+          </div>
         )}
       </Panel>
 
@@ -763,147 +762,149 @@ export const AutoProcurementPanel: React.FC<AutoProcurementPanelProps> = ({
                 ))}
             </div>
 
-            <DataTableShell>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>RUN & ITEM</th>
-                    <th>SUPPLIER & SCORE</th>
-                    <th>LINKED DOCUMENTS</th>
-                    <th>PIPELINE STAGE</th>
-                    <th>DELIVERY PROGRESS</th>
-                    <th>EXPECTED ETA & HEALTH</th>
-                    <th className="text-right">NEXT ACTION</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {trackingItems.map(item => (
-                    <tr key={item.id}>
-                      <td>
-                        <div className="font-mono text-2xs font-bold text-slate-500 dark:text-slate-400">
-                          {item.runNumber}
-                        </div>
-                        <div className="font-semibold text-slate-900 dark:text-white">{item.itemName}</div>
-                        <div className="font-mono text-2xs text-slate-500 dark:text-slate-400">
-                          {item.itemSku} · {formatCurrency(item.estimatedTotal, currency)}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">{item.vendorName}</div>
-                        <div className="font-mono text-2xs text-slate-500 dark:text-slate-400">
-                          Score: {item.supplierScore}/100
-                        </div>
-                      </td>
-                      <td className="font-mono text-xs">
-                        <div className="flex flex-col items-start gap-1">
-                          {item.requisitionId && item.requisitionNumber && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenRequisition?.(item.requisitionId!)}
-                              className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
-                            >
-                              {item.requisitionNumber} ({item.requisitionStatus})
-                            </button>
-                          )}
-                          {item.purchaseOrderId && item.poNumber && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenPurchaseOrder?.(item.purchaseOrderId!)}
-                              className="text-emerald-700 hover:underline dark:text-emerald-400 font-semibold"
-                            >
-                              {item.poNumber} ({item.poStatus})
-                            </button>
-                          )}
-                          {!item.requisitionId && !item.purchaseOrderId && (
-                            <span className="text-2xs text-slate-400">—</span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <StatusBadge tone={STAGE_TONE[item.stage]}>
-                          {STAGE_LABEL[item.stage]}
-                        </StatusBadge>
-                      </td>
-                      <td className="min-w-[160px]">
-                        <div className="flex items-center justify-between font-mono text-2xs tabular-nums text-slate-700 dark:text-slate-300">
-                          <span>
-                            {item.receivedPurchaseQty} / {item.orderedPurchaseQty} {item.purchaseUnit}
-                          </span>
-                          <span>{item.receiptProgressPct}%</span>
-                        </div>
-                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
-                          <div
-                            className={`h-full rounded-full transition-all ${
-                              item.receiptProgressPct >= 100
-                                ? 'bg-emerald-500'
-                                : item.receiptProgressPct > 0
-                                ? 'bg-amber-500'
-                                : 'bg-brand-500'
-                            }`}
-                            style={{ width: `${Math.max(item.receiptProgressPct, item.stage === 'po_ordered' ? 6 : 0)}%` }}
-                          />
-                        </div>
-                        {item.lastReceiptDate && (
-                          <div className="mt-1 text-2xs text-slate-500 dark:text-slate-400">
-                            Last GR: {item.lastReceiptDate} ({item.receiptCount})
+            <div className="surface overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
+                    <tr>
+                      <th className="px-4 py-3">RUN &amp; ITEM</th>
+                      <th className="px-4 py-3">SUPPLIER &amp; SCORE</th>
+                      <th className="px-4 py-3">LINKED DOCUMENTS</th>
+                      <th className="px-4 py-3">PIPELINE STAGE</th>
+                      <th className="px-4 py-3">DELIVERY PROGRESS</th>
+                      <th className="px-4 py-3">EXPECTED ETA &amp; HEALTH</th>
+                      <th className="px-4 py-3 text-right">NEXT ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {trackingItems.map(item => (
+                      <tr key={item.id} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                        <td className="px-4 py-3">
+                          <div className="font-mono text-2xs font-bold text-slate-500 dark:text-slate-400">
+                            {item.runNumber}
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
-                          {item.expectedDeliveryDate || '—'}
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5">
-                          <StatusBadge tone={DELIVERY_HEALTH_TONE[item.deliveryHealth]}>
-                            {DELIVERY_HEALTH_LABEL[item.deliveryHealth]}
-                          </StatusBadge>
-                          {item.daysUntilExpected !== null &&
-                            ['on_track', 'due_soon', 'overdue'].includes(item.deliveryHealth) && (
-                              <span className="font-mono text-2xs text-slate-500 dark:text-slate-400">
-                                {item.daysUntilExpected < 0
-                                  ? `${Math.abs(item.daysUntilExpected)}d late`
-                                  : `${item.daysUntilExpected}d left`}
-                              </span>
+                          <div className="font-semibold text-slate-900 dark:text-white">{item.itemName}</div>
+                          <div className="font-mono text-2xs text-slate-500 dark:text-slate-400">
+                            {item.itemSku} · {formatCurrency(item.estimatedTotal, currency)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-800 dark:text-slate-200">{item.vendorName}</div>
+                          <div className="font-mono text-2xs text-slate-500 dark:text-slate-400">
+                            Score: {item.supplierScore}/100
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs">
+                          <div className="flex flex-col items-start gap-1">
+                            {item.requisitionId && item.requisitionNumber && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenRequisition?.(item.requisitionId!)}
+                                className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
+                              >
+                                {item.requisitionNumber} ({item.requisitionStatus})
+                              </button>
                             )}
-                        </div>
-                      </td>
-                      <td className="text-right">
-                        {canWrite && item.stage === 'draft_po_pending_approval' && item.purchaseOrderId && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void handleReleaseDraftPo(item.purchaseOrderId!, item.poNumber || 'PO')}
-                            icon={<ArrowRight className="h-3.5 w-3.5" />}
-                          >
-                            Release PO
-                          </Button>
-                        )}
-                        {canWrite &&
-                          (item.stage === 'po_ordered' || item.stage === 'partially_delivered') &&
-                          item.purchaseOrderId &&
-                          item.purchaseOrderLineId && (
+                            {item.purchaseOrderId && item.poNumber && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPurchaseOrder?.(item.purchaseOrderId!)}
+                                className="text-emerald-700 hover:underline dark:text-emerald-400 font-semibold"
+                              >
+                                {item.poNumber} ({item.poStatus})
+                              </button>
+                            )}
+                            {!item.requisitionId && !item.purchaseOrderId && (
+                              <span className="text-2xs text-slate-400">—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusBadge tone={STAGE_TONE[item.stage]}>
+                            {STAGE_LABEL[item.stage]}
+                          </StatusBadge>
+                        </td>
+                        <td className="px-4 py-3 min-w-[160px]">
+                          <div className="flex items-center justify-between font-mono text-2xs tabular-nums text-slate-700 dark:text-slate-300">
+                            <span>
+                              {item.receivedPurchaseQty} / {item.orderedPurchaseQty} {item.purchaseUnit}
+                            </span>
+                            <span>{item.receiptProgressPct}%</span>
+                          </div>
+                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/10">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                item.receiptProgressPct >= 100
+                                  ? 'bg-emerald-500'
+                                  : item.receiptProgressPct > 0
+                                  ? 'bg-amber-500'
+                                  : 'bg-brand-500'
+                              }`}
+                              style={{ width: `${Math.max(item.receiptProgressPct, item.stage === 'po_ordered' ? 6 : 0)}%` }}
+                            />
+                          </div>
+                          {item.lastReceiptDate && (
+                            <div className="mt-1 text-2xs text-slate-500 dark:text-slate-400">
+                              Last GR: {item.lastReceiptDate} ({item.receiptCount})
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                            {item.expectedDeliveryDate || '—'}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <StatusBadge tone={DELIVERY_HEALTH_TONE[item.deliveryHealth]}>
+                              {DELIVERY_HEALTH_LABEL[item.deliveryHealth]}
+                            </StatusBadge>
+                            {item.daysUntilExpected !== null &&
+                              ['on_track', 'due_soon', 'overdue'].includes(item.deliveryHealth) && (
+                                <span className="font-mono text-2xs text-slate-500 dark:text-slate-400">
+                                  {item.daysUntilExpected < 0
+                                    ? `${Math.abs(item.daysUntilExpected)}d late`
+                                    : `${item.daysUntilExpected}d left`}
+                                </span>
+                              )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {canWrite && item.stage === 'draft_po_pending_approval' && item.purchaseOrderId && (
                             <Button
-                              variant="emerald"
+                              variant="secondary"
                               size="sm"
                               disabled={busy}
-                              onClick={() => openReceiptModal(item)}
-                              icon={<PackageCheck className="h-3.5 w-3.5" />}
+                              onClick={() => void handleReleaseDraftPo(item.purchaseOrderId!, item.poNumber || 'PO')}
+                              icon={<ArrowRight className="h-3.5 w-3.5" />}
                             >
-                              Record Delivery
+                              Release PO
                             </Button>
                           )}
-                        {item.stage === 'delivered' && (
-                          <span className="inline-flex items-center gap-1 text-2xs font-semibold text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Fulfilled
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </DataTableShell>
+                          {canWrite &&
+                            (item.stage === 'po_ordered' || item.stage === 'partially_delivered') &&
+                            item.purchaseOrderId &&
+                            item.purchaseOrderLineId && (
+                              <Button
+                                variant="emerald"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => openReceiptModal(item)}
+                                icon={<PackageCheck className="h-3.5 w-3.5" />}
+                              >
+                                Record Delivery
+                              </Button>
+                            )}
+                          {item.stage === 'delivered' && (
+                            <span className="inline-flex items-center gap-1 text-2xs font-semibold text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Fulfilled
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </>
         )}
       </Panel>

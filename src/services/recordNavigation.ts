@@ -62,7 +62,11 @@ export interface BillOpenTarget {
   paymentNumber?: string;
   vendorCreditId?: number;
   creditNumber?: string;
-  tab?: 'bills' | 'purchaseOrders' | 'billPayments' | 'vendorCredits';
+  requisitionId?: number;
+  requisitionNumber?: string;
+  goodsReceiptId?: number;
+  receiptNumber?: string;
+  tab?: 'bills' | 'purchaseOrders' | 'billPayments' | 'vendorCredits' | 'requisitions' | 'goodsReceipts';
 }
 
 export interface GenericRecordOpenTarget {
@@ -176,6 +180,8 @@ export function openBillRecord(target: number | BillOpenTarget): void {
           poId: toPositiveInt(target.poId) ?? undefined,
           paymentId: toPositiveInt(target.paymentId) ?? undefined,
           vendorCreditId: toPositiveInt(target.vendorCreditId) ?? undefined,
+          requisitionId: toPositiveInt(target.requisitionId) ?? undefined,
+          goodsReceiptId: toPositiveInt(target.goodsReceiptId) ?? undefined,
           tab: target.tab ?? 'bills',
         };
   if (
@@ -186,7 +192,11 @@ export function openBillRecord(target: number | BillOpenTarget): void {
     !normalized.paymentId &&
     !normalized.paymentNumber &&
     !normalized.vendorCreditId &&
-    !normalized.creditNumber
+    !normalized.creditNumber &&
+    !normalized.requisitionId &&
+    !normalized.requisitionNumber &&
+    !normalized.goodsReceiptId &&
+    !normalized.receiptNumber
   ) {
     return;
   }
@@ -337,17 +347,17 @@ export function navigateByRecordReference(params: {
   }
   if (type === 'bill payment' || type === 'bill_payment') {
     openBillRecord({ paymentId: id, paymentNumber: num || undefined, tab: 'billPayments' });
-    params.setCurrentView('bills');
+    params.setCurrentView('bill-payments');
     return;
   }
   if (type === 'vendor credit' || type === 'vendor_credit') {
     openBillRecord({ vendorCreditId: id, creditNumber: num || undefined, tab: 'vendorCredits' });
-    params.setCurrentView('bills');
+    params.setCurrentView('vendor-credits');
     return;
   }
   if (type === 'purchase order' || type === 'purchase_order' || type === 'po') {
     openBillRecord({ poId: id, poNumber: num || undefined, tab: 'purchaseOrders' });
-    params.setCurrentView('bills');
+    params.setCurrentView('purchase-orders');
     return;
   }
   if (type === 'quote' || type === 'quotation') {
@@ -388,11 +398,13 @@ export function navigateByRecordReference(params: {
     return;
   }
   if (type === 'goods_receipt' || type === 'goods receipt' || type === 'grn') {
-    params.setCurrentView('bills');
+    openBillRecord({ goodsReceiptId: id, receiptNumber: num || undefined, tab: 'goodsReceipts' });
+    params.setCurrentView('goods-receipts');
     return;
   }
   if (type === 'requisition' || type === 'purchase_requisition' || type === 'pr') {
-    params.setCurrentView('bills');
+    openBillRecord({ requisitionId: id, requisitionNumber: num || undefined, tab: 'requisitions' });
+    params.setCurrentView('requisitions');
     return;
   }
   if (type === 'expense' || type === 'expense_claim' || type === 'expense claim') {
@@ -410,8 +422,12 @@ export function navigateByRecordReference(params: {
     params.setCurrentView('work-orders');
   } else if (/^DN[-#]/.test(upper)) {
     params.setCurrentView('delivery-notes');
-  } else if (/^(GRN|REQ|PR)[-#]/.test(upper)) {
-    params.setCurrentView('bills');
+  } else if (/^GRN[-#]/.test(upper)) {
+    openBillRecord({ goodsReceiptId: id, receiptNumber: num, tab: 'goodsReceipts' });
+    params.setCurrentView('goods-receipts');
+  } else if (/^(REQ|PR)[-#]/.test(upper)) {
+    openBillRecord({ requisitionId: id, requisitionNumber: num, tab: 'requisitions' });
+    params.setCurrentView('requisitions');
   } else if (/^(EXP|EC)[-#]/.test(upper)) {
     params.setCurrentView('finance-controls');
   } else if (/^(RCP|PMT)/.test(upper)) {
@@ -425,13 +441,13 @@ export function navigateByRecordReference(params: {
     params.setCurrentView('bills');
   } else if (/^BP/.test(upper)) {
     openBillRecord({ paymentId: id, paymentNumber: num, tab: 'billPayments' });
-    params.setCurrentView('bills');
+    params.setCurrentView('bill-payments');
   } else if (/^VC/.test(upper)) {
     openBillRecord({ vendorCreditId: id, creditNumber: num, tab: 'vendorCredits' });
-    params.setCurrentView('bills');
+    params.setCurrentView('vendor-credits');
   } else if (/^PO/.test(upper)) {
     openBillRecord({ poId: id, poNumber: num, tab: 'purchaseOrders' });
-    params.setCurrentView('bills');
+    params.setCurrentView('purchase-orders');
   } else if (/^(QT|EST)/.test(upper)) {
     openQuoteRecord({ recordId: id, recordNumber: num });
     params.setCurrentView('quotes');

@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Wallet, Calendar, X } from 'lucide-react';
+import { Plus, Trash2, Wallet, BadgeDollarSign, X } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { requestJson } from '../../services/http';
 import { formatCurrency } from '../../utils/currency';
 import {
+  Button,
   EmptyState,
   FormField,
+  IconButton,
   InlineAlert,
+  PageHeader,
+  PageShell,
   Panel,
   StatusBadge,
 } from '../common/ui';
@@ -26,7 +30,10 @@ interface EmployeeLite {
   lastName: string;
 }
 
-export const SalaryAdvanceModal: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
+export const SalaryAdvanceModal: React.FC<{ onClose?: () => void; embedded?: boolean }> = ({
+  onClose,
+  embedded = false,
+}) => {
   const { triggerShortcutNotice, companyProfile } = useAccounting();
   const currency = companyProfile.currency || 'K';
 
@@ -109,37 +116,21 @@ export const SalaryAdvanceModal: React.FC<{ onClose?: () => void }> = ({ onClose
     }
   };
 
-  return (
-    <Panel
-      title="Salary advances"
-      description="Advances are recovered from net pay on a fixed instalment schedule."
-      icon={<Wallet className="h-4 w-4 text-brand-600" />}
-      actions={
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setError(null);
-              setShowForm(v => !v);
-            }}
-            className="btn btn-secondary py-1.5 text-xs"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New advance
-          </button>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              title="Close"
-              className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/[0.06] dark:hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-      }
+  const newAdvanceButton = (
+    <Button
+      variant="secondary"
+      size="sm"
+      onClick={() => {
+        setError(null);
+        setShowForm(v => !v);
+      }}
+      icon={<Plus className="h-3.5 w-3.5" strokeWidth={1.75} />}
     >
+      New Advance
+    </Button>
+  );
+
+  const body = (
       <div className="space-y-4">
         {error && (
           <InlineAlert tone="error" onDismiss={() => setError(null)}>
@@ -269,6 +260,53 @@ export const SalaryAdvanceModal: React.FC<{ onClose?: () => void }> = ({ onClose
           </div>
         )}
       </div>
-    </Panel>
+  );
+
+  if (embedded) {
+    return (
+      <Panel
+        title="Salary advances"
+        description="Advances are recovered from net pay on a fixed instalment schedule."
+        icon={<Wallet className="h-4 w-4 text-brand-600" />}
+        actions={
+          <div className="flex items-center gap-2">
+            {newAdvanceButton}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close"
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/[0.06] dark:hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        }
+      >
+        {body}
+      </Panel>
+    );
+  }
+
+  return (
+    <PageShell>
+      <PageHeader
+        title="Salary Advances"
+        subtitle="Advances are recovered from net pay on a fixed instalment schedule."
+        icon={<BadgeDollarSign className="h-4 w-4" strokeWidth={1.75} />}
+        actions={
+          <div className="flex items-center gap-2">
+            {newAdvanceButton}
+            {onClose && (
+              <IconButton label="Close" variant="ghost" size="sm" onClick={onClose}>
+                <X className="h-4 w-4" strokeWidth={1.75} />
+              </IconButton>
+            )}
+          </div>
+        }
+      />
+      <Panel>{body}</Panel>
+    </PageShell>
   );
 };

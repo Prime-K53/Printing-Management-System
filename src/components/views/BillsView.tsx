@@ -13,11 +13,15 @@ import { resolveFinancialFigureState } from '../common/financialDataState';
 import { formatCurrency } from '../../utils/currency';
 import { confirmActionModal } from '../../design-system';
 import { printVerifiedBackendDocument } from '../../pdf/verifiedPrint';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
 import {
+  consumePendingViewTabTarget,
   OPEN_BILL_EVENT,
+  OPEN_VIEW_TAB_EVENT,
   consumePendingBillTarget,
   openBillRecord,
   type BillOpenTarget,
+  type ViewTabTarget,
 } from '../../services/recordNavigation';
 import { RecordNumberLink } from '../common/RecordNumberLink';
 import { TableSelectionBar } from '../common/TableSelectionBar';
@@ -32,7 +36,7 @@ import {
   ModalShell,
   PageHeader,
   PageShell,
-  Tabs,
+  StatusBadge,
 } from '../common/ui';
 import { AdvancedActionsMenu } from '../actions/AdvancedActionsMenu';
 import { resolveActions } from '../../actions/evaluateActions';
@@ -90,9 +94,10 @@ import {
   Eye,
   BookOpen,
   Layers,
+  ArrowUpDown,
 } from 'lucide-react';
 
-type PurchasingTab =
+export type PurchasingTab =
   | 'bills'
   | 'purchaseOrders'
   | 'replenishment'
@@ -101,6 +106,16 @@ type PurchasingTab =
   | 'payments'
   | 'vendorCredits';
 
+export interface BillsViewProps {
+  /**
+   * Standalone module mode: pin a single purchasing section and present it
+   * as its own workspace page without sibling module tabs.
+   */
+  lockedTab?: PurchasingTab;
+  title?: string;
+  subtitle?: string;
+}
+
 interface BillsTableProps<TRow extends { id: number }> {
   rows: TRow[];
   colSpan: number;
@@ -108,10 +123,12 @@ interface BillsTableProps<TRow extends { id: number }> {
   renderHeader: () => React.ReactNode;
   renderCells: (row: TRow) => React.ReactNode;
   onRowClick: (row: TRow) => void;
-  onRowContextMenu: (row: TRow, point: { x: number; y: number }) => void;
-  selectedId: number | null;
+  onRowContextMenu?: (row: TRow, point: { x: number; y: number }) => void;
+  selectedId?: number | null;
   highlightedId?: number | null;
   recordIdPrefix?: string;
+  isRowVoided?: (row: TRow) => boolean;
+  toolbar?: React.ReactNode;
   footer?: React.ReactNode;
   notify: (message: string, tone?: 'success' | 'error' | 'warning' | 'info') => void;
   exportName: string;
@@ -127,9 +144,11 @@ function BillsTableInner<TRow extends { id: number }>({
   renderCells,
   onRowClick,
   onRowContextMenu,
-  selectedId,
+  selectedId = null,
   highlightedId = null,
   recordIdPrefix = 'bill',
+  isRowVoided,
+  toolbar,
   footer,
   notify,
   exportName,
@@ -155,10 +174,11 @@ function BillsTableInner<TRow extends { id: number }>({
         onExportCsv={exportSelected}
         onClear={() => selection.clear()}
       />
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+      <div className="surface overflow-hidden">
+        {toolbar}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase font-bold text-2xs border-b border-slate-200 dark:border-slate-800">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
               <tr>
                 <th className="px-3 py-3 w-8">
                   <input
@@ -182,17 +202,24 @@ function BillsTableInner<TRow extends { id: number }>({
                 rows.map((row) => {
                   const isSelected = selection.isSelected(row.id);
                   const isHighlighted = highlightedId === row.id;
+                  const voided = isRowVoided ? isRowVoided(row) : false;
                   return (
                     <tr
                       key={row.id}
                       data-record-id={`${recordIdPrefix}-${row.id}`}
                       data-highlighted={isHighlighted ? 'true' : undefined}
                       onClick={() => onRowClick(row)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        onRowContextMenu(row, { x: e.clientX, y: e.clientY });
-                      }}
+                      onContextMenu={
+                        onRowContextMenu
+                          ? (e) => {
+                              e.preventDefault();
+                              onRowContextMenu(row, { x: e.clientX, y: e.clientY });
+                            }
+                          : undefined
+                      }
                       className={`cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50 ${
+                        voided ? 'opacity-60' : ''
+                      } ${
                         isHighlighted
                           ? 'bg-brand-50/95 dark:bg-brand-900/35 ring-2 ring-inset ring-brand-500/80 dark:ring-brand-400/80'
                           : isSelected
@@ -276,11 +303,20 @@ function buildBillPaymentSections(bp: any, currency: string): DetailSection[] {
   ];
 }
 
-export const BillsView: React.FC = () => {
-  const { companyProfile, triggerShortcutNotice, showTransactionSuccess, activeFinancialYear, setActiveFinancialYearId } = useAccounting();
+export const BillsView: React.FC<BillsViewProps> = ({ lockedTab, title, subtitle }) => {
+  const {
+    companyProfile,
+    tableDensity = 'comfortable',
+    triggerShortcutNotice,
+    showTransactionSuccess,
+    activeFinancialYear,
+    setActiveFinancialYearId,
+    setCurrentView,
+  } = useAccounting();
   const { activeCompany, hasPermission, authenticated, permissions } = useAuth();
   const currency = companyProfile.currency || 'K';
   const canWrite = hasPermission('bills:write');
+  const cellPad = tableDensity === 'compact' ? 'px-4 py-2' : 'px-4 py-3';
   const [detailBill, setDetailBill] = useState<ApiBill | null>(null);
   const [detailBillPayment, setDetailBillPayment] = useState<any | null>(null);
   const [detailPo, setDetailPo] = useState<any | null>(null);
@@ -392,6 +428,8 @@ export const BillsView: React.FC = () => {
   }, []);
   const [highlightedBillId, setHighlightedBillId] = useState<number | null>(null);
   const [highlightedPoId, setHighlightedPoId] = useState<number | null>(null);
+  const [highlightedReqId, setHighlightedReqId] = useState<number | null>(null);
+  const [highlightedGrnId, setHighlightedGrnId] = useState<number | null>(null);
   const [highlightedBillPaymentId, setHighlightedBillPaymentId] = useState<number | null>(null);
   const [highlightedVcId, setHighlightedVcId] = useState<number | null>(null);
   const pendingBillTargetRef = React.useRef<BillOpenTarget | null>(null);
@@ -404,14 +442,84 @@ export const BillsView: React.FC = () => {
   } | null>(null);
   const { options: fxOptions, baseCurrency, rateFor: fxRateFor } = useFxRates();
 
-  const [activeTab, setActiveTab] = useState<PurchasingTab>('bills');
-  const [billFilter, setBillFilter] = useState<'open' | 'all' | 'paid' | 'voided'>('open');
+  const [activeTab, setActiveTab] = useState<PurchasingTab>(() => {
+    if (lockedTab) return lockedTab;
+    const pending = consumePendingViewTabTarget('bills');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqTab = pending?.tab ?? urlQuery?.tab;
+    if (
+      reqTab === 'bills' ||
+      reqTab === 'purchaseOrders' ||
+      reqTab === 'replenishment' ||
+      reqTab === 'requisitions' ||
+      reqTab === 'goodsReceipts' ||
+      reqTab === 'payments' ||
+      reqTab === 'vendorCredits'
+    ) {
+      return reqTab;
+    }
+    return 'bills';
+  });
+  const effectiveTab: PurchasingTab = lockedTab ?? activeTab;
+
+  const [billFilter, setBillFilter] = useState<'open' | 'all' | 'paid' | 'voided'>(() => {
+    const pending = consumePendingViewTabTarget('bills');
+    const urlQuery = typeof window !== 'undefined' ? parseWorkspaceLocation(window.location)?.query : undefined;
+    const reqFilter = pending?.filter ?? urlQuery?.filter;
+    if (reqFilter === 'open' || reqFilter === 'all' || reqFilter === 'paid' || reqFilter === 'voided') {
+      return reqFilter;
+    }
+    return 'open';
+  });
+
+  useEffect(() => {
+    const onTab = (e: Event) => {
+      if (lockedTab) return;
+      const detail = (e as CustomEvent<ViewTabTarget>).detail;
+      if (!detail || detail.view !== 'bills') return;
+      if (
+        detail.tab === 'bills' ||
+        detail.tab === 'purchaseOrders' ||
+        detail.tab === 'replenishment' ||
+        detail.tab === 'requisitions' ||
+        detail.tab === 'goodsReceipts' ||
+        detail.tab === 'payments' ||
+        detail.tab === 'vendorCredits'
+      ) {
+        setActiveTab(detail.tab);
+      }
+      if (detail.filter === 'open' || detail.filter === 'all' || detail.filter === 'paid' || detail.filter === 'voided') {
+        setBillFilter(detail.filter);
+      }
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onTab);
+  }, [lockedTab]);
+
   const [searchQuery, setSearchQuery] = useState('');
+  const [billSortField, setBillSortField] = useState<'billNumber' | 'date' | 'dueDate' | 'total' | 'balanceDue'>('date');
+  const [billSortDir, setBillSortDir] = useState<'asc' | 'desc'>('desc');
+  const [poSearch, setPoSearch] = useState('');
+  const [poStatusFilter, setPoStatusFilter] = useState<'all' | 'draft' | 'open' | 'partial' | 'received' | 'closed' | 'cancelled'>('all');
+  const [poSort, setPoSort] = useState<'date_desc' | 'date_asc' | 'total_desc' | 'number_asc'>('date_desc');
+  const [reqSearch, setReqSearch] = useState('');
+  const [reqStatusFilter, setReqStatusFilter] = useState<'all' | 'draft' | 'submitted' | 'approved' | 'converted'>('all');
+  const [grSearch, setGrSearch] = useState('');
+  const [grSort, setGrSort] = useState<'date_desc' | 'date_asc' | 'number_asc'>('date_desc');
+  const [bpSearch, setBpSearch] = useState('');
+  const [bpSort, setBpSort] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'number_asc'>('date_desc');
+  const [vcSearch, setVcSearch] = useState('');
+  const [vcSort, setVcSort] = useState<'date_desc' | 'date_asc' | 'total_desc' | 'total_asc'>('date_desc');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+  const [poPage, setPoPage] = useState(1);
+  const [reqPage, setReqPage] = useState(1);
+  const [grPage, setGrPage] = useState(1);
+  const [bpPage, setBpPage] = useState(1);
+  const [vcPage, setVcPage] = useState(1);
 
   const [bills, setBills] = useState<ApiBill[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<ApiPurchaseOrder[]>([]);
@@ -505,7 +613,9 @@ export const BillsView: React.FC = () => {
         commercialApi.listRequisitions().catch(() => []),
         commercialApi.listGoodsReceipts().catch(() => []),
         printingApi.listJobs().catch(() => []),
-        commercialApi.getReplenishmentPlan().catch(() => null),
+        typeof commercialApi.getReplenishmentPlan === 'function'
+          ? commercialApi.getReplenishmentPlan().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setBills(bList);
       setPurchaseOrders(poList);
@@ -577,59 +687,144 @@ export const BillsView: React.FC = () => {
     });
   }, []);
 
+  const sortBillsList = useCallback(
+    (list: ApiBill[]) =>
+      [...list].sort((a, b) => {
+        const mult = billSortDir === 'asc' ? 1 : -1;
+        if (billSortField === 'total') return (a.total - b.total) * mult;
+        if (billSortField === 'balanceDue') return (a.balanceDue - b.balanceDue) * mult;
+        if (billSortField === 'billNumber') return a.billNumber.localeCompare(b.billNumber) * mult;
+        if (billSortField === 'dueDate') return (a.dueDate || '').localeCompare(b.dueDate || '') * mult;
+        return (a.billDate || '').localeCompare(b.billDate || '') * mult;
+      }),
+    [billSortDir, billSortField]
+  );
+
+  const toggleBillSort = (field: typeof billSortField) => {
+    if (billSortField === field) {
+      setBillSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setBillSortField(field);
+      setBillSortDir(field === 'billNumber' ? 'asc' : 'desc');
+    }
+    setPage(1);
+  };
+
   const applyBillOpenTarget = useCallback(
     (target: BillOpenTarget | null): boolean => {
       if (!target) return false;
-      if (target.tab === 'purchaseOrders' || target.poId || target.poNumber) {
-        const po = purchaseOrders.find(
-          (p) =>
-            (target.poId != null && p.id === target.poId) ||
-            (target.poNumber && String(p.poNumber).trim().toUpperCase() === String(target.poNumber).trim().toUpperCase())
-        );
-        if (!po) return false;
-        setActiveTab('purchaseOrders');
-        setSearchQuery('');
-        setHighlightedBillId(null);
-        setHighlightedBillPaymentId(null);
-        setHighlightedVcId(null);
-        setHighlightedPoId(po.id);
-        scrollBillRowIntoView(`tr[data-record-id="po-${po.id}"]`);
-        return true;
+      const isPoTarget = target.tab === 'purchaseOrders' || target.poId != null || Boolean(target.poNumber);
+      const isBpTarget = target.tab === 'billPayments' || target.paymentId != null || Boolean(target.paymentNumber);
+      const isVcTarget = target.tab === 'vendorCredits' || target.vendorCreditId != null || Boolean(target.creditNumber);
+      const isReqTarget = target.tab === 'requisitions' || target.requisitionId != null || Boolean(target.requisitionNumber);
+      const isGrTarget = target.tab === 'goodsReceipts' || target.goodsReceiptId != null || Boolean(target.receiptNumber);
+
+      if (lockedTab) {
+        if (lockedTab === 'purchaseOrders' && isPoTarget) {
+          const po = purchaseOrders.find(
+            (p) =>
+              (target.poId != null && p.id === target.poId) ||
+              (target.poNumber && String(p.poNumber).trim().toUpperCase() === String(target.poNumber).trim().toUpperCase())
+          );
+          if (!po) return false;
+          setPoSearch('');
+          setPoStatusFilter('all');
+          setHighlightedPoId(po.id);
+          scrollBillRowIntoView(`tr[data-record-id="po-${po.id}"]`);
+          return true;
+        }
+        if (lockedTab === 'payments' && isBpTarget) {
+          const bp = billPayments.find(
+            (p) =>
+              (target.paymentId != null && p.id === target.paymentId) ||
+              (target.paymentNumber &&
+                String(p.paymentNumber).trim().toUpperCase() === String(target.paymentNumber).trim().toUpperCase())
+          );
+          if (!bp) return false;
+          setBpSearch('');
+          setHighlightedBillPaymentId(bp.id);
+          scrollBillRowIntoView(`tr[data-record-id="bill-payment-${bp.id}"]`);
+          return true;
+        }
+        if (lockedTab === 'vendorCredits' && isVcTarget) {
+          const vc = vendorCredits.find(
+            (v) =>
+              (target.vendorCreditId != null && v.id === target.vendorCreditId) ||
+              (target.creditNumber &&
+                String(v.creditNumber).trim().toUpperCase() === String(target.creditNumber).trim().toUpperCase())
+          );
+          if (!vc) return false;
+          setVcSearch('');
+          setHighlightedVcId(vc.id);
+          scrollBillRowIntoView(`tr[data-record-id="vc-${vc.id}"]`);
+          return true;
+        }
+        if (lockedTab === 'requisitions' && isReqTarget) {
+          const req = requisitions.find(
+            (r) =>
+              (target.requisitionId != null && Number(r.id) === target.requisitionId) ||
+              (target.requisitionNumber &&
+                String(r.requisitionNumber).trim().toUpperCase() === String(target.requisitionNumber).trim().toUpperCase())
+          );
+          if (!req) return false;
+          setReqSearch('');
+          setReqStatusFilter('all');
+          setHighlightedReqId(Number(req.id));
+          scrollBillRowIntoView(`tr[data-record-id="req-${req.id}"]`);
+          return true;
+        }
+        if (lockedTab === 'goodsReceipts' && isGrTarget) {
+          const gr = goodsReceipts.find(
+            (g) =>
+              (target.goodsReceiptId != null && Number(g.id) === target.goodsReceiptId) ||
+              (target.receiptNumber &&
+                String(g.receiptNumber).trim().toUpperCase() === String(target.receiptNumber).trim().toUpperCase())
+          );
+          if (!gr) return false;
+          setGrSearch('');
+          setHighlightedGrnId(Number(gr.id));
+          scrollBillRowIntoView(`tr[data-record-id="grn-${gr.id}"]`);
+          return true;
+        }
+        return false;
       }
-      if (target.tab === 'billPayments' || target.paymentId || target.paymentNumber) {
-        const bp = billPayments.find(
-          (p) =>
-            (target.paymentId != null && p.id === target.paymentId) ||
-            (target.paymentNumber &&
-              String(p.paymentNumber).trim().toUpperCase() === String(target.paymentNumber).trim().toUpperCase())
-        );
-        if (!bp) return false;
-        setActiveTab('payments');
-        setSearchQuery('');
-        setHighlightedBillId(null);
-        setHighlightedPoId(null);
-        setHighlightedVcId(null);
-        setHighlightedBillPaymentId(bp.id);
-        scrollBillRowIntoView(`tr[data-record-id="bill-payment-${bp.id}"]`);
-        return true;
+
+      if (isPoTarget) {
+        if (setCurrentView) {
+          openBillRecord({ ...target, tab: 'purchaseOrders' });
+          setCurrentView('purchase-orders');
+          return true;
+        }
       }
-      if (target.tab === 'vendorCredits' || target.vendorCreditId || target.creditNumber) {
-        const vc = vendorCredits.find(
-          (v) =>
-            (target.vendorCreditId != null && v.id === target.vendorCreditId) ||
-            (target.creditNumber &&
-              String(v.creditNumber).trim().toUpperCase() === String(target.creditNumber).trim().toUpperCase())
-        );
-        if (!vc) return false;
-        setActiveTab('vendorCredits');
-        setSearchQuery('');
-        setHighlightedBillId(null);
-        setHighlightedPoId(null);
-        setHighlightedBillPaymentId(null);
-        setHighlightedVcId(vc.id);
-        scrollBillRowIntoView(`tr[data-record-id="vc-${vc.id}"]`);
-        return true;
+      if (isBpTarget) {
+        if (setCurrentView) {
+          openBillRecord({ ...target, tab: 'billPayments' });
+          setCurrentView('bill-payments');
+          return true;
+        }
       }
+      if (isVcTarget) {
+        if (setCurrentView) {
+          openBillRecord({ ...target, tab: 'vendorCredits' });
+          setCurrentView('vendor-credits');
+          return true;
+        }
+      }
+      if (isReqTarget) {
+        if (setCurrentView) {
+          openBillRecord({ ...target, tab: 'requisitions' });
+          setCurrentView('requisitions');
+          return true;
+        }
+      }
+      if (isGrTarget) {
+        if (setCurrentView) {
+          openBillRecord({ ...target, tab: 'goodsReceipts' });
+          setCurrentView('goods-receipts');
+          return true;
+        }
+      }
+
       const bill = bills.find(
         (b) =>
           (target.billId != null && b.id === target.billId) ||
@@ -645,9 +840,12 @@ export const BillsView: React.FC = () => {
       ) {
         setActiveFinancialYearId?.('all');
       }
-      const idx = bills.findIndex((b) => b.id === bill.id);
+      const sorted = sortBillsList(bills);
+      const idx = sorted.findIndex((b) => b.id === bill.id);
       if (idx >= 0) setPage(Math.floor(idx / pageSize) + 1);
       setHighlightedPoId(null);
+      setHighlightedReqId(null);
+      setHighlightedGrnId(null);
       setHighlightedBillPaymentId(null);
       setHighlightedVcId(null);
       setHighlightedBillId(bill.id);
@@ -658,10 +856,15 @@ export const BillsView: React.FC = () => {
       activeFinancialYear,
       billPayments,
       bills,
+      goodsReceipts,
+      lockedTab,
       pageSize,
       purchaseOrders,
+      requisitions,
       scrollBillRowIntoView,
       setActiveFinancialYearId,
+      setCurrentView,
+      sortBillsList,
       vendorCredits,
     ]
   );
@@ -688,26 +891,125 @@ export const BillsView: React.FC = () => {
   );
   const stockableItems = inventoryItems.filter(it => it.item_type === 'raw_material' || it.item_type === 'stationery');
 
-  const filteredBills = bills.filter(b => {
-    if (activeFinancialYear) {
-      if (b.billDate < activeFinancialYear.startDate || b.billDate > activeFinancialYear.endDate) {
-        return false;
-      }
-    }
+  const filteredBills = useMemo(() => {
     const q = searchQuery.toLowerCase();
-    const matches =
-      !q ||
-      b.billNumber.toLowerCase().includes(q) ||
-      b.vendorName.toLowerCase().includes(q) ||
-      (b.memo && b.memo.toLowerCase().includes(q));
-    if (!matches) return false;
-    if (billFilter === 'open') return b.status !== 'voided' && b.balanceDue > 0;
-    if (billFilter === 'paid') return b.status !== 'voided' && b.balanceDue === 0;
-    if (billFilter === 'voided') return b.status === 'voided';
-    return true;
-  });
+    const list = bills.filter(b => {
+      if (activeFinancialYear) {
+        if (b.billDate < activeFinancialYear.startDate || b.billDate > activeFinancialYear.endDate) {
+          return false;
+        }
+      }
+      const matches =
+        !q ||
+        b.billNumber.toLowerCase().includes(q) ||
+        b.vendorName.toLowerCase().includes(q) ||
+        (b.memo && b.memo.toLowerCase().includes(q));
+      if (!matches) return false;
+      if (billFilter === 'open') return b.status !== 'voided' && b.balanceDue > 0;
+      if (billFilter === 'paid') return b.status !== 'voided' && b.balanceDue === 0;
+      if (billFilter === 'voided') return b.status === 'voided';
+      return true;
+    });
+    return sortBillsList(list);
+  }, [activeFinancialYear, billFilter, bills, searchQuery, sortBillsList]);
 
   const pagedBills = pageSlice(filteredBills, page, pageSize);
+
+  const filteredPurchaseOrders = useMemo(() => {
+    const q = poSearch.trim().toLowerCase();
+    const list = purchaseOrders.filter(po => {
+      if (poStatusFilter !== 'all' && po.status !== poStatusFilter) return false;
+      if (!q) return true;
+      return (
+        po.poNumber.toLowerCase().includes(q) ||
+        po.vendorName.toLowerCase().includes(q) ||
+        (po.notes && po.notes.toLowerCase().includes(q))
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (poSort === 'date_asc') return (a.poDate || '').localeCompare(b.poDate || '');
+      if (poSort === 'total_desc') return b.total - a.total;
+      if (poSort === 'number_asc') return a.poNumber.localeCompare(b.poNumber);
+      return (b.poDate || '').localeCompare(a.poDate || '');
+    });
+  }, [poSearch, poSort, poStatusFilter, purchaseOrders]);
+  const pagedPurchaseOrders = pageSlice(filteredPurchaseOrders, poPage, pageSize);
+
+  const filteredRequisitions = useMemo(() => {
+    const q = reqSearch.trim().toLowerCase();
+    return requisitions.filter((req: any) => {
+      if (reqStatusFilter !== 'all' && String(req.status) !== reqStatusFilter) return false;
+      if (!q) return true;
+      const lineText = (req.lines || []).map((l: any) => l.description || '').join(' ').toLowerCase();
+      return (
+        String(req.requisitionNumber || '').toLowerCase().includes(q) ||
+        String(req.demandSource || '').toLowerCase().includes(q) ||
+        lineText.includes(q)
+      );
+    });
+  }, [reqSearch, reqStatusFilter, requisitions]);
+  const pagedRequisitions = pageSlice(filteredRequisitions, reqPage, pageSize);
+
+  const filteredGoodsReceipts = useMemo(() => {
+    const q = grSearch.trim().toLowerCase();
+    const list = goodsReceipts.filter((gr: any) => {
+      if (!q) return true;
+      const lineText = (gr.lines || []).map((l: any) => l.description || '').join(' ').toLowerCase();
+      return (
+        String(gr.receiptNumber || '').toLowerCase().includes(q) ||
+        String(gr.poNumber || '').toLowerCase().includes(q) ||
+        String(gr.vendorName || '').toLowerCase().includes(q) ||
+        lineText.includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (grSort === 'date_asc') return String(a.receiptDate || '').localeCompare(String(b.receiptDate || ''));
+      if (grSort === 'number_asc') return String(a.receiptNumber || '').localeCompare(String(b.receiptNumber || ''));
+      return String(b.receiptDate || '').localeCompare(String(a.receiptDate || ''));
+    });
+  }, [goodsReceipts, grSearch, grSort]);
+  const pagedGoodsReceipts = pageSlice(filteredGoodsReceipts, grPage, pageSize);
+
+  const filteredBillPayments = useMemo(() => {
+    const q = bpSearch.trim().toLowerCase();
+    const list = billPayments.filter(bp => {
+      if (!q) return true;
+      return (
+        String(bp.paymentNumber || '').toLowerCase().includes(q) ||
+        String(bp.vendorName || '').toLowerCase().includes(q) ||
+        String(bp.paymentMethod || '').toLowerCase().includes(q) ||
+        String(bp.referenceNumber || bp.checkNumber || '').toLowerCase().includes(q) ||
+        String(bp.bankAccountName || '').toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (bpSort === 'date_asc') return String(a.paymentDate || '').localeCompare(String(b.paymentDate || ''));
+      if (bpSort === 'amount_desc') return Number(b.amount || 0) - Number(a.amount || 0);
+      if (bpSort === 'amount_asc') return Number(a.amount || 0) - Number(b.amount || 0);
+      if (bpSort === 'number_asc') return String(a.paymentNumber || '').localeCompare(String(b.paymentNumber || ''));
+      return String(b.paymentDate || '').localeCompare(String(a.paymentDate || ''));
+    });
+  }, [billPayments, bpSearch, bpSort]);
+  const pagedBillPayments = pageSlice(filteredBillPayments, bpPage, pageSize);
+
+  const filteredVendorCredits = useMemo(() => {
+    const q = vcSearch.trim().toLowerCase();
+    const list = vendorCredits.filter(vc => {
+      if (!q) return true;
+      return (
+        String(vc.creditNumber || '').toLowerCase().includes(q) ||
+        String(vc.vendorName || '').toLowerCase().includes(q) ||
+        String(vc.status || '').toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (vcSort === 'date_asc') return String(a.creditDate || '').localeCompare(String(b.creditDate || ''));
+      if (vcSort === 'total_desc') return Number(b.total || 0) - Number(a.total || 0);
+      if (vcSort === 'total_asc') return Number(a.total || 0) - Number(b.total || 0);
+      return String(b.creditDate || '').localeCompare(String(a.creditDate || ''));
+    });
+  }, [vcSearch, vcSort, vendorCredits]);
+  const pagedVendorCredits = pageSlice(filteredVendorCredits, vcPage, pageSize);
 
   const totalAp = bills.filter(b => b.status !== 'voided' && b.balanceDue > 0).reduce((s, b) => s + b.balanceDue, 0);
 
@@ -1126,7 +1428,7 @@ export const BillsView: React.FC = () => {
       triggerShortcutNotice(`Submitted Purchase Requisition ${req.requisitionNumber}`);
       setIsReqModalOpen(false);
       setReqNotes('');
-      setActiveTab('requisitions');
+      if (!lockedTab) setActiveTab('requisitions');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to create requisition');
@@ -1162,7 +1464,7 @@ export const BillsView: React.FC = () => {
         `Converted ${convertTarget.requisitionNumber} -> ${res.purchaseOrder?.poNumber || 'Purchase Order'}`
       );
       setConvertTarget(null);
-      setActiveTab('purchaseOrders');
+      if (!lockedTab) setActiveTab('purchaseOrders');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to convert requisition');
@@ -1187,7 +1489,7 @@ export const BillsView: React.FC = () => {
       );
       setIsGrModalOpen(false);
       setGrNotes('');
-      setActiveTab('goodsReceipts');
+      if (!lockedTab) setActiveTab('goodsReceipts');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to record goods receipt');
@@ -1402,44 +1704,238 @@ export const BillsView: React.FC = () => {
     );
   }
 
+  const getBillStatusBadge = (bill: ApiBill) => {
+    if (bill.status === 'voided') {
+      return (
+        <StatusBadge tone="neutral" icon={<Ban className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Voided
+        </StatusBadge>
+      );
+    }
+    if (bill.status === 'paid' || bill.balanceDue === 0) {
+      return (
+        <StatusBadge tone="success" icon={<CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Paid
+        </StatusBadge>
+      );
+    }
+    if (bill.status === 'partial') {
+      return (
+        <StatusBadge tone="warning" icon={<Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Partial
+        </StatusBadge>
+      );
+    }
+    return (
+      <StatusBadge tone="info" icon={<Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+        Open
+      </StatusBadge>
+    );
+  };
+
+  const getPoStatusBadge = (status: string) => {
+    const s = String(status || '').toLowerCase();
+    if (s === 'cancelled') {
+      return (
+        <StatusBadge tone="neutral" icon={<Ban className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Cancelled
+        </StatusBadge>
+      );
+    }
+    if (s === 'received' || s === 'billed' || s === 'closed') {
+      return (
+        <StatusBadge tone="success" icon={<CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          {status}
+        </StatusBadge>
+      );
+    }
+    if (s === 'partial') {
+      return (
+        <StatusBadge tone="warning" icon={<Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Partial
+        </StatusBadge>
+      );
+    }
+    if (s === 'draft') {
+      return <StatusBadge tone="neutral">Draft</StatusBadge>;
+    }
+    return (
+      <StatusBadge tone="info" icon={<Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+        {status || 'Open'}
+      </StatusBadge>
+    );
+  };
+
+  const getReqStatusBadge = (status: string) => {
+    const s = String(status || '').toLowerCase();
+    if (s === 'approved') {
+      return (
+        <StatusBadge tone="success" icon={<CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Approved
+        </StatusBadge>
+      );
+    }
+    if (s === 'converted') {
+      return (
+        <StatusBadge tone="info" icon={<CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          Converted
+        </StatusBadge>
+      );
+    }
+    if (s === 'rejected' || s === 'cancelled') {
+      return (
+        <StatusBadge tone="danger" icon={<Ban className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+          {status}
+        </StatusBadge>
+      );
+    }
+    return (
+      <StatusBadge tone="warning" icon={<Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+        {status || 'Pending'}
+      </StatusBadge>
+    );
+  };
+
+  const getVcStatusBadge = (vc: any) => {
+    const s = String(vc.status || '').toLowerCase();
+    if (s === 'voided') {
+      return <StatusBadge tone="neutral">Voided</StatusBadge>;
+    }
+    if (s === 'open') {
+      return <StatusBadge tone="info">Open</StatusBadge>;
+    }
+    return <StatusBadge tone="success">{vc.status}</StatusBadge>;
+  };
+
+  const headerMeta: Record<
+    PurchasingTab,
+    { title: string; subtitle: string; icon: React.ReactNode; actions?: React.ReactNode }
+  > = {
+    bills: {
+      title: title ?? 'Bills & Accounts Payable (A/P)',
+      subtitle:
+        subtitle ??
+        'Record supplier bills, inspect three-way match controls, and track outstanding accounts payable.',
+      icon: <Receipt className="h-4 w-4" strokeWidth={1.75} />,
+      actions: (
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+            onClick={handleExportExcel}
+            disabled={exportingExcel}
+          >
+            Export Excel
+          </Button>
+          {canWrite && (
+            <>
+              <Button variant="emerald" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />} onClick={() => openPayModalForBill()}>
+                Pay Bills
+              </Button>
+              <Button variant="secondary" size="sm" icon={<Banknote className="h-3.5 w-3.5" />} onClick={() => setIsBatchPayModalOpen(true)}>
+                Batch Payment Run
+              </Button>
+              <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsBillModalOpen(true)}>
+                Enter Bill
+              </Button>
+            </>
+          )}
+        </>
+      ),
+    },
+    purchaseOrders: {
+      title: title ?? 'Purchase Orders',
+      subtitle:
+        subtitle ??
+        'Issue supplier purchase orders, approve drafts, receive ordered stock, and bill via three-way match.',
+      icon: <ClipboardList className="h-4 w-4" strokeWidth={1.75} />,
+      actions: canWrite ? (
+        <Button variant="primary" size="sm" icon={<FilePlus className="h-3.5 w-3.5" />} onClick={() => setIsPoModalOpen(true)}>
+          New PO
+        </Button>
+      ) : undefined,
+    },
+    replenishment: {
+      title: title ?? 'Auto-Replenish',
+      subtitle:
+        subtitle ??
+        'Automated shortage forecasting, supplier ranking, replenishment approvals, and delivery tracking.',
+      icon: <Layers className="h-4 w-4" strokeWidth={1.75} />,
+    },
+    requisitions: {
+      title: title ?? 'Requisitions',
+      subtitle:
+        subtitle ??
+        'Approval-gated material demand requests that convert into supplier purchase orders.',
+      icon: <ClipboardList className="h-4 w-4" strokeWidth={1.75} />,
+      actions: canWrite ? (
+        <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsReqModalOpen(true)}>
+          New Requisition
+        </Button>
+      ) : undefined,
+    },
+    goodsReceipts: {
+      title: title ?? 'Goods Receipts',
+      subtitle:
+        subtitle ??
+        'Physical receipts recorded against open purchase orders; receiving stock does not post a supplier bill.',
+      icon: <Package className="h-4 w-4" strokeWidth={1.75} />,
+      actions: canWrite ? (
+        <Button
+          variant="emerald"
+          size="sm"
+          icon={<PackageCheck className="h-3.5 w-3.5" />}
+          onClick={() => {
+            const openPo = purchaseOrders.find(p => p.status !== 'closed' && p.status !== 'cancelled');
+            setGrPoId(openPo?.id || 0);
+            setIsGrModalOpen(true);
+          }}
+        >
+          Record Receipt
+        </Button>
+      ) : undefined,
+    },
+    payments: {
+      title: title ?? 'Bill Payments',
+      subtitle:
+        subtitle ??
+        'Record supplier disbursements, execute batch check runs, and manage payment allocations.',
+      icon: <Banknote className="h-4 w-4" strokeWidth={1.75} />,
+      actions: canWrite ? (
+        <>
+          <Button variant="secondary" size="sm" icon={<Banknote className="h-3.5 w-3.5" />} onClick={() => setIsBatchPayModalOpen(true)}>
+            Batch Payment Run
+          </Button>
+          <Button variant="emerald" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />} onClick={() => openPayModalForBill()}>
+            Pay Bills
+          </Button>
+        </>
+      ) : undefined,
+    },
+    vendorCredits: {
+      title: title ?? 'Vendor Credits',
+      subtitle:
+        subtitle ??
+        'Record supplier credit memos for returns or allowances and apply credits against open vendor bills.',
+      icon: <Receipt className="h-4 w-4" strokeWidth={1.75} />,
+      actions: canWrite ? (
+        <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsVcModalOpen(true)}>
+          New Vendor Credit
+        </Button>
+      ) : undefined,
+    },
+  };
+
+  const activeHeader = headerMeta[effectiveTab];
+
   return (
     <PageShell>
       <PageHeader
-        title="Purchasing, Bills & Accounts Payable (A/P)"
-        subtitle="Purchase Orders, Inventory Receipts (with Raw Material unit conversion), Vendor Bills, Check Runs & Credits."
-        icon={<Receipt className="h-4 w-4" />}
-        actions={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={exportingExcel ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-              onClick={handleExportExcel}
-              disabled={exportingExcel}
-            >
-              Export Excel
-            </Button>
-            {canWrite && (
-              <>
-                <Button variant="secondary" size="sm" icon={<ClipboardList className="h-3.5 w-3.5" />} onClick={() => setIsReqModalOpen(true)}>
-                  New Requisition
-                </Button>
-                <Button variant="secondary" size="sm" icon={<FilePlus className="h-3.5 w-3.5" />} onClick={() => setIsPoModalOpen(true)}>
-                  New PO
-                </Button>
-                <Button variant="emerald" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />} onClick={() => openPayModalForBill()}>
-                  Pay Bills
-                </Button>
-                <Button variant="secondary" size="sm" icon={<Banknote className="h-3.5 w-3.5" />} onClick={() => setIsBatchPayModalOpen(true)}>
-                  Batch Payment Run
-                </Button>
-                <Button variant="primary" size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setIsBillModalOpen(true)}>
-                  Enter Bill
-                </Button>
-              </>
-            )}
-          </>
-        }
+        title={activeHeader.title}
+        subtitle={activeHeader.subtitle}
+        icon={activeHeader.icon}
+        actions={activeHeader.actions}
       />
 
       {errorMsg && (
@@ -1454,7 +1950,7 @@ export const BillsView: React.FC = () => {
         label="purchasing data"
         onRetry={loadData}
       />
-      {(purchasingFigureState === 'ready' || purchasingFigureState === 'stale') && (
+      {effectiveTab === 'bills' && (purchasingFigureState === 'ready' || purchasingFigureState === 'stale') && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <MetricTile
             label="Total Outstanding A/P"
@@ -1477,276 +1973,385 @@ export const BillsView: React.FC = () => {
         </div>
       )}
 
-      {/* Tabs + Search */}
-      <div className="surface p-2 flex flex-wrap items-center justify-between gap-3">
-        <Tabs
-          tabs={[
-            { id: 'bills', label: 'Bills', badge: bills.length },
-            { id: 'purchaseOrders', label: 'Purchase Orders', badge: purchaseOrders.length },
-            { id: 'replenishment', label: 'Auto-Replenish', badge: replenishmentBadge },
-            { id: 'requisitions', label: 'Requisitions', badge: requisitions.length },
-            { id: 'goodsReceipts', label: 'Goods Receipts', badge: goodsReceipts.length },
-            { id: 'payments', label: 'Bill Payments', badge: billPayments.length },
-            { id: 'vendorCredits', label: 'Vendor Credits', badge: vendorCredits.length },
-          ]}
-          value={activeTab}
-          onChange={id => setActiveTab(id as PurchasingTab)}
-          ariaLabel="Purchasing sections"
-        />
-        <div className="relative w-full sm:w-64">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            placeholder="Search bills, POs, vendors..."
-            className="app-input pl-9"
-          />
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
-          <Loader2 className="w-4 h-4 animate-spin" /> Loading accounts payable ledger...
+      {loading && effectiveTab !== 'replenishment' ? (
+        <div className="surface py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
+          <Loader2 className="w-4 h-4 animate-spin text-brand-600" /> Loading accounts payable ledger...
         </div>
       ) : (
         <>
           {/* BILLS */}
-          {activeTab === 'bills' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                {(['open', 'all', 'paid', 'voided'] as const).map(f => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setBillFilter(f)}
-                    className={`px-3 py-1 rounded-md border text-2xs font-semibold capitalize transition-colors ${
-                      billFilter === f
-                        ? 'bg-brand-600 text-white border-brand-600'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-                {activeFinancialYear && (
-                  <span className="ml-auto inline-flex items-center gap-2 text-2xs text-slate-500 dark:text-slate-400">
-                    <span>
-                      Period: <strong className="font-mono text-slate-700 dark:text-slate-200">{activeFinancialYear.code}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveFinancialYearId?.('all')}
-                      className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
-                    >
-                      Show all years
-                    </button>
-                  </span>
-                )}
-              </div>
-              <BillsTable
-                rows={pagedBills}
-                colSpan={9}
-                emptyMessage="No bills match the current filter."
-                selectedId={detailBill?.id ?? null}
-                highlightedId={highlightedBillId}
-                recordIdPrefix="bill"
-                notify={(m, t) => triggerShortcutNotice(m, t)}
-                exportName="bills-selection.csv"
-                exportHeader={['Bill', 'Vendor', 'Bill Date', 'Due Date', 'Total', 'Paid', 'Balance Due', 'Status']}
-                exportRows={(rows) =>
-                  rows.map((b) => [b.billNumber, b.vendorName, b.billDate, b.dueDate, b.total, b.amountPaid, b.balanceDue, b.status])
-                }
-                onRowClick={(bill) => {
-                  setHighlightedBillId(null);
-                  void openProcWorkspace('bill', bill.id);
-                }}
-                onRowContextMenu={(bill, pt) =>
-                  setBillContextMenu({
-                    point: pt,
-                    kind: 'bill',
-                    record: bill,
-                    resolved: resolveActions(buildBillActionDefinitions(bill), buildBillActionContext(bill, null)),
-                    ctx: buildBillActionContext(bill, null),
-                  })
-                }
-                renderHeader={() => (
-                  <>
-                    <th className="px-4 py-3">BILL #</th>
-                    <th className="px-4 py-3">VENDOR</th>
-                    <th className="px-4 py-3">BILL DATE</th>
-                    <th className="px-4 py-3">DUE DATE</th>
-                    <th className="px-4 py-3 text-right">TOTAL</th>
-                    <th className="px-4 py-3 text-right">PAID</th>
-                    <th className="px-4 py-3 text-right">BALANCE DUE</th>
-                    <th className="px-4 py-3 text-center">STATUS</th>
-                    <th className="px-4 py-3 text-right">ACTIONS</th>
-                  </>
-                )}
-                renderCells={(bill) => (
-                  <>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <RecordNumberLink
-                        number={bill.billNumber}
-                        title={`Inspect bill ${bill.billNumber}`}
+          {effectiveTab === 'bills' && (
+            <BillsTable
+              rows={pagedBills}
+              colSpan={9}
+              emptyMessage={
+                bills.length === 0
+                  ? 'No supplier bills recorded yet.'
+                  : 'No bills match the current filter.'
+              }
+              selectedId={detailBill?.id ?? null}
+              highlightedId={highlightedBillId}
+              recordIdPrefix="bill"
+              isRowVoided={b => b.status === 'voided'}
+              toolbar={
+                <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+                  <div className="relative w-64 min-w-44">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={e => {
+                        setSearchQuery(e.target.value);
+                        setPage(1);
+                      }}
+                      placeholder="Search bill #, vendor, memo..."
+                      aria-label="Search bills"
+                      className="app-input pl-9"
+                    />
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 text-xs">
+                    {(['open', 'all', 'paid', 'voided'] as const).map(f => (
+                      <button
+                        key={f}
+                        type="button"
                         onClick={() => {
-                          setHighlightedBillId(null);
-                          void openProcWorkspace('bill', bill.id);
+                          setBillFilter(f);
+                          setPage(1);
                         }}
-                      />
-                      {bill.currencyCode !== baseCurrency && (
-                        <span className="ml-1.5 text-2xs px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{bill.currencyCode}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-sans font-semibold">{bill.vendorName}</td>
-                    <td className="px-4 py-3 text-slate-500">{bill.billDate}</td>
-                    <td className="px-4 py-3 text-slate-500">{bill.dueDate}</td>
-                    <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(bill.total, currency)}</td>
-                    <td className="px-4 py-3 text-right text-emerald-600 tabular-nums">{formatCurrency(bill.amountPaid, currency)}</td>
-                    <td className="px-4 py-3 text-right font-bold text-rose-600 tabular-nums">{formatCurrency(bill.balanceDue, currency)}</td>
-                    <td className="px-4 py-3 text-center font-sans uppercase text-2xs font-bold">{bill.status}</td>
-                    <td className="px-4 py-3 text-right font-sans">{renderBillActions(bill)}</td>
-                  </>
-                )}
-                footer={
-                  <Pagination
-                    page={page}
-                    pageSize={pageSize}
-                    total={filteredBills.length}
-                    onPageChange={setPage}
-                    onPageSizeChange={size => {
-                      setPageSize(size);
-                      setPage(1);
-                    }}
-                    label="bills"
-                  />
-                }
-              />
-            </div>
+                        className={`px-3 py-1 rounded-md border text-2xs font-semibold capitalize whitespace-nowrap shrink-0 transition-colors ${
+                          billFilter === f
+                            ? 'bg-brand-600 text-white border-brand-600'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                    {activeFinancialYear && (
+                      <span className="ml-auto inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-2xs text-slate-500 dark:text-slate-400">
+                        <span>
+                          Period: <strong className="font-mono text-slate-700 dark:text-slate-200">{activeFinancialYear.code}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveFinancialYearId?.('all')}
+                          className="text-brand-600 hover:underline dark:text-brand-400 font-semibold"
+                        >
+                          Show all years
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              }
+              notify={(m, t) => triggerShortcutNotice(m, t)}
+              exportName="bills-selection.csv"
+              exportHeader={['Bill', 'Vendor', 'Bill Date', 'Due Date', 'Total', 'Paid', 'Balance Due', 'Status']}
+              exportRows={(rows) =>
+                rows.map((b) => [b.billNumber, b.vendorName, b.billDate, b.dueDate, b.total, b.amountPaid, b.balanceDue, b.status])
+              }
+              onRowClick={(bill) => {
+                setHighlightedBillId(null);
+                void openProcWorkspace('bill', bill.id);
+              }}
+              onRowContextMenu={(bill, pt) =>
+                setBillContextMenu({
+                  point: pt,
+                  kind: 'bill',
+                  record: bill,
+                  resolved: resolveActions(buildBillActionDefinitions(bill), buildBillActionContext(bill, null)),
+                  ctx: buildBillActionContext(bill, null),
+                })
+              }
+              renderHeader={() => (
+                <>
+                  <th className="px-4 py-3">
+                    <button type="button" onClick={() => toggleBillSort('billNumber')} className="inline-flex items-center gap-1">
+                      <span>BILL #</span> <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3">VENDOR</th>
+                  <th className="px-4 py-3">
+                    <button type="button" onClick={() => toggleBillSort('date')} className="inline-flex items-center gap-1">
+                      <span>BILL DATE</span> <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3">
+                    <button type="button" onClick={() => toggleBillSort('dueDate')} className="inline-flex items-center gap-1">
+                      <span>DUE DATE</span> <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3 text-right">
+                    <button type="button" onClick={() => toggleBillSort('total')} className="inline-flex items-center gap-1 ml-auto">
+                      <span>TOTAL</span> <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3 text-right">PAID</th>
+                  <th className="px-4 py-3 text-right">
+                    <button type="button" onClick={() => toggleBillSort('balanceDue')} className="inline-flex items-center gap-1 ml-auto">
+                      <span>BALANCE DUE</span> <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3 text-center">STATUS</th>
+                  <th className="px-4 py-3 text-right">ACTIONS</th>
+                </>
+              )}
+              renderCells={(bill) => (
+                <>
+                  <td className={`${cellPad} whitespace-nowrap`}>
+                    <RecordNumberLink
+                      number={bill.billNumber}
+                      title={`Inspect bill ${bill.billNumber}`}
+                      onClick={() => {
+                        setHighlightedBillId(null);
+                        void openProcWorkspace('bill', bill.id);
+                      }}
+                    />
+                    {bill.currencyCode !== baseCurrency && (
+                      <span className="ml-1.5 text-2xs px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {bill.currencyCode}
+                      </span>
+                    )}
+                  </td>
+                  <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white`}>{bill.vendorName}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{bill.billDate}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{bill.dueDate}</td>
+                  <td className={`${cellPad} text-right font-bold text-slate-900 dark:text-white tabular-nums`}>{formatCurrency(bill.total, currency)}</td>
+                  <td className={`${cellPad} text-right text-emerald-600 dark:text-emerald-400 tabular-nums`}>{formatCurrency(bill.amountPaid, currency)}</td>
+                  <td className={`${cellPad} text-right font-bold text-rose-600 dark:text-rose-400 tabular-nums`}>{formatCurrency(bill.balanceDue, currency)}</td>
+                  <td className={`${cellPad} text-center font-sans`}>{getBillStatusBadge(bill)}</td>
+                  <td className={`${cellPad} text-right font-sans`} onClick={e => e.stopPropagation()}>{renderBillActions(bill)}</td>
+                </>
+              )}
+              footer={
+                <Pagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={filteredBills.length}
+                  onPageChange={setPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setPage(1);
+                  }}
+                  label="bills"
+                />
+              }
+            />
           )}
 
           {/* PURCHASE ORDERS */}
-          {activeTab === 'purchaseOrders' && (
-            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-2xs font-bold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="px-4 py-3">PO #</th>
-                      <th className="px-4 py-3">VENDOR</th>
-                      <th className="px-4 py-3">PO DATE</th>
-                      <th className="px-4 py-3">EXPECTED</th>
-                      <th className="px-4 py-3 text-right">TOTAL</th>
-                      <th className="px-4 py-3 text-center">STATUS</th>
-                      <th className="px-4 py-3 text-right">ACTIONS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                    {purchaseOrders.length === 0 ? (
-                      <tr><td colSpan={7} className="px-4 py-8 text-center font-sans text-slate-400">No purchase orders created.</td></tr>
-                    ) : (
-                      purchaseOrders.map(po => {
-                        const isHighlighted = highlightedPoId === po.id;
-                        return (
-                        <tr
-                          key={po.id}
-                          data-record-id={`po-${po.id}`}
-                          data-highlighted={isHighlighted ? 'true' : undefined}
-                          onClick={() => void openPoWorkspace(po.id)}
-                          className={`cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.04] ${isHighlighted ? 'bg-brand-50/95 dark:bg-brand-900/35 ring-2 ring-inset ring-brand-500/80 dark:ring-brand-400/80' : ''}`}
-                        >
-                          <td className="px-4 py-3">
-                            <RecordNumberLink
-                              number={po.poNumber}
-                              title={`Open purchase order ${po.poNumber}`}
-                              onClick={() => void openPoWorkspace(po.id)}
-                            />
-                          </td>
-                          <td className="px-4 py-3 font-sans font-semibold">{po.vendorName}</td>
-                          <td className="px-4 py-3 text-slate-500">{po.poDate}</td>
-                          <td className="px-4 py-3 text-slate-500">{po.expectedDate || '—'}</td>
-                          <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(po.total, currency)}</td>
-                          <td className="px-4 py-3 text-center font-sans uppercase text-2xs font-bold">{po.status}</td>
-                          <td className="px-4 py-3 text-right font-sans" onClick={(e) => e.stopPropagation()}>
-                            {canWrite && po.status === 'draft' && (
-                              <button
-                                onClick={async () => {
-                                  setBusy(true);
-                                  setErrorMsg(null);
-                                  try {
-                                    await commercialApi.releaseDraftPurchaseOrder(po.id);
-                                    triggerShortcutNotice(`Approved & released draft PO ${po.poNumber}`);
-                                    await loadData();
-                                  } catch (err: any) {
-                                    setErrorMsg(err?.message);
-                                    triggerShortcutNotice(err?.message || 'Release failed', 'error');
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-2xs font-bold"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Release PO
-                              </button>
-                            )}
-                            {canWrite && po.status !== 'draft' && po.status !== 'closed' && po.status !== 'cancelled' && (
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setErrorMsg(null);
-                                    try {
-                                      const res = await commercialApi.receivePurchaseOrder(po.id, {});
-                                      triggerShortcutNotice(`Received ${po.poNumber} -> Bill ${res.bill?.billNumber}`);
-                                      await loadData();
-                                    } catch (err: any) {
-                                      setErrorMsg(err?.message);
-                                      triggerShortcutNotice(err?.message || 'Receive failed', 'error');
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-2xs font-bold"
-                                >
-                                  <PackageCheck className="w-3.5 h-3.5" /> Receive to Bill
-                                </button>
-                                <button
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setErrorMsg(null);
-                                    try {
-                                      const res = await commercialApi.createBillFromPurchaseOrder(po.id, {});
-                                      triggerShortcutNotice(
-                                        `Billed ${po.poNumber} -> Bill ${res.bill?.billNumber || ''} (3-way match)`
-                                      );
-                                      await loadData();
-                                    } catch (err: any) {
-                                      setErrorMsg(err?.message);
-                                      triggerShortcutNotice(err?.message || 'Could not bill this purchase order', 'error');
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-2xs font-bold"
-                                  title="Create the supplier bill from received quantities (3-way match against goods receipts)"
-                                >
-                                  <FileText className="w-3.5 h-3.5" /> Bill from PO
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                        );
-                      })
+          {effectiveTab === 'purchaseOrders' && (
+            <BillsTable
+              rows={pagedPurchaseOrders}
+              colSpan={7}
+              emptyMessage={
+                purchaseOrders.length === 0
+                  ? 'No purchase orders created.'
+                  : 'No purchase orders match your search.'
+              }
+              selectedId={detailPo?.id ?? null}
+              highlightedId={highlightedPoId}
+              recordIdPrefix="po"
+              isRowVoided={po => po.status === 'cancelled'}
+              notify={(m, t) => triggerShortcutNotice(m, t)}
+              exportName="purchase-orders-selection.csv"
+              exportHeader={['PO #', 'Vendor', 'PO Date', 'Expected Date', 'Total', 'Status']}
+              exportRows={(rows) =>
+                rows.map((po) => [po.poNumber, po.vendorName, po.poDate, po.expectedDate || '', po.total, po.status])
+              }
+              onRowClick={(po) => {
+                setHighlightedPoId(null);
+                void openPoWorkspace(po.id);
+              }}
+              toolbar={
+                <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+                  <span className="section-title min-w-0 truncate whitespace-nowrap">Supplier Purchase Orders</span>
+                  <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                    <div className="relative w-64 min-w-44">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={poSearch}
+                        onChange={(e) => {
+                          setPoSearch(e.target.value);
+                          setPoPage(1);
+                        }}
+                        placeholder="Search PO # or vendor..."
+                        aria-label="Search purchase orders"
+                        className="app-input pl-9"
+                      />
+                    </div>
+                    <div className="w-36 min-w-24">
+                      <select
+                        aria-label="Filter purchase orders by status"
+                        value={poStatusFilter}
+                        onChange={(e) => {
+                          setPoStatusFilter(e.target.value as typeof poStatusFilter);
+                          setPoPage(1);
+                        }}
+                        className="app-input"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="draft">Draft</option>
+                        <option value="open">Open</option>
+                        <option value="partial">Partial</option>
+                        <option value="received">Received</option>
+                        <option value="closed">Closed</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </div>
+                    <div className="w-44 min-w-28">
+                      <select
+                        aria-label="Sort purchase orders"
+                        value={poSort}
+                        onChange={(e) => setPoSort(e.target.value as typeof poSort)}
+                        className="app-input"
+                      >
+                        <option value="date_desc">Date (Newest)</option>
+                        <option value="date_asc">Date (Oldest)</option>
+                        <option value="total_desc">Total (High–Low)</option>
+                        <option value="number_asc">PO # (A–Z)</option>
+                      </select>
+                    </div>
+                    {canWrite && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => setIsPoModalOpen(true)}
+                        icon={<FilePlus className="w-3.5 h-3.5" />}
+                      >
+                        New PO
+                      </Button>
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                  </div>
+                </div>
+              }
+              renderHeader={() => (
+                <>
+                  <th className="px-4 py-3">PO #</th>
+                  <th className="px-4 py-3">VENDOR</th>
+                  <th className="px-4 py-3">PO DATE</th>
+                  <th className="px-4 py-3">EXPECTED</th>
+                  <th className="px-4 py-3 text-right">TOTAL</th>
+                  <th className="px-4 py-3 text-center">STATUS</th>
+                  <th className="px-4 py-3 text-right">ACTIONS</th>
+                </>
+              )}
+              renderCells={(po) => (
+                <>
+                  <td className={`${cellPad} whitespace-nowrap`}>
+                    <RecordNumberLink
+                      number={po.poNumber}
+                      title={`Open purchase order ${po.poNumber}`}
+                      onClick={() => {
+                        setHighlightedPoId(null);
+                        void openPoWorkspace(po.id);
+                      }}
+                    />
+                  </td>
+                  <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white`}>{po.vendorName}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{po.poDate}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{po.expectedDate || '—'}</td>
+                  <td className={`${cellPad} text-right font-bold text-slate-900 dark:text-white tabular-nums`}>{formatCurrency(po.total, currency)}</td>
+                  <td className={`${cellPad} text-center font-sans`}>{getPoStatusBadge(po.status)}</td>
+                  <td className={`${cellPad} text-right font-sans`} onClick={(e) => e.stopPropagation()}>
+                    {canWrite && po.status === 'draft' && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setErrorMsg(null);
+                          try {
+                            await commercialApi.releaseDraftPurchaseOrder(po.id);
+                            triggerShortcutNotice(`Approved & released draft PO ${po.poNumber}`);
+                            await loadData();
+                          } catch (err: any) {
+                            setErrorMsg(err?.message);
+                            triggerShortcutNotice(err?.message || 'Release failed', 'error');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        icon={<CheckCircle2 className="w-3 h-3" />}
+                      >
+                        Approve &amp; Release PO
+                      </Button>
+                    )}
+                    {canWrite && po.status !== 'draft' && po.status !== 'closed' && po.status !== 'cancelled' && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button
+                          variant="emerald"
+                          size="sm"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setErrorMsg(null);
+                            try {
+                              const res = await commercialApi.receivePurchaseOrder(po.id, {});
+                              triggerShortcutNotice(`Received ${po.poNumber} -> Bill ${res.bill?.billNumber}`);
+                              await loadData();
+                            } catch (err: any) {
+                              setErrorMsg(err?.message);
+                              triggerShortcutNotice(err?.message || 'Receive failed', 'error');
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          icon={<PackageCheck className="w-3 h-3" />}
+                        >
+                          Receive to Bill
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setErrorMsg(null);
+                            try {
+                              const res = await commercialApi.createBillFromPurchaseOrder(po.id, {});
+                              triggerShortcutNotice(
+                                `Billed ${po.poNumber} -> Bill ${res.bill?.billNumber || ''} (3-way match)`
+                              );
+                              await loadData();
+                            } catch (err: any) {
+                              setErrorMsg(err?.message);
+                              triggerShortcutNotice(err?.message || 'Could not bill this purchase order', 'error');
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          title="Create the supplier bill from received quantities (3-way match against goods receipts)"
+                          icon={<FileText className="w-3 h-3" />}
+                        >
+                          Bill from PO
+                        </Button>
+                      </div>
+                    )}
+                  </td>
+                </>
+              )}
+              footer={
+                <Pagination
+                  page={poPage}
+                  pageSize={pageSize}
+                  total={filteredPurchaseOrders.length}
+                  onPageChange={setPoPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setPoPage(1);
+                  }}
+                  label="purchase orders"
+                />
+              }
+            />
           )}
 
           {/* AUTOMATED PROCUREMENT & REPLENISHMENT */}
-          {activeTab === 'replenishment' && (
+          {effectiveTab === 'replenishment' && (
             <AutoProcurementPanel
               currency={currency}
               canWrite={canWrite}
@@ -1762,280 +2367,436 @@ export const BillsView: React.FC = () => {
           )}
 
           {/* PURCHASE REQUISITIONS */}
-          {activeTab === 'requisitions' && (
-            <div className="surface overflow-hidden">
-              <div className="surface-header">
-                <div>
-                  <h2 className="section-title flex items-center gap-2">
-                    <ClipboardList className="w-4 h-4 text-blue-600" /> Purchase Requisitions
-                  </h2>
-                  <p className="text-2xs text-slate-500 mt-0.5">
-                    Approval-gated demand requests that convert into purchase orders.
-                  </p>
+          {effectiveTab === 'requisitions' && (
+            <BillsTable
+              rows={pagedRequisitions}
+              colSpan={8}
+              emptyMessage={
+                requisitions.length === 0
+                  ? 'No purchase requisitions yet. Create one or scan reorder levels.'
+                  : 'No requisitions match your search.'
+              }
+              highlightedId={highlightedReqId}
+              recordIdPrefix="req"
+              isRowVoided={req => ['rejected', 'cancelled'].includes(String(req.status).toLowerCase())}
+              notify={(m, t) => triggerShortcutNotice(m, t)}
+              exportName="requisitions-selection.csv"
+              exportHeader={['Requisition #', 'Date', 'Needed By', 'Source', 'Lines', 'Status']}
+              exportRows={(rows) =>
+                rows.map((r: any) => [r.requisitionNumber, r.reqDate, r.neededByDate || '', r.demandSource || 'manual', (r.lines || []).length, r.status])
+              }
+              onRowClick={(req) => {
+                setHighlightedReqId(null);
+                void openProcWorkspace('requisition', Number(req.id));
+              }}
+              toolbar={
+                <div className="register-toolbar justify-between gap-3">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="section-title min-w-0 truncate whitespace-nowrap">Purchase Requisitions</span>
+                    <div className="relative w-56 min-w-40">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={reqSearch}
+                        onChange={(e) => {
+                          setReqSearch(e.target.value);
+                          setReqPage(1);
+                        }}
+                        placeholder="Search req #, item, source..."
+                        aria-label="Search requisitions"
+                        className="app-input pl-9"
+                      />
+                    </div>
+                    <div className="w-36 min-w-24">
+                      <select
+                        aria-label="Filter requisitions by status"
+                        value={reqStatusFilter}
+                        onChange={(e) => {
+                          setReqStatusFilter(e.target.value as typeof reqStatusFilter);
+                          setReqPage(1);
+                        }}
+                        className="app-input"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="draft">Draft</option>
+                        <option value="submitted">Submitted</option>
+                        <option value="approved">Approved</option>
+                        <option value="converted">Converted</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={shortfallJobId}
+                      onChange={e => setShortfallJobId(e.target.value ? Number(e.target.value) : '')}
+                      disabled={!canWrite || busy}
+                      className="app-input app-input-mono max-w-[210px]"
+                      title="Printing job whose material shortfall should raise a requisition"
+                    >
+                      <option value="">Select a printing job…</option>
+                      {printingJobs.map(j => (
+                        <option key={j.id} value={j.id}>
+                          {j.jobNumber} — {j.title || j.customerName || `Job #${j.id}`}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!canWrite || busy}
+                      icon={<Package className="w-3.5 h-3.5" />}
+                      onClick={async () => {
+                        if (!shortfallJobId) {
+                          setErrorMsg('Select a printing job first.');
+                          return;
+                        }
+                        setBusy(true);
+                        setErrorMsg(null);
+                        try {
+                          const res = await commercialApi.generateDemandRequisitions({ jobId: Number(shortfallJobId) });
+                          triggerShortcutNotice(
+                            res.generated
+                              ? 'Generated a material shortfall requisition for the selected job'
+                              : 'That job has no material shortfall against current stock',
+                            res.generated ? 'success' : 'info'
+                          );
+                          await loadData();
+                        } catch (err: any) {
+                          setErrorMsg(err?.message || 'Job shortfall scan failed');
+                          triggerShortcutNotice(err?.message || 'Job shortfall scan failed', 'error');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      title="Raise a requisition for raw material still required by the selected printing job"
+                    >
+                      Job Shortfall
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!canWrite || busy}
+                      icon={<Package className="w-3.5 h-3.5" />}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErrorMsg(null);
+                        try {
+                          const res = await commercialApi.generateDemandRequisitions({});
+                          triggerShortcutNotice(
+                            res.generated
+                              ? 'Generated demand requisition from stock reorder levels'
+                              : 'No items are currently below their reorder point',
+                            res.generated ? 'success' : 'info'
+                          );
+                          await loadData();
+                        } catch (err: any) {
+                          setErrorMsg(err?.message || 'Demand scan failed');
+                          triggerShortcutNotice(err?.message || 'Demand scan failed', 'error');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      title="Generate requisitions for every stocked item below its reorder point"
+                    >
+                      Scan Reorder Levels
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={shortfallJobId}
-                    onChange={e => setShortfallJobId(e.target.value ? Number(e.target.value) : '')}
-                    disabled={!canWrite || busy}
-                    className="app-input app-input-mono max-w-[220px]"
-                    title="Printing job whose material shortfall should raise a requisition"
-                  >
-                    <option value="">Select a printing job…</option>
-                    {printingJobs.map(j => (
-                      <option key={j.id} value={j.id}>
-                        {j.jobNumber} — {j.title || j.customerName || `Job #${j.id}`}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={async () => {
-                      if (!shortfallJobId) {
-                        setErrorMsg('Select a printing job first.');
-                        return;
-                      }
-                      setBusy(true);
-                      setErrorMsg(null);
-                      try {
-                        const res = await commercialApi.generateDemandRequisitions({ jobId: Number(shortfallJobId) });
-                        triggerShortcutNotice(
-                          res.generated
-                            ? 'Generated a material shortfall requisition for the selected job'
-                            : 'That job has no material shortfall against current stock',
-                          res.generated ? 'success' : 'info'
-                        );
-                        await loadData();
-                      } catch (err: any) {
-                        setErrorMsg(err?.message || 'Job shortfall scan failed');
-                        triggerShortcutNotice(err?.message || 'Job shortfall scan failed', 'error');
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    disabled={!canWrite || busy}
-                    className="btn btn-secondary"
-                    title="Raise a requisition for raw material still required by the selected printing job"
-                  >
-                    <Package className="w-3.5 h-3.5" /> Job shortfall
-                  </button>
-                  <button
-                    onClick={async () => {
-                      setBusy(true);
-                      setErrorMsg(null);
-                      try {
-                        const res = await commercialApi.generateDemandRequisitions({});
-                        triggerShortcutNotice(
-                          res.generated
-                            ? `Generated demand requisition from stock reorder levels`
-                            : 'No items are currently below their reorder point',
-                          res.generated ? 'success' : 'info'
-                        );
-                        await loadData();
-                      } catch (err: any) {
-                        setErrorMsg(err?.message || 'Demand scan failed');
-                        triggerShortcutNotice(err?.message || 'Demand scan failed', 'error');
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    disabled={!canWrite || busy}
-                    className="btn btn-secondary"
-                    title="Generate requisitions for every stocked item below its reorder point"
-                  >
-                    <Package className="w-3.5 h-3.5" /> Scan reorder levels
-                  </button>
-                </div>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>REQUISITION #</th>
-                      <th>DATE</th>
-                      <th>NEEDED BY</th>
-                      <th>SOURCE</th>
-                      <th className="text-right">EST. VALUE</th>
-                      <th>LINES</th>
-                      <th>STATUS</th>
-                      <th className="text-right">ACTIONS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="font-mono">
-                    {requisitions.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-8 text-center font-sans text-slate-400">
-                          No purchase requisitions yet. Create one or scan reorder levels.
-                        </td>
-                      </tr>
-                    ) : (
-                      requisitions.map((req: any) => {
-                        const estValue = (req.lines || []).reduce(
-                          (sum: number, l: any) => sum + Number(l.quantity || 0) * Number(l.estimatedUnitCost || 0),
-                          0
-                        );
-                        const canApprove = ['draft', 'submitted'].includes(String(req.status));
-                        const canConvert = String(req.status) === 'approved';
-                        return (
-                          <tr
-                            key={req.id}
-                            onClick={() => void openProcWorkspace('requisition', Number(req.id))}
-                            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+              }
+              renderHeader={() => (
+                <>
+                  <th className="px-4 py-3">REQUISITION #</th>
+                  <th className="px-4 py-3">DATE</th>
+                  <th className="px-4 py-3">NEEDED BY</th>
+                  <th className="px-4 py-3">SOURCE</th>
+                  <th className="px-4 py-3 text-right">EST. VALUE</th>
+                  <th className="px-4 py-3">LINES</th>
+                  <th className="px-4 py-3 text-center">STATUS</th>
+                  <th className="px-4 py-3 text-right">ACTIONS</th>
+                </>
+              )}
+              renderCells={(req: any) => {
+                const estValue = (req.lines || []).reduce(
+                  (sum: number, l: any) => sum + Number(l.quantity || 0) * Number(l.estimatedUnitCost || 0),
+                  0
+                );
+                const canApprove = ['draft', 'submitted'].includes(String(req.status));
+                const canConvert = String(req.status) === 'approved';
+                return (
+                  <>
+                    <td className={`${cellPad} whitespace-nowrap`}>
+                      <RecordNumberLink
+                        number={req.requisitionNumber}
+                        title={`Open requisition ${req.requisitionNumber}`}
+                        onClick={() => {
+                          setHighlightedReqId(null);
+                          void openProcWorkspace('requisition', Number(req.id));
+                        }}
+                      />
+                    </td>
+                    <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{req.reqDate}</td>
+                    <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{req.neededByDate || '—'}</td>
+                    <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white capitalize`}>
+                      {String(req.demandSource || 'manual').replace('_', ' ')}
+                    </td>
+                    <td className={`${cellPad} text-right font-bold text-slate-900 dark:text-white tabular-nums`}>
+                      {formatCurrency(estValue, currency)}
+                    </td>
+                    <td className={`${cellPad} font-sans text-slate-600 dark:text-slate-300`}>
+                      {(req.lines || []).length} line(s)
+                      {(req.lines || [])[0] && (
+                        <span className="block text-2xs text-slate-400 truncate max-w-[220px]">
+                          {(req.lines || [])[0].description}
+                        </span>
+                      )}
+                    </td>
+                    <td className={`${cellPad} text-center font-sans`}>{getReqStatusBadge(req.status)}</td>
+                    <td className={`${cellPad} text-right font-sans`} onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1.5">
+                        {canWrite && canApprove && (
+                          <Button
+                            variant="emerald"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => handleApproveRequisition(req)}
+                            icon={<CheckCircle2 className="w-3 h-3" />}
                           >
-                            <td className="font-bold text-blue-600 dark:text-blue-400">{req.requisitionNumber}</td>
-                            <td className="text-slate-500">{req.reqDate}</td>
-                            <td className="text-slate-500">{req.neededByDate || '—'}</td>
-                            <td className="font-sans capitalize">{String(req.demandSource || 'manual').replace('_', ' ')}</td>
-                            <td className="text-right font-bold tabular-nums">{formatCurrency(estValue, currency)}</td>
-                            <td className="font-sans text-slate-600 dark:text-slate-300">
-                              {(req.lines || []).length} line(s)
-                              {(req.lines || [])[0] && (
-                                <span className="block text-2xs text-slate-400 truncate max-w-[220px]">
-                                  {(req.lines || [])[0].description}
-                                </span>
-                              )}
-                            </td>
-                            <td>
-                              <span
-                                className={`badge ${
-                                  canConvert
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                    : String(req.status) === 'converted'
-                                    ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                }`}
-                              >
-                                {req.status}
-                              </span>
-                            </td>
-                            <td className="text-right font-sans" onClick={(e) => e.stopPropagation()}>
-                              <div className="inline-flex items-center gap-1.5">
-                                {canWrite && canApprove && (
-                                  <button
-                                    onClick={() => handleApproveRequisition(req)}
-                                    disabled={busy}
-                                    className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-2xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                                  >
-                                    <CheckCircle2 className="w-3 h-3" /> Approve
-                                  </button>
-                                )}
-                                {canWrite && canConvert && (
-                                  <button
-                                    onClick={() => {
-                                      const preferred =
-                                        (req.lines || []).find((l: any) => l.preferredVendorId)?.preferredVendorId ||
-                                        vendors[0]?.id ||
-                                        0;
-                                      setConvertVendorId(preferred);
-                                      setConvertTarget(req);
-                                    }}
-                                    disabled={busy}
-                                    className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-2xs font-bold text-white hover:bg-blue-500 disabled:opacity-50"
-                                  >
-                                    <ArrowRight className="w-3 h-3" /> Convert to PO
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                            Approve
+                          </Button>
+                        )}
+                        {canWrite && canConvert && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              const preferred =
+                                (req.lines || []).find((l: any) => l.preferredVendorId)?.preferredVendorId ||
+                                vendors[0]?.id ||
+                                0;
+                              setConvertVendorId(preferred);
+                              setConvertTarget(req);
+                            }}
+                            icon={<ArrowRight className="w-3 h-3" />}
+                          >
+                            Convert to PO
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </>
+                );
+              }}
+              footer={
+                <Pagination
+                  page={reqPage}
+                  pageSize={pageSize}
+                  total={filteredRequisitions.length}
+                  onPageChange={setReqPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setReqPage(1);
+                  }}
+                  label="requisitions"
+                />
+              }
+            />
           )}
 
           {/* GOODS RECEIPTS */}
-          {activeTab === 'goodsReceipts' && (
-            <div className="surface overflow-hidden">
-              <div className="surface-header">
-                <div>
-                  <h2 className="section-title flex items-center gap-2">
-                    <Package className="w-4 h-4 text-emerald-600" /> Goods Receipts
-                  </h2>
-                  <p className="text-2xs text-slate-500 mt-0.5">
-                    Physical receipts recorded against open purchase orders; receiving stock does not post a supplier bill.
-                  </p>
-                </div>
-                <button
-                  onClick={() => {
-                    const openPo = purchaseOrders.find(p => p.status !== 'closed' && p.status !== 'cancelled');
-                    setGrPoId(openPo?.id || 0);
-                    setIsGrModalOpen(true);
-                  }}
-                  disabled={!canWrite}
-                  className="btn btn-emerald"
-                >
-                  <PackageCheck className="w-3.5 h-3.5" /> Record Receipt
-                </button>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>RECEIPT #</th>
-                      <th>PURCHASE ORDER</th>
-                      <th>VENDOR</th>
-                      <th>RECEIPT DATE</th>
-                      <th>LINES</th>
-                      <th>STATUS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="font-mono">
-                    {goodsReceipts.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center font-sans text-slate-400">
-                          No goods receipts recorded yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      goodsReceipts.map((gr: any) => (
-                        <tr
-                          key={gr.id}
-                          onClick={() => void openProcWorkspace('grn', Number(gr.id))}
-                          className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                        >
-                          <td className="font-bold text-blue-600 dark:text-blue-400">{gr.receiptNumber}</td>
-                          <td className="font-sans font-semibold" onClick={(e) => e.stopPropagation()}>
-                            <RecordNumberLink
-                              number={gr.poNumber}
-                              onClick={() => openBillRecord({ poNumber: gr.poNumber, tab: 'purchaseOrders' })}
-                            />
-                          </td>
-                          <td className="font-sans">{gr.vendorName}</td>
-                          <td className="text-slate-500">{gr.receiptDate}</td>
-                          <td className="font-sans text-slate-600 dark:text-slate-300">
-                            {(gr.lines || []).length} line(s)
-                            {(gr.lines || [])[0] && (
-                              <span className="block text-2xs text-slate-400 truncate max-w-[240px]">
-                                {(gr.lines || [])[0].description} · {Number((gr.lines || [])[0].quantityReceived || 0)}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            <span className="badge bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                              {gr.status || 'received'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+          {effectiveTab === 'goodsReceipts' && (
+            <BillsTable
+              rows={pagedGoodsReceipts}
+              colSpan={6}
+              emptyMessage={
+                goodsReceipts.length === 0
+                  ? 'No goods receipts recorded yet.'
+                  : 'No goods receipts match your search.'
+              }
+              highlightedId={highlightedGrnId}
+              recordIdPrefix="grn"
+              notify={(m, t) => triggerShortcutNotice(m, t)}
+              exportName="goods-receipts-selection.csv"
+              exportHeader={['Receipt #', 'Purchase Order', 'Vendor', 'Receipt Date', 'Lines', 'Status']}
+              exportRows={(rows) =>
+                rows.map((gr: any) => [gr.receiptNumber, gr.poNumber, gr.vendorName, gr.receiptDate, (gr.lines || []).length, gr.status || 'received'])
+              }
+              onRowClick={(gr) => {
+                setHighlightedGrnId(null);
+                void openProcWorkspace('grn', Number(gr.id));
+              }}
+              toolbar={
+                <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+                  <span className="section-title min-w-0 truncate whitespace-nowrap">Goods Receipts</span>
+                  <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                    <div className="relative w-64 min-w-44">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={grSearch}
+                        onChange={(e) => {
+                          setGrSearch(e.target.value);
+                          setGrPage(1);
+                        }}
+                        placeholder="Search receipt #, PO #, vendor..."
+                        aria-label="Search goods receipts"
+                        className="app-input pl-9"
+                      />
+                    </div>
+                    <div className="w-44 min-w-28">
+                      <select
+                        aria-label="Sort goods receipts"
+                        value={grSort}
+                        onChange={(e) => setGrSort(e.target.value as typeof grSort)}
+                        className="app-input"
+                      >
+                        <option value="date_desc">Date (Newest)</option>
+                        <option value="date_asc">Date (Oldest)</option>
+                        <option value="number_asc">Receipt # (A–Z)</option>
+                      </select>
+                    </div>
+                    {canWrite && (
+                      <Button
+                        variant="emerald"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => {
+                          const openPo = purchaseOrders.find(p => p.status !== 'closed' && p.status !== 'cancelled');
+                          setGrPoId(openPo?.id || 0);
+                          setIsGrModalOpen(true);
+                        }}
+                        icon={<PackageCheck className="w-3.5 h-3.5" />}
+                      >
+                        Record Receipt
+                      </Button>
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                  </div>
+                </div>
+              }
+              renderHeader={() => (
+                <>
+                  <th className="px-4 py-3">RECEIPT #</th>
+                  <th className="px-4 py-3">PURCHASE ORDER</th>
+                  <th className="px-4 py-3">VENDOR</th>
+                  <th className="px-4 py-3">RECEIPT DATE</th>
+                  <th className="px-4 py-3">LINES</th>
+                  <th className="px-4 py-3 text-center">STATUS</th>
+                </>
+              )}
+              renderCells={(gr: any) => (
+                <>
+                  <td className={`${cellPad} whitespace-nowrap`}>
+                    <RecordNumberLink
+                      number={gr.receiptNumber}
+                      title={`Open goods receipt ${gr.receiptNumber}`}
+                      onClick={() => {
+                        setHighlightedGrnId(null);
+                        void openProcWorkspace('grn', Number(gr.id));
+                      }}
+                    />
+                  </td>
+                  <td className={`${cellPad} whitespace-nowrap`} onClick={(e) => e.stopPropagation()}>
+                    <RecordNumberLink
+                      number={gr.poNumber}
+                      onClick={() => {
+                        openBillRecord({ poNumber: gr.poNumber, tab: 'purchaseOrders' });
+                        setCurrentView?.('purchase-orders');
+                      }}
+                    />
+                  </td>
+                  <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white`}>{gr.vendorName}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{gr.receiptDate}</td>
+                  <td className={`${cellPad} font-sans text-slate-600 dark:text-slate-300`}>
+                    {(gr.lines || []).length} line(s)
+                    {(gr.lines || [])[0] && (
+                      <span className="block text-2xs text-slate-400 truncate max-w-[240px]">
+                        {(gr.lines || [])[0].description} · {Number((gr.lines || [])[0].quantityReceived || 0)}
+                      </span>
+                    )}
+                  </td>
+                  <td className={`${cellPad} text-center font-sans`}>
+                    <StatusBadge tone="success" icon={<CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />}>
+                      {gr.status || 'received'}
+                    </StatusBadge>
+                  </td>
+                </>
+              )}
+              footer={
+                <Pagination
+                  page={grPage}
+                  pageSize={pageSize}
+                  total={filteredGoodsReceipts.length}
+                  onPageChange={setGrPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setGrPage(1);
+                  }}
+                  label="goods receipts"
+                />
+              }
+            />
           )}
 
           {/* BILL PAYMENTS */}
-          {activeTab === 'payments' && (
+          {effectiveTab === 'payments' && (
             <BillsTable
-              rows={billPayments}
+              rows={pagedBillPayments}
               colSpan={8}
-              emptyMessage="No supplier payments recorded yet."
+              emptyMessage={
+                billPayments.length === 0
+                  ? 'No supplier payments recorded yet.'
+                  : 'No supplier payments match your search.'
+              }
               selectedId={detailBillPayment?.id ?? null}
               highlightedId={highlightedBillPaymentId}
               recordIdPrefix="bill-payment"
+              isRowVoided={bp => Boolean(bp.isVoided)}
+              toolbar={
+                <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+                  <span className="section-title min-w-0 truncate whitespace-nowrap">Supplier Payments &amp; Allocations</span>
+                  <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                    <div className="relative w-64 min-w-44">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={bpSearch}
+                        onChange={(e) => {
+                          setBpSearch(e.target.value);
+                          setBpPage(1);
+                        }}
+                        placeholder="Search payment #, vendor, method..."
+                        aria-label="Search supplier payments"
+                        className="app-input pl-9"
+                      />
+                    </div>
+                    <div className="w-44 min-w-28">
+                      <select
+                        aria-label="Sort supplier payments"
+                        value={bpSort}
+                        onChange={(e) => setBpSort(e.target.value as typeof bpSort)}
+                        className="app-input"
+                      >
+                        <option value="date_desc">Date (Newest)</option>
+                        <option value="date_asc">Date (Oldest)</option>
+                        <option value="amount_desc">Amount (High–Low)</option>
+                        <option value="amount_asc">Amount (Low–High)</option>
+                        <option value="number_asc">Payment # (A–Z)</option>
+                      </select>
+                    </div>
+                    {canWrite && (
+                      <Button
+                        variant="emerald"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => openPayModalForBill()}
+                        icon={<Plus className="w-3.5 h-3.5" />}
+                      >
+                        Pay Bills
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              }
               notify={(m, t) => triggerShortcutNotice(m, t)}
               exportName="bill-payments-selection.csv"
               exportHeader={['Payment', 'Vendor', 'Date', 'Method & Ref', 'Account', 'Amount', 'Status']}
@@ -2069,7 +2830,7 @@ export const BillsView: React.FC = () => {
               )}
               renderCells={(bp) => (
                 <>
-                  <td className="px-4 py-3">
+                  <td className={`${cellPad} whitespace-nowrap`}>
                     <RecordNumberLink
                       number={bp.paymentNumber}
                       title={`Inspect ${bp.paymentNumber}`}
@@ -2079,9 +2840,9 @@ export const BillsView: React.FC = () => {
                       }}
                     />
                   </td>
-                  <td className="px-4 py-3 font-sans font-semibold">{bp.vendorName}</td>
-                  <td className="px-4 py-3 text-slate-500">{bp.paymentDate}</td>
-                  <td className="px-4 py-3 font-sans">
+                  <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white`}>{bp.vendorName}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{bp.paymentDate}</td>
+                  <td className={`${cellPad} font-sans text-slate-600 dark:text-slate-300`}>
                     <span>{bp.paymentMethod || (bp.checkNumber ? 'Check' : 'Bank Transfer')}</span>
                     {(bp.referenceNumber || bp.checkNumber) && (
                       <span className="ml-1.5 font-mono text-2xs text-slate-500">
@@ -2089,84 +2850,162 @@ export const BillsView: React.FC = () => {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3 font-sans">{bp.bankAccountName}</td>
-                  <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(bp.amount, currency)}</td>
-                  <td className="px-4 py-3 text-center font-sans text-2xs font-bold uppercase">{bp.isVoided ? 'Voided' : 'Posted'}</td>
-                  <td className="px-4 py-3 text-right font-sans">{renderBillPaymentActions(bp)}</td>
+                  <td className={`${cellPad} font-sans text-slate-600 dark:text-slate-300`}>{bp.bankAccountName}</td>
+                  <td className={`${cellPad} text-right font-bold tabular-nums text-emerald-600 dark:text-emerald-400`}>{formatCurrency(bp.amount, currency)}</td>
+                  <td className={`${cellPad} text-center font-sans`}>
+                    <StatusBadge tone={bp.isVoided ? 'neutral' : 'success'}>
+                      {bp.isVoided ? 'Voided' : 'Posted'}
+                    </StatusBadge>
+                  </td>
+                  <td className={`${cellPad} text-right font-sans`} onClick={e => e.stopPropagation()}>{renderBillPaymentActions(bp)}</td>
                 </>
               )}
+              footer={
+                <Pagination
+                  page={bpPage}
+                  pageSize={pageSize}
+                  total={filteredBillPayments.length}
+                  onPageChange={setBpPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setBpPage(1);
+                  }}
+                  label="payments"
+                />
+              }
             />
           )}
 
           {/* VENDOR CREDITS */}
-          {activeTab === 'vendorCredits' && (
-            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <span className="text-xs font-bold">Supplier Vendor Credits</span>
-                {canWrite && (
-                  <button type="button" onClick={() => setIsVcModalOpen(true)} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> New Vendor Credit
-                  </button>
-                )}
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-2xs font-bold border-b border-slate-200 dark:border-slate-800">
-                    <tr>
-                      <th className="px-4 py-3">CREDIT #</th>
-                      <th className="px-4 py-3">VENDOR</th>
-                      <th className="px-4 py-3">DATE</th>
-                      <th className="px-4 py-3 text-right">TOTAL</th>
-                      <th className="px-4 py-3 text-right">REMAINING</th>
-                      <th className="px-4 py-3 text-center">STATUS</th>
-                      <th className="px-4 py-3 text-right">ACTIONS</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                    {vendorCredits.map(vc => {
-                      const isHighlighted = highlightedVcId === vc.id;
-                      return (
-                      <tr
-                        key={vc.id}
-                        data-record-id={`vc-${vc.id}`}
-                        data-highlighted={isHighlighted ? 'true' : undefined}
-                        onClick={() => void openProcWorkspace('vendorCredit', vc.id)}
-                        className={`cursor-pointer transition-colors ${isHighlighted ? 'bg-brand-50/95 dark:bg-brand-900/35 ring-2 ring-inset ring-brand-500/80 dark:ring-brand-400/80' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+          {effectiveTab === 'vendorCredits' && (
+            <BillsTable
+              rows={pagedVendorCredits}
+              colSpan={7}
+              emptyMessage={
+                vendorCredits.length === 0
+                  ? 'No vendor credits issued.'
+                  : 'No vendor credits match your search.'
+              }
+              highlightedId={highlightedVcId}
+              recordIdPrefix="vc"
+              isRowVoided={vc => vc.status === 'voided'}
+              notify={(m, t) => triggerShortcutNotice(m, t)}
+              exportName="vendor-credits-selection.csv"
+              exportHeader={['Credit #', 'Vendor', 'Date', 'Total', 'Remaining', 'Status']}
+              exportRows={(rows) =>
+                rows.map((vc) => [vc.creditNumber, vc.vendorName, vc.creditDate, vc.total, vc.remainingCredit, vc.status])
+              }
+              onRowClick={(vc) => {
+                setHighlightedVcId(null);
+                void openProcWorkspace('vendorCredit', vc.id);
+              }}
+              toolbar={
+                <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+                  <span className="section-title min-w-0 truncate whitespace-nowrap">Supplier Vendor Credits</span>
+                  <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                    <div className="relative w-64 min-w-44">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={vcSearch}
+                        onChange={(e) => {
+                          setVcSearch(e.target.value);
+                          setVcPage(1);
+                        }}
+                        placeholder="Search credit #, vendor or status..."
+                        aria-label="Search vendor credits"
+                        className="app-input pl-9"
+                      />
+                    </div>
+                    <div className="w-44 min-w-28">
+                      <select
+                        aria-label="Sort vendor credits"
+                        value={vcSort}
+                        onChange={(e) => setVcSort(e.target.value as typeof vcSort)}
+                        className="app-input"
                       >
-                        <td className="px-4 py-3">
-                          <RecordNumberLink
-                            number={vc.creditNumber}
-                            onClick={() => void openProcWorkspace('vendorCredit', vc.id)}
-                          />
-                        </td>
-                        <td className="px-4 py-3 font-sans font-semibold">{vc.vendorName}</td>
-                        <td className="px-4 py-3 text-slate-500">{vc.creditDate}</td>
-                        <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(vc.total, currency)}</td>
-                        <td className="px-4 py-3 text-right font-bold text-emerald-600 tabular-nums">{formatCurrency(vc.remainingCredit, currency)}</td>
-                        <td className="px-4 py-3 text-center font-sans text-2xs font-bold uppercase">{vc.status}</td>
-                        <td className="px-4 py-3 text-right font-sans" onClick={(e) => e.stopPropagation()}>
-                          {canWrite && vc.status === 'open' && vc.remainingCredit > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const openB = bills.filter(b => b.vendorId === vc.vendorId && b.status !== 'voided' && b.balanceDue > 0);
-                                setApplyVcTarget(vc);
-                                setApplyVcBillId(openB[0]?.id || 0);
-                                setApplyVcAmt(String(Math.min(vc.remainingCredit, openB[0]?.balanceDue || vc.remainingCredit)));
-                              }}
-                              className="px-2.5 py-1 rounded bg-blue-600 text-white text-2xs font-bold"
-                            >
-                              Apply to Bill
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                        <option value="date_desc">Date (Newest)</option>
+                        <option value="date_asc">Date (Oldest)</option>
+                        <option value="total_desc">Total Credit (High–Low)</option>
+                        <option value="total_asc">Total Credit (Low–High)</option>
+                      </select>
+                    </div>
+                    {canWrite && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => setIsVcModalOpen(true)}
+                        icon={<Plus className="w-3.5 h-3.5" />}
+                      >
+                        New Vendor Credit
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              }
+              renderHeader={() => (
+                <>
+                  <th className="px-4 py-3">CREDIT #</th>
+                  <th className="px-4 py-3">VENDOR</th>
+                  <th className="px-4 py-3">DATE</th>
+                  <th className="px-4 py-3 text-right">TOTAL</th>
+                  <th className="px-4 py-3 text-right">REMAINING</th>
+                  <th className="px-4 py-3 text-center">STATUS</th>
+                  <th className="px-4 py-3 text-right">ACTIONS</th>
+                </>
+              )}
+              renderCells={(vc) => (
+                <>
+                  <td className={`${cellPad} whitespace-nowrap`}>
+                    <RecordNumberLink
+                      number={vc.creditNumber}
+                      title={`Open ${vc.creditNumber} workspace`}
+                      onClick={() => {
+                        setHighlightedVcId(null);
+                        void openProcWorkspace('vendorCredit', vc.id);
+                      }}
+                    />
+                  </td>
+                  <td className={`${cellPad} font-sans font-semibold text-slate-900 dark:text-white`}>{vc.vendorName}</td>
+                  <td className={`${cellPad} text-slate-500 whitespace-nowrap`}>{vc.creditDate}</td>
+                  <td className={`${cellPad} text-right font-bold tabular-nums`}>{formatCurrency(vc.total, currency)}</td>
+                  <td className={`${cellPad} text-right font-bold tabular-nums text-emerald-600 dark:text-emerald-400`}>
+                    {formatCurrency(vc.remainingCredit, currency)}
+                  </td>
+                  <td className={`${cellPad} text-center font-sans`}>{getVcStatusBadge(vc)}</td>
+                  <td className={`${cellPad} text-right font-sans`} onClick={(e) => e.stopPropagation()}>
+                    {canWrite && vc.status === 'open' && vc.remainingCredit > 0 && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          const openB = bills.filter(b => b.vendorId === vc.vendorId && b.status !== 'voided' && b.balanceDue > 0);
+                          setApplyVcTarget(vc);
+                          setApplyVcBillId(openB[0]?.id || 0);
+                          setApplyVcAmt(String(Math.min(vc.remainingCredit, openB[0]?.balanceDue || vc.remainingCredit)));
+                        }}
+                      >
+                        Apply to Bill
+                      </Button>
+                    )}
+                  </td>
+                </>
+              )}
+              footer={
+                <Pagination
+                  page={vcPage}
+                  pageSize={pageSize}
+                  total={filteredVendorCredits.length}
+                  onPageChange={setVcPage}
+                  onPageSizeChange={size => {
+                    setPageSize(size);
+                    setVcPage(1);
+                  }}
+                  label="vendor credits"
+                />
+              }
+            />
           )}
         </>
       )}
@@ -2842,24 +3681,24 @@ export const BillsView: React.FC = () => {
                   content:
                     Array.isArray(detailPo.lines) && detailPo.lines.length > 0 ? (
                       <div className="overflow-x-auto">
-                        <table className="data-table w-full">
-                          <thead>
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                             <tr>
-                              <th className="w-10">SN</th>
-                              <th>Description</th>
-                              <th className="text-right">Qty</th>
-                              <th className="text-right">Unit Cost</th>
-                              <th className="text-right">Amount</th>
+                              <th className="px-3 py-2.5 w-10">SN</th>
+                              <th className="px-3 py-2.5">Description</th>
+                              <th className="px-3 py-2.5 text-right">Qty</th>
+                              <th className="px-3 py-2.5 text-right">Unit Cost</th>
+                              <th className="px-3 py-2.5 text-right">Amount</th>
                             </tr>
                           </thead>
-                          <tbody>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                             {detailPo.lines.map((l: any, idx: number) => (
-                              <tr key={l.id ?? idx}>
-                                <td className="font-mono text-slate-500">{idx + 1}</td>
-                                <td className="font-medium">{l.description || l.itemName || 'Line item'}</td>
-                                <td className="text-right font-mono">{Number(l.quantity || 0)}</td>
-                                <td className="text-right font-mono">{formatCurrency(Number(l.unitCost || 0), currency)}</td>
-                                <td className="text-right font-mono font-semibold">
+                              <tr key={l.id ?? idx} className="hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                                <td className="px-3 py-2.5 text-slate-500">{idx + 1}</td>
+                                <td className="px-3 py-2.5 font-sans font-semibold text-slate-900 dark:text-white">{l.description || l.itemName || 'Line item'}</td>
+                                <td className="px-3 py-2.5 text-right tabular-nums">{Number(l.quantity || 0)}</td>
+                                <td className="px-3 py-2.5 text-right tabular-nums">{formatCurrency(Number(l.unitCost || 0), currency)}</td>
+                                <td className="px-3 py-2.5 text-right font-bold tabular-nums">
                                   {formatCurrency(Number(l.lineTotal ?? Number(l.quantity || 0) * Number(l.unitCost || 0)), currency)}
                                 </td>
                               </tr>

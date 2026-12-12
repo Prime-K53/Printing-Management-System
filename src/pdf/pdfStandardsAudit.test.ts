@@ -361,5 +361,34 @@ describe('PDF Standards Audit — Identity, Validation, Security & Templates', (
     );
     expect(summaryBuf.byteLength).toBeGreaterThan(2000);
     expect(summaryBuf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const noAdjDoc: any = await attachDocumentSecurity(
+      {
+        type: 'INVOICE',
+        number: 'INV-NO-TAX-15K',
+        date: '2026-12-12',
+        dueDate: '2027-01-11',
+        status: 'sent',
+        clientName: 'Mathematics Department',
+        currency: 'K',
+        items: [{ desc: 'Booklet Printing', qty: 100, price: 150, total: 15000 }],
+        subtotal: 15000,
+        discount: 0,
+        taxAmount: 0,
+        totalAmount: 15000,
+        amountPaid: 0,
+        balanceDue: 15000,
+        verificationToken: 'tok_no_adj_check',
+      },
+      CUSTOM_COMPANY.companyName
+    );
+    for (const tpl of templates) {
+      const cfg: CompanyConfig = { ...CUSTOM_COMPANY, invoiceTemplates: { engine: tpl } };
+      const buf = await renderPdfToBuffer(
+        React.createElement(PrimeDocument, { type: 'INVOICE', data: noAdjDoc as any, configOverride: cfg })
+      );
+      expect(buf.byteLength).toBeGreaterThan(2000);
+      expect(buf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    }
   });
 });

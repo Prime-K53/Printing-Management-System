@@ -54,7 +54,7 @@
   width: 100%;
   min-width: 0;
   color-scheme: light;
-  background: rgba(255, 255, 255, 0.85);
+  background: var(--color-surface-glass);
   backdrop-filter: saturate(180%) blur(14px);
   -webkit-backdrop-filter: saturate(180%) blur(14px);
   color: var(--text);
@@ -69,18 +69,14 @@
   left: 0;
   right: 0;
   height: 2px;
-  background: linear-gradient(90deg, #146b60 0%, #3fa294 45%, #d99a3f 100%);
+  background: linear-gradient(90deg, var(--color-brand-600) 0%, var(--color-brand-400) 45%, var(--color-gold) 100%);
   pointer-events: none;
   z-index: 2;
 }
 
 .dark .app-topbar {
   color-scheme: dark;
-  background: rgba(21, 25, 34, 0.88);
-}
-
-.dark .app-topbar {
-  color-scheme: dark;
+  background: var(--color-surface-glass);
 }
 
 .app-topbar-row {
@@ -195,64 +191,50 @@
   text-align: center;
 }
 
-/* ---- Brand lockup -------------------------------------------------------- */
-.hdr-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  /* Shrinkable so the company name truncates before the nav or the action
-     cluster ever gets squeezed out of the row. */
-  flex: 0 1 auto;
-  min-width: 0;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.hdr-brand:hover {
-  background: var(--surface-inset);
-}
-
-.hdr-brand-mark {
+/* ---- Topbar context cluster (company + financial year, single source) ---- */
+.app-topbar-context {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  border-radius: 8px;
-  background: linear-gradient(160deg, #3fa294, #0f544c);
-  color: #ffffff;
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  box-shadow: 0 4px 10px -6px rgba(15, 84, 76, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.25);
-}
-
-/* Visible at every width: below 1280px the menu pills and the brand lockup are
-   the only identity the bar carries, so hiding the name left small screens with
-   a bare logo tile. The element is a flex item, so min-width + overflow give a
-   true single line that ellipsises instead of wrapping the 52px row. */
-.hdr-brand-text {
-  display: block;
+  gap: 6px;
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13.5px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--text);
+  margin-left: 2px;
 }
 
-.hdr-brand-text-accent {
-  color: var(--brand);
+.hdr-company-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.hdr-company-trigger {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.hdr-company-trigger:hover,
+.hdr-company-trigger[aria-expanded='true'] {
+  background: var(--surface-inset);
+  border-color: var(--border-strong);
+}
+
+.hdr-company-trigger .hdr-fy-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.hdr-company-panel {
+  width: 300px;
+  max-width: calc(100vw - 24px);
+}
+
+.hdr-company-panel-meta {
+  padding: 6px 10px 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
 }
 
 /* ---- Primary navigation -------------------------------------------------- */
@@ -335,8 +317,7 @@
   transform: rotate(180deg);
 }
 
-.hdr-nav-trigger-menu,
-.hdr-nav-trigger-more {
+.hdr-nav-trigger-menu {
   border-color: var(--border);
 }
 
@@ -472,24 +453,13 @@
 
 .hdr-menu-item-warn,
 .hdr-menu-item-warn .hdr-menu-item-icon {
-  color: #b42318;
-}
-
-.dark .hdr-menu-item-warn,
-.dark .hdr-menu-item-warn .hdr-menu-item-icon {
-  color: #f87171;
+  color: var(--color-danger);
 }
 
 .hdr-menu-item-warn:hover,
 .hdr-menu-item-warn:focus-visible {
-  color: #b42318;
-  background: #fef3f2;
-}
-
-.dark .hdr-menu-item-warn:hover,
-.dark .hdr-menu-item-warn:focus-visible {
-  color: #fecaca;
-  background: rgba(248, 113, 113, 0.12);
+  color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 7%, transparent);
 }
 
 .hdr-menu-item-emphasis {
@@ -626,9 +596,9 @@
   display: inline-flex;
   align-items: stretch;
   height: 32px;
-  border: 1px solid #0f544c;
+  border: 1px solid var(--color-brand-700);
   border-radius: 999px;
-  background: linear-gradient(155deg, #1f8577, #0f544c);
+  background: linear-gradient(155deg, var(--color-brand-500), var(--color-brand-700));
   box-shadow: 0 4px 12px -4px rgba(15, 84, 76, 0.45);
 }
 
@@ -913,10 +883,10 @@
 .hdr-user-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
   height: 34px;
   flex: 0 0 auto;
-  padding: 2px 9px 2px 4px;
+  padding: 2px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
@@ -941,7 +911,7 @@
   height: 28px;
   flex: 0 0 auto;
   border-radius: 999px;
-  background: linear-gradient(160deg, #3fa294, #0f544c);
+  background: linear-gradient(160deg, var(--color-brand-400), var(--color-brand-700));
   color: #ffffff;
   font-size: 11px;
   font-weight: 800;
@@ -964,43 +934,6 @@
   width: 40px;
   height: 40px;
   font-size: 13px;
-}
-
-.hdr-user-copy {
-  display: none;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-  line-height: 1.15;
-}
-
-.hdr-user-name {
-  max-width: 150px;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hdr-user-role {
-  color: var(--text-3);
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: capitalize;
-}
-
-.hdr-user-chevron {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  color: var(--text-3);
-  transition: transform 140ms ease;
-}
-
-.hdr-user-chevron.is-open {
-  transform: rotate(180deg);
 }
 
 .hdr-user-panel {
@@ -1422,6 +1355,8 @@
   z-index: 60;
   width: 240px;
   max-width: calc(100vw - 76px);
+  max-height: min(72vh, 520px);
+  overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--sidebar-border);
   border-radius: 12px;
@@ -1524,6 +1459,124 @@
   color: var(--sidebar-fg-muted);
 }
 
+/* ---- Sidebar hub accordion, flyout extras & collapse footer -------------- */
+.app-sidebar a.nav-item {
+  text-decoration: none;
+}
+
+.app-sidebar .nav-item:focus-visible,
+.app-sidebar .sidebar-flyout-item:focus-visible,
+.app-sidebar .sidebar-collapse-btn:focus-visible,
+.app-sidebar .nav-hub-open:focus-visible,
+.app-sidebar .nav-hub-all:focus-visible {
+  outline: 2px solid var(--sidebar-active-indicator);
+  outline-offset: -2px;
+}
+
+.nav-hub-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav-hub-row .nav-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nav-hub-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  color: var(--sidebar-fg-muted);
+  text-decoration: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nav-hub-open:hover {
+  background: var(--sidebar-hover);
+  color: #ffffff;
+}
+
+.nav-hub-chevron {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  opacity: 0.55;
+  transition: transform 140ms ease;
+}
+
+.nav-hub-chevron.is-expanded {
+  transform: rotate(180deg);
+}
+
+.nav-hub-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 6px 17px;
+  padding-left: 8px;
+  border-left: 1px solid var(--sidebar-border);
+}
+
+.app-sidebar .nav-subitem {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.nav-hub-all {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px 2px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sidebar-fg-muted);
+  text-decoration: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nav-hub-all:hover {
+  background: var(--sidebar-hover);
+  color: #ffffff;
+}
+
+.sidebar-flyout .sidebar-flyout-open {
+  justify-content: space-between;
+  margin-top: 4px;
+  border-top: 1px solid var(--sidebar-border);
+  border-radius: 0 0 8px 8px;
+  padding-top: 9px;
+  font-weight: 600;
+  color: var(--sidebar-fg-muted);
+}
+
+.sidebar-collapse-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.sidebar-collapse-btn.is-collapsed {
+  justify-content: center;
+  width: 38px;
+  height: 35px;
+  margin: 0 auto;
+  padding: 0;
+}
+
 /* ---- Status bar ---------------------------------------------------------- */
 .statusbar {
   display: flex;
@@ -1548,24 +1601,6 @@
 
 /* ---- Responsive tiers ---------------------------------------------------- */
 @media (min-width: 1280px) {
-  /* Wide screens have room for the menus, so cap the name rather than let a
-     long company title push the navigation around. */
-  .hdr-brand-text {
-    max-width: 240px;
-  }
-
-  .hdr-user-copy {
-    display: inline;
-  }
-
-  .hdr-user-copy {
-    display: flex;
-  }
-
-  .hdr-user-name {
-    max-width: 140px;
-  }
-
   .hdr-company-meta {
     display: inline-flex;
   }
@@ -1605,21 +1640,21 @@
     padding: 0 8px;
   }
 
-  .hdr-brand {
-    gap: 6px;
-    padding: 2px 4px;
-  }
-
-  .hdr-brand-text {
-    font-size: 12.5px;
-  }
-
   .hdr-nav {
     margin-left: 2px;
   }
 
   .hdr-company-name {
     max-width: 140px;
+  }
+
+  /* Icon-only create button below the medium tier */
+  .hdr-new-label {
+    display: none;
+  }
+
+  .hdr-new-face {
+    padding: 0 8px;
   }
 }
 
@@ -1640,22 +1675,12 @@
     gap: 6px;
   }
 
-  .hdr-brand {
-    gap: 7px;
-    padding: 2px 4px;
-  }
-
-  .hdr-brand-text {
-    font-size: 12.5px;
-  }
-
   .hdr-icon-btn {
     width: 34px;
     height: 34px;
   }
 
-  .hdr-divider,
-  .hdr-user-chevron {
+  .hdr-divider {
     display: none;
   }
 
@@ -1691,39 +1716,22 @@
     font-size: 11.5px;
   }
 
-  .hdr-brand {
-    padding: 2px;
-  }
-
-  .hdr-brand-mark {
-    width: 28px;
-    height: 28px;
-    font-size: 12px;
-  }
-
-  .hdr-brand-text {
-    font-size: 11.5px;
-  }
 }
 
 @media (pointer: coarse) {
+  /* Scoped to shell controls only — a blanket button rule inflated every
+     labelled control on touch laptops (incl. the 52px topbar pills). */
   .hdr-icon-btn,
   .hdr-nav-trigger,
   .hdr-menu-item,
   .app-sidebar .nav-item,
   .app-sidebar .nav-group-label,
-  .sidebar-foot-btn {
+  .sidebar-collapse-btn {
     min-height: 44px;
   }
 
   .app-sidebar .nav-item {
     height: 44px;
-  }
-
-  button[aria-label],
-  [role='button'] {
-    min-height: 44px;
-    min-width: 44px;
   }
 }
 

@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Shield, Plus, CheckCircle2, XCircle, Mail, MessageSquare, Smartphone } from 'lucide-react';
+import { Shield, Plus, CheckCircle2, XCircle, Mail, MessageSquare, Smartphone, UserCheck } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { requestJson } from '../../services/http';
 import {
+  Button,
   EmptyState,
   FormField,
   InlineAlert,
+  PageHeader,
+  PageShell,
   Panel,
   StatusBadge,
 } from '../common/ui';
@@ -91,24 +94,26 @@ export const ConsentManagement: React.FC = () => {
   };
 
   return (
-    <Panel
-      title="Consent management"
-      description="Channel-specific consent. Withdrawn consent blocks marketing sends automatically."
-      icon={<Shield className="h-4 w-4 text-brand-600" />}
-      actions={
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setShowForm(v => !v);
-          }}
-          className="btn btn-secondary py-1.5 text-xs"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add consent
-        </button>
-      }
-    >
+    <PageShell>
+      <PageHeader
+        title="Consent Management"
+        subtitle="Channel-specific consent. Withdrawn consent blocks marketing sends automatically."
+        icon={<UserCheck className="h-4 w-4" strokeWidth={1.75} />}
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setError(null);
+              setShowForm(v => !v);
+            }}
+            icon={<Plus className="h-3.5 w-3.5" strokeWidth={1.75} />}
+          >
+            Add Consent
+          </Button>
+        }
+      />
+      <Panel>
       <div className="space-y-4">
         {error && (
           <InlineAlert tone="error" onDismiss={() => setError(null)}>
@@ -227,6 +232,7 @@ export const ConsentManagement: React.FC = () => {
           </ul>
         )}
       </div>
-    </Panel>
+      </Panel>
+    </PageShell>
   );
 };

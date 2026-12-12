@@ -1782,7 +1782,20 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
   const [transactionSuccess, setTransactionSuccess] = useState<TransactionSuccessPayload | null>(null);
   const showTransactionSuccess = (payload: TransactionSuccessPayload) => setTransactionSuccess(payload);
   const closeTransactionSuccess = () => setTransactionSuccess(null);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('prime:isSidebarCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('prime:isSidebarCollapsed', isSidebarCollapsed ? '1' : '0');
+    } catch {
+      // Storage unavailable (private mode / quota) — collapse simply won't persist.
+    }
+  }, [isSidebarCollapsed]);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [tableDensity, setTableDensity] = useState<'compact' | 'comfortable'>('compact');
   const [activeShortcutNotice, setActiveShortcutNotice] = useState<ToastNotice | null>(null);

@@ -108,12 +108,17 @@ beforeEach(() => {
 });
 
 describe('SidebarNavigator (Hub-Based)', () => {
-  it('renders global workspace and 9 business hubs without individual module links', () => {
+  it('renders pinned modules, global workspace and business hub accordions', () => {
     render(<SidebarNavigator />);
 
-    expect(screen.getByRole('button', { name: 'Executive Dashboard' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Flow Navigator' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'All Documents' })).toBeInTheDocument();
+    // Pinned daily-work modules are one click away (no hub landing first)
+    expect(screen.getByRole('link', { name: /Quick Photocopy & Print/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Invoices & A\/R/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Printing Contracts/ })).toBeInTheDocument();
+
+    expect(screen.getByRole('link', { name: 'Executive Dashboard' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Flow Navigator' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'All Documents' })).toBeInTheDocument();
 
     expect(screen.getByRole('button', { name: /Customers & Sales/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Purchasing & Suppliers/ })).toBeInTheDocument();
@@ -125,23 +130,39 @@ describe('SidebarNavigator (Hub-Based)', () => {
     expect(screen.getByRole('button', { name: /Analytics & Reports/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Administration/ })).toBeInTheDocument();
 
-    // Individual modules are launched from hubs, not stacked in the main sidebar
-    expect(screen.queryByRole('button', { name: /Invoices & A\/R/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Payroll Center/ })).toBeNull();
+    // Non-pinned modules stay hidden until their hub accordion is expanded
+    expect(screen.queryByRole('link', { name: /Payroll Center/ })).toBeNull();
   });
 
-  it('opens a hub landing page on click and highlights active parent hub for child modules', () => {
+  it('opens a hub landing page from the open-hub link and highlights active parent hub for child modules', () => {
     accountingState.currentView = 'invoices';
     render(<SidebarNavigator />);
 
     const salesHub = screen.getByRole('button', { name: /Customers & Sales/ });
     expect(salesHub).toHaveAttribute('data-hub-active', 'true');
 
-    fireEvent.click(screen.getByRole('button', { name: /Purchasing & Suppliers/ }));
+    fireEvent.click(screen.getByRole('link', { name: 'Open Purchasing & Suppliers hub' }));
     expect(accountingState.setCurrentView).toHaveBeenCalledWith(
       'hub-purchasing-suppliers',
       undefined
     );
+  });
+
+  it('expands a hub accordion on toggle and navigates to a module with its route query', () => {
+    render(<SidebarNavigator />);
+
+    const purchasingToggle = screen.getByRole('button', { name: /Purchasing & Suppliers/ });
+    expect(purchasingToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('link', { name: /^Bills\b/ })).toBeNull();
+
+    fireEvent.click(purchasingToggle);
+    expect(purchasingToggle).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(screen.getByRole('link', { name: /^Bills\b/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('bills', {
+      tab: 'bills',
+      filter: 'open',
+    });
   });
 
   it('does not render Quick Action or sidebar navigation search', () => {
@@ -161,7 +182,7 @@ describe('SidebarNavigator (Hub-Based)', () => {
     expect(screen.queryByRole('button', { name: /Administration/ })).toBeNull();
   });
 
-  it('renders consolidated badge counts on hubs and supports collapsed mode with tooltips', () => {
+  it('renders consolidated badge counts on hubs and supports collapsed mode with a flyout preview', () => {
     const { rerender } = render(<SidebarNavigator />);
 
     const purchasingHub = screen.getByRole('button', {
@@ -175,36 +196,34 @@ describe('SidebarNavigator (Hub-Based)', () => {
     const aside = document.getElementById('app-navigation-sidebar');
     expect(aside?.className).toContain('w-[68px]');
 
-    const collapsedPurchasing = screen.getByRole('button', {
+    const collapsedPurchasing = screen.getByRole('link', {
       name: /Purchasing & Suppliers: 1 items needing attention/,
     });
-    expect(collapsedPurchasing).toHaveAttribute('data-tooltip', 'Purchasing & Suppliers');
     expect(collapsedPurchasing.querySelector('.nav-count-dot')).not.toBeNull();
-    expect(
-      screen.queryByRole('button', { name: 'Expand sidebar and search hubs and modules' })
-    ).toBeNull();
+
+    // Hovering (or focusing) a rail icon opens the fixed flyout with the
+    // hub's modules, so collapsed navigation stays one click from a module.
+    fireEvent.mouseEnter(collapsedPurchasing);
+    const flyout = screen.getByRole('menu', { name: 'Purchasing & Suppliers' });
+    expect(flyout.className).toContain('sidebar-flyout');
+    fireEvent.click(screen.getByRole('link', { name: /^Bills\b/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('bills', {
+      tab: 'bills',
+      filter: 'open',
+    });
   });
 
-  it('renders organisation and financial year controls and shows switcher only for multi-company access', () => {
-    const { rerender } = render(<SidebarNavigator />);
+  it('keeps company and financial-year context out of the desktop sidebar footer', () => {
+    render(<SidebarNavigator />);
 
-    expect(screen.getByText('Prime Printing Ltd')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Year 2 · FY26/ })).toBeInTheDocument();
+    // Single source is the topbar context cluster (CompanySwitcher +
+    // FinancialYearSwitcher in AppHeader); the desktop footer only collapses.
+    expect(screen.queryByRole('button', { name: /Year 2 · FY26/ })).toBeNull();
     expect(
       screen.queryByRole('button', { name: /Click to switch organisation/ })
     ).toBeNull();
 
-    authState.companies = [
-      { id: 1, name: 'Prime Printing Ltd', role: 'Admin' },
-      { id: 2, name: 'Prime Stationery Annex', role: 'Manager' },
-    ];
-    rerender(<SidebarNavigator />);
-
-    const orgTrigger = screen.getByRole('button', {
-      name: /Active organisation: Prime Printing Ltd/,
-    });
-    fireEvent.click(orgTrigger);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Prime Stationery Annex' }));
-    expect(authState.switchCompany).toHaveBeenCalledWith(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(accountingState.setIsSidebarCollapsed).toHaveBeenCalledWith(true);
   });
 });

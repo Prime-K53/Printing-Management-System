@@ -1237,24 +1237,44 @@ export async function getDeliveryNoteWorkspace(
   tx: Transaction,
   companyId: number,
   noteId: number,
-  opts: { canWrite?: boolean; canReadAudit?: boolean } = {}
+  opts: {
+    canWrite?: boolean;
+    canAssign?: boolean;
+    canCancelInTransit?: boolean;
+    canOverrideGps?: boolean;
+    canReadAudit?: boolean;
+  } = {}
 ) {
   const id = toPositiveId(noteId, 'delivery note id');
   const hdrRes = await tx.query<any>(
-    `SELECT dn.id, dn.delivery_number, dn.customer_id, dn.invoice_id,
-            dn.dispatch_date::text AS dispatch_date, dn.delivered_at::text AS delivered_at,
-            dn.driver_name, dn.vehicle_reg, dn.recipient_name, dn.status,
+    `SELECT dn.id, dn.delivery_number, dn.customer_id, dn.sales_order_id, dn.invoice_id,
+            dn.delivery_address,
+            dn.dispatch_date::text AS dispatch_date,
+            dn.dispatched_at::text AS dispatched_at,
+            dn.delivered_at::text AS delivered_at,
+            dn.assigned_driver_id, dn.driver_name,
+            dn.assigned_vehicle_id, dn.vehicle_reg,
+            dn.recipient_name, dn.status,
             dn.notes, dn.delivery_cost::text AS delivery_cost,
+            dn.cancelled_at::text AS cancelled_at,
+            dn.cancellation_reason,
+            dn.sync_status,
             dn.created_at::text AS created_at,
             c.company_name, c.name AS contact_name, c.email AS customer_email,
-            c.phone AS customer_phone, COALESCE(NULLIF(c.shipping_address, ''), c.billing_address) AS customer_address,
+            c.phone AS customer_phone, COALESCE(NULLIF(dn.delivery_address, ''), NULLIF(c.shipping_address, ''), c.billing_address) AS customer_address,
             inv.invoice_number, inv.invoice_date::text AS invoice_date,
             inv.status AS invoice_status, inv.total::text AS invoice_total,
-            u.username AS delivered_by_username
+            so.sales_order_number,
+            u.username AS delivered_by_username,
+            du.username AS dispatched_by_username,
+            cu.username AS cancelled_by_username
        FROM delivery_notes dn
        LEFT JOIN customers c ON c.company_id = dn.company_id AND c.id = dn.customer_id
        LEFT JOIN invoices inv ON inv.company_id = dn.company_id AND inv.id = dn.invoice_id
+       LEFT JOIN sales_orders so ON so.company_id = dn.company_id AND so.id = dn.sales_order_id
        LEFT JOIN users u ON u.id = dn.delivered_by
+       LEFT JOIN users du ON du.id = dn.dispatched_by
+       LEFT JOIN users cu ON cu.id = dn.cancelled_by
       WHERE dn.company_id = $1 AND dn.id = $2`,
     [companyId, id]
   );
@@ -1263,7 +1283,7 @@ export async function getDeliveryNoteWorkspace(
   }
   const dn = hdrRes.rows[0];
 
-  const [linesRes, schedRes, attachments, auditEntries] = await Promise.all([
+  const [linesRes, schedRes, proofRes, attemptsRes, historyRes, gpsRes, attachments, auditEntries] = await Promise.all([
     tx.query<any>(
       `SELECT dnl.id, dnl.description, dnl.quantity_dispatched::text AS quantity_dispatched,
               dnl.printing_job_id, dnl.exam_paper_id, dnl.sales_order_line_id, dnl.work_order_id,
@@ -1289,6 +1309,22 @@ export async function getDeliveryNoteWorkspace(
         ORDER BY ds.scheduled_date DESC, ds.id DESC`,
       [companyId, id]
     ),
+    tx.query<any>(
+      `SELECT * FROM delivery_proofs WHERE company_id = $1 AND delivery_note_id = $2 LIMIT 1`,
+      [companyId, id]
+    ),
+    tx.query<any>(
+      `SELECT * FROM delivery_attempts WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY attempt_number DESC, id DESC`,
+      [companyId, id]
+    ),
+    tx.query<any>(
+      `SELECT * FROM delivery_status_history WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY occurred_at ASC, id ASC`,
+      [companyId, id]
+    ),
+    tx.query<any>(
+      `SELECT * FROM delivery_gps_logs WHERE company_id = $1 AND delivery_note_id = $2 ORDER BY captured_at ASC, id ASC`,
+      [companyId, id]
+    ),
     fetchAttachments(tx, companyId, ['delivery_note', 'delivery'], id),
     opts.canReadAudit ? fetchAuditEntries(tx, companyId, ['delivery_notes'], id) : Promise.resolve([]),
   ]);
@@ -1310,22 +1346,66 @@ export async function getDeliveryNoteWorkspace(
     };
   });
 
+  const p = proofRes.rows[0] || null;
+  const proof = p
+    ? {
+        id: Number(p.id),
+        deliveryNoteId: Number(p.delivery_note_id),
+        recipientName: p.recipient_name,
+        signatureDataUrl: p.signature_data_url,
+        photoDataUrl: p.photo_data_url || null,
+        remarks: p.remarks || null,
+        gpsLatitude: p.gps_latitude != null ? Number(p.gps_latitude) : null,
+        gpsLongitude: p.gps_longitude != null ? Number(p.gps_longitude) : null,
+        gpsAccuracyMeters: p.gps_accuracy_meters != null ? Number(p.gps_accuracy_meters) : null,
+        gpsCapturedAt: p.gps_captured_at ? new Date(p.gps_captured_at).toISOString() : null,
+        dispatchGpsLatitude: p.dispatch_gps_latitude != null ? Number(p.dispatch_gps_latitude) : null,
+        dispatchGpsLongitude: p.dispatch_gps_longitude != null ? Number(p.dispatch_gps_longitude) : null,
+        dispatchGpsAccuracyMeters: p.dispatch_gps_accuracy_meters != null ? Number(p.dispatch_gps_accuracy_meters) : null,
+        deviceInfo: p.device_info || null,
+        deliveredAt: new Date(p.delivered_at).toISOString(),
+        driverId: p.driver_id != null ? Number(p.driver_id) : null,
+        driverName: p.driver_name || null,
+        vehicleReg: p.vehicle_reg || null,
+        confirmedByUserId: p.confirmed_by_user_id != null ? Number(p.confirmed_by_user_id) : null,
+        confirmedByUsername: p.confirmed_by_username || null,
+        confirmationMode: p.confirmation_mode || 'standard',
+        exceptionReason: p.exception_reason || null,
+        clientOpId: p.client_op_id || null,
+        serverVerifiedAt: new Date(p.server_verified_at).toISOString(),
+      }
+    : null;
+
   const canWrite = Boolean(opts.canWrite);
+  const canAssign = Boolean(opts.canAssign ?? canWrite);
+  const canCancelInTransit = Boolean(opts.canCancelInTransit ?? canWrite);
+
   return {
     deliveryNote: {
       id: Number(dn.id),
       deliveryNumber: dn.delivery_number,
       status: dn.status,
-      dispatchDate: dn.dispatch_date,
-      deliveredAt: dn.delivered_at || null,
+      dispatchDate: String(dn.dispatch_date).slice(0, 10),
+      dispatchedAt: dn.dispatched_at ? new Date(dn.dispatched_at).toISOString() : null,
+      dispatchedBy: dn.dispatched_by_username || null,
+      deliveredAt: dn.delivered_at ? new Date(dn.delivered_at).toISOString() : null,
+      assignedDriverId: dn.assigned_driver_id != null ? Number(dn.assigned_driver_id) : null,
       driverName: dn.driver_name || null,
+      assignedVehicleId: dn.assigned_vehicle_id != null ? Number(dn.assigned_vehicle_id) : null,
       vehicleReg: dn.vehicle_reg || null,
+      deliveryAddress: dn.delivery_address || dn.customer_address || null,
       recipientName: dn.recipient_name || null,
       notes: dn.notes || null,
       deliveryCost: formatDecimal4(parseDecimal4(dn.delivery_cost)),
       deliveredBy: dn.delivered_by_username || null,
+      cancelledAt: dn.cancelled_at ? new Date(dn.cancelled_at).toISOString() : null,
+      cancelledBy: dn.cancelled_by_username || null,
+      cancellationReason: dn.cancellation_reason || null,
+      syncStatus: dn.sync_status || 'synced',
       createdAt: dn.created_at || null,
       immutable: dn.status === 'delivered' || dn.status === 'cancelled',
+      salesOrderId: dn.sales_order_id ? Number(dn.sales_order_id) : null,
+      salesOrderNumber: dn.sales_order_number || null,
       invoiceId: dn.invoice_id ? Number(dn.invoice_id) : null,
       invoiceNumber: dn.invoice_number || null,
       invoiceDate: dn.invoice_date || null,
@@ -1346,6 +1426,39 @@ export async function getDeliveryNoteWorkspace(
       deliveryCost: formatDecimal4(parseDecimal4(dn.delivery_cost)),
     },
     lines,
+    proof,
+    attempts: attemptsRes.rows.map((a: any) => ({
+      id: Number(a.id),
+      attemptNumber: Number(a.attempt_number),
+      attemptedAt: new Date(a.attempted_at).toISOString(),
+      outcome: a.outcome,
+      reason: a.reason,
+      notes: a.notes || null,
+      driverName: a.driver_name || null,
+      gpsLatitude: a.gps_latitude != null ? Number(a.gps_latitude) : null,
+      gpsLongitude: a.gps_longitude != null ? Number(a.gps_longitude) : null,
+      gpsAccuracyMeters: a.gps_accuracy_meters != null ? Number(a.gps_accuracy_meters) : null,
+      recordedByUsername: a.recorded_by_username || null,
+    })),
+    statusHistory: historyRes.rows.map((h: any) => ({
+      id: Number(h.id),
+      fromStatus: h.from_status || null,
+      toStatus: h.to_status,
+      eventType: h.event_type,
+      actorUsername: h.actor_username || null,
+      reason: h.reason || null,
+      metadata: h.metadata || {},
+      occurredAt: new Date(h.occurred_at).toISOString(),
+    })),
+    gpsLogs: gpsRes.rows.map((g: any) => ({
+      id: Number(g.id),
+      eventType: g.event_type,
+      latitude: Number(g.latitude),
+      longitude: Number(g.longitude),
+      accuracyMeters: g.accuracy_meters != null ? Number(g.accuracy_meters) : null,
+      capturedAt: new Date(g.captured_at).toISOString(),
+      deviceInfo: g.device_info || null,
+    })),
     schedules: schedRes.rows.map((s: any) => ({
       id: Number(s.id),
       scheduledDate: s.scheduled_date,
@@ -1357,9 +1470,12 @@ export async function getDeliveryNoteWorkspace(
     attachments,
     auditEntries,
     permissions: {
+      canAssign: canAssign && ['prepared', 'in_transit'].includes(dn.status),
       canDispatch: canWrite && dn.status === 'prepared',
       canDeliver: canWrite && dn.status === 'in_transit',
-      canCancel: canWrite && ['prepared', 'in_transit'].includes(dn.status),
+      canRecordAttempt: canWrite && dn.status === 'in_transit',
+      canCancel: canWrite && (dn.status === 'prepared' || (dn.status === 'in_transit' && canCancelInTransit)),
+      canOverrideGps: Boolean(opts.canOverrideGps),
       canReadAudit: Boolean(opts.canReadAudit),
     },
   };

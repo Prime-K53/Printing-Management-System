@@ -82,6 +82,18 @@ const formatPhone = (phone: string): string => {
   return phone;
 };
 
+const hasSubtotalAdjustments = (
+  subtotal: number,
+  totalAmount: number,
+  discount = 0,
+  tax = 0,
+  roundingDifference = 0,
+): boolean =>
+  discount > 0 ||
+  tax > 0 ||
+  Math.abs(Number(roundingDifference || 0)) > 0.004 ||
+  Math.abs(subtotal - totalAmount) > 0.009;
+
 const InvoiceInfoPanel = ({
   type,
   settings,
@@ -751,12 +763,43 @@ const SecurityFooter = ({
     !String(data?.verificationToken || "").trim();
 
   const snapshotPhone = resolveIssuerIdentity(null, data).phone;
+  const docRef = String(
+    data?.number ||
+      data?.invoiceNumber ||
+      data?.documentNumber ||
+      data?.statementNumber ||
+      data?.orderNumber ||
+      data?.salesOrderNumber ||
+      data?.quotationNumber ||
+      data?.receiptNumber ||
+      data?.contractNumber ||
+      data?.jobNumber ||
+      data?.billNumber ||
+      data?.creditNumber ||
+      data?.paymentNumber ||
+      "",
+  ).trim();
+  const qrPayload = String(data?.securityQrPayload || data?.verificationUrl || "").trim();
+  const verificationUrl = String(data?.verificationUrl || data?.securityQrPayload || "").trim();
+  const companyWebsite = String(
+    (data?.company as any)?.website ||
+      data?.companyWebsite ||
+      data?.website ||
+      getStoredCompanyConfig()?.website ||
+      getStoredCompanyConfig()?.companyWebsite ||
+      "",
+  ).trim();
+
   const box = (
     <VerificationFooterBox
       companyName={companyName}
       companyPhone={companyPhone || snapshotPhone}
+      companyWebsite={companyWebsite}
+      documentNumber={docRef || undefined}
       documentHash={String(data?.documentHash || "").trim()}
       qrDataUrl={qrCodeDataUrl}
+      qrPayload={qrPayload}
+      verificationUrl={verificationUrl}
       fontScale={fontScale}
       colorMode={mode}
       unverifiableDraft={isUnverifiableDraft}
@@ -1450,28 +1493,36 @@ const CleanInvoiceTemplate = ({
             }}
           >
             <View style={{ minWidth: 220 }}>
-              <View style={{ flexDirection: "row", paddingVertical: 4 }}>
-                <Text
-                  style={{
-                    flex: 1,
-                    fontSize: 10 * fontScale,
-                    color: monoText(mode, "#475569"),
-                  }}
-                >
-                  Subtotal
-                </Text>
-                <Text
-                  style={{
-                    flex: 1,
-                    fontSize: 10 * fontScale,
-                    color: monoText(mode, "#1e293b"),
-                    fontWeight: "bold",
-                    textAlign: "right",
-                  }}
-                >
-                  {currency} {formatMoneyAmount(subtotal)}
-                </Text>
-              </View>
+              {hasSubtotalAdjustments(
+                subtotal,
+                totalAmount,
+                discount,
+                tax,
+                Number(dataAny.roundingDifference || 0),
+              ) && (
+                <View style={{ flexDirection: "row", paddingVertical: 4 }}>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#475569"),
+                    }}
+                  >
+                    Subtotal
+                  </Text>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#1e293b"),
+                      fontWeight: "bold",
+                      textAlign: "right",
+                    }}
+                  >
+                    {currency} {formatMoneyAmount(subtotal)}
+                  </Text>
+                </View>
+              )}
               {discount > 0 && (
                 <View style={{ flexDirection: "row", paddingVertical: 4 }}>
                   <Text
@@ -1618,28 +1669,36 @@ const CleanInvoiceTemplate = ({
             </View>
 
             <View style={{ flex: 1, minWidth: 220 }}>
-              <View style={{ flexDirection: "row", paddingVertical: 4 }}>
-                <Text
-                  style={{
-                    flex: 1,
-                    fontSize: 10 * fontScale,
-                    color: monoText(mode, "#475569"),
-                  }}
-                >
-                  Subtotal
-                </Text>
-                <Text
-                  style={{
-                    flex: 1,
-                    fontSize: 10 * fontScale,
-                    color: monoText(mode, "#1e293b"),
-                    fontWeight: "bold",
-                    textAlign: "right",
-                  }}
-                >
-                  {currency} {formatMoneyAmount(subtotal)}
-                </Text>
-              </View>
+              {hasSubtotalAdjustments(
+                subtotal,
+                totalAmount,
+                discount,
+                tax,
+                Number(dataAny.roundingDifference || 0),
+              ) && (
+                <View style={{ flexDirection: "row", paddingVertical: 4 }}>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#475569"),
+                    }}
+                  >
+                    Subtotal
+                  </Text>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#1e293b"),
+                      fontWeight: "bold",
+                      textAlign: "right",
+                    }}
+                  >
+                    {currency} {formatMoneyAmount(subtotal)}
+                  </Text>
+                </View>
+              )}
               {discount > 0 && (
                 <View style={{ flexDirection: "row", paddingVertical: 4 }}>
                   <Text
@@ -2626,74 +2685,82 @@ const ModernInvoiceTemplate = ({
           </View>
           {items.map(renderRow)}
 
-          {/* Subtotal Gray Row */}
-          <View
-            style={{
-              flexDirection: "row",
-              backgroundColor: monoFill(mode, "#D9DEDE"),
-              paddingVertical: 8,
-              paddingHorizontal: 4,
-              alignItems: "center",
-              marginTop: 4,
-            }}
-          >
-            <Text
+          {/* Subtotal Gray Row (omitted when no discount, tax, or rounding applies) */}
+          {hasSubtotalAdjustments(
+            subtotal,
+            totalAmount,
+            discount,
+            tax,
+            Number(dataAny.roundingDifference || 0),
+          ) && (
+            <View
               style={{
-                width: 44,
+                flexDirection: "row",
+                backgroundColor: monoFill(mode, "#D9DEDE"),
+                paddingVertical: 8,
                 paddingHorizontal: 4,
-                fontSize: 11 * fontScale,
-                color: monoText(mode, "#111111"),
-                textAlign: "center",
+                alignItems: "center",
+                marginTop: 4,
               }}
             >
-              -
-            </Text>
-            <Text
-              style={{
-                flex: 2.2,
-                paddingHorizontal: 4,
-                fontSize: 11 * fontScale,
-                fontWeight: "bold",
-                color: monoText(mode, "#111111"),
-              }}
-            >
-              Subtotal
-            </Text>
-            <Text
-              style={{
-                width: 60,
-                paddingHorizontal: 4,
-                fontSize: 11 * fontScale,
-                color: monoText(mode, "#111111"),
-                textAlign: "right",
-              }}
-            >
-              -
-            </Text>
-            <Text
-              style={{
-                width: 100,
-                paddingHorizontal: 4,
-                fontSize: 11 * fontScale,
-                color: monoText(mode, "#111111"),
-                textAlign: "right",
-              }}
-            >
-              -
-            </Text>
-            <Text
-              style={{
-                width: 100,
-                paddingHorizontal: 4,
-                fontSize: 11 * fontScale,
-                fontWeight: "bold",
-                color: monoText(mode, "#111111"),
-                textAlign: "right",
-              }}
-            >
-              {currency} {formatMoneyAmount(subtotal)}
-            </Text>
-          </View>
+              <Text
+                style={{
+                  width: 44,
+                  paddingHorizontal: 4,
+                  fontSize: 11 * fontScale,
+                  color: monoText(mode, "#111111"),
+                  textAlign: "center",
+                }}
+              >
+                -
+              </Text>
+              <Text
+                style={{
+                  flex: 2.2,
+                  paddingHorizontal: 4,
+                  fontSize: 11 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#111111"),
+                }}
+              >
+                Subtotal
+              </Text>
+              <Text
+                style={{
+                  width: 60,
+                  paddingHorizontal: 4,
+                  fontSize: 11 * fontScale,
+                  color: monoText(mode, "#111111"),
+                  textAlign: "right",
+                }}
+              >
+                -
+              </Text>
+              <Text
+                style={{
+                  width: 100,
+                  paddingHorizontal: 4,
+                  fontSize: 11 * fontScale,
+                  color: monoText(mode, "#111111"),
+                  textAlign: "right",
+                }}
+              >
+                -
+              </Text>
+              <Text
+                style={{
+                  width: 100,
+                  paddingHorizontal: 4,
+                  fontSize: 11 * fontScale,
+                  fontWeight: "bold",
+                  color: monoText(mode, "#111111"),
+                  textAlign: "right",
+                }}
+              >
+                {currency} {formatMoneyAmount(subtotal)}
+              </Text>
+            </View>
+          )}
         </View>
 
         <View
@@ -3759,31 +3826,39 @@ const ProfessionalInvoiceTemplate = ({
 
         {/* Totals Section */}
         <View style={{ alignSelf: "flex-end", width: 220, marginBottom: 25 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              paddingVertical: 3,
-            }}
-          >
-            <Text
+          {hasSubtotalAdjustments(
+            subtotal,
+            totalAmount,
+            discount,
+            tax,
+            Number(dataAny.roundingDifference || 0),
+          ) && (
+            <View
               style={{
-                color: monoText(mode, "#999999"),
-                fontSize: 10 * fontScale,
+                flexDirection: "row",
+                justifyContent: "space-between",
+                paddingVertical: 3,
               }}
             >
-              Sub Total —
-            </Text>
-            <Text
-              style={{
-                color: monoText(mode, "#555555"),
-                fontSize: 10 * fontScale,
-              }}
-            >
-              {currency}{" "}
-              {subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}
-            </Text>
-          </View>
+              <Text
+                style={{
+                  color: monoText(mode, "#999999"),
+                  fontSize: 10 * fontScale,
+                }}
+              >
+                Sub Total —
+              </Text>
+              <Text
+                style={{
+                  color: monoText(mode, "#555555"),
+                  fontSize: 10 * fontScale,
+                }}
+              >
+                {currency}{" "}
+                {subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              </Text>
+            </View>
+          )}
           {tax > 0 && (
             <View
               style={{
@@ -6061,7 +6136,9 @@ export const PrimeDocument = ({
               }}
             >
               <View style={{ width: 250 }}>
-                {summaryLine("Subtotal", money(lineSubtotal))}
+                {hasSubtotalAdjustments(lineSubtotal, totalAmount, 0, vatAmount, 0)
+                  ? summaryLine("Subtotal", money(lineSubtotal))
+                  : null}
                 {vatAmount > 0 ? summaryLine("VAT", money(vatAmount)) : null}
                 {summaryLine("Total", money(totalAmount), {
                   strong: true,
@@ -8804,19 +8881,21 @@ export const PrimeDocument = ({
                 gap: 3 * scale,
               }}
             >
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                }}
-              >
-                <Text style={{ fontSize: mediumFontSize, color: "#000" }}>
-                  Subtotal
-                </Text>
-                <Text style={{ fontSize: mediumFontSize, color: "#000" }}>
-                  {formatAmount(r.subtotal)}
-                </Text>
-              </View>
+              {hasSubtotalAdjustments(r.subtotal, r.totalAmount, r.discount, 0, 0) && (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <Text style={{ fontSize: mediumFontSize, color: "#000" }}>
+                    Subtotal
+                  </Text>
+                  <Text style={{ fontSize: mediumFontSize, color: "#000" }}>
+                    {formatAmount(r.subtotal)}
+                  </Text>
+                </View>
+              )}
               {r.discount > 0 && (
                 <View
                   style={{
@@ -9666,14 +9745,22 @@ export const PrimeDocument = ({
 
                           return (
                             <>
-                              <View style={s.summaryRow}>
-                                <Text style={{ flex: 1, fontWeight: "bold" }}>
-                                  Subtotal
-                                </Text>
-                                <Text style={{ textAlign: "right" }}>
-                                  {currency} {formatAmount(displaySubtotal)}
-                                </Text>
-                              </View>
+                              {hasSubtotalAdjustments(
+                                displaySubtotal,
+                                displayTotal,
+                                displayDiscount,
+                                displayTax,
+                                0,
+                              ) && (
+                                <View style={s.summaryRow}>
+                                  <Text style={{ flex: 1, fontWeight: "bold" }}>
+                                    Subtotal
+                                  </Text>
+                                  <Text style={{ textAlign: "right" }}>
+                                    {currency} {formatAmount(displaySubtotal)}
+                                  </Text>
+                                </View>
+                              )}
 
                               {displayDiscount > 0 && (
                                 <View style={s.summaryRow}>
@@ -11308,19 +11395,27 @@ export const PrimeDocument = ({
 
               <View style={s.summaryRight}>
                 <View style={s.summaryBox}>
-                  <View style={s.summaryRow}>
-                    <Text style={{ fontWeight: "bold" }}>Subtotal</Text>
-                    <Text>
-                      {currency}{" "}
-                      {formatAmount(
-                        Number(
-                          dataAny.preRoundingTotalAmount ||
-                            dataAny.subtotal ||
-                            0,
-                        ),
-                      )}
-                    </Text>
-                  </View>
+                  {hasSubtotalAdjustments(
+                    Number(dataAny.preRoundingTotalAmount || dataAny.subtotal || 0),
+                    Number("totalAmount" in data ? dataAny.totalAmount : 0),
+                    0,
+                    0,
+                    Number(dataAny.roundingDifference || 0),
+                  ) && (
+                    <View style={s.summaryRow}>
+                      <Text style={{ fontWeight: "bold" }}>Subtotal</Text>
+                      <Text>
+                        {currency}{" "}
+                        {formatAmount(
+                          Number(
+                            dataAny.preRoundingTotalAmount ||
+                              dataAny.subtotal ||
+                              0,
+                          ),
+                        )}
+                      </Text>
+                    </View>
+                  )}
 
                   {dataAny.roundingDifference ? (
                     <View style={s.summaryRow}>

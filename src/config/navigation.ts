@@ -389,8 +389,9 @@ export const HEADER_MENUS: HeaderMenuDefinition[] = [
 ];
 
 /**
- * Menus that stay directly visible in the medium (tablet) breakpoint. Every
- * other menu remains available intact inside the "More" dropdown.
+ * The only menus rendered directly in the top bar (medium/wide tiers). There
+ * is deliberately no "More" overflow dropdown; the other menus' actions stay
+ * reachable via the + New split button, the avatar menu, and the sidebar.
  */
 export const PRIORITY_MENU_IDS: HeaderMenuId[] = ['file', 'lists', 'reports', 'banking'];
 

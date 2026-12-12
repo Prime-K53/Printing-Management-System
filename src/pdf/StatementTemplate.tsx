@@ -286,35 +286,42 @@ export const StatementTemplate: React.FC<{ data: StatementData; configOverride?:
           </View>
         </View>
 
-        <View style={styles.tableHeader}>
-          <Text style={styles.colDate}>Date</Text>
-          <Text style={styles.colRef}>Reference</Text>
-          <Text style={styles.colDesc}>Description</Text>
-          <Text style={styles.colDebit}>Debit</Text>
-          <Text style={styles.colCredit}>Credit</Text>
-          <Text style={styles.colBalance}>Balance</Text>
-        </View>
-        {data.entries.map((entry, index) => (
-          <View key={index} style={styles.tableRow} wrap={false}>
-            <Text style={styles.colDate}>{entry.date}</Text>
-            <Text style={styles.colRef}>{entry.id}</Text>
-            <Text style={styles.colDesc}>{entry.memo}</Text>
-            <Text style={styles.colDebit}>
-              {entry.debit > 0 ? formatMoneyAmount(entry.debit) : '-'}
-            </Text>
-            <Text style={styles.colCredit}>
-              {entry.credit > 0 ? formatMoneyAmount(entry.credit) : '-'}
-            </Text>
-            <Text style={styles.colBalance}>{formatMoneyAmount(entry.runningBalance)}</Text>
+        <View>
+          <View fixed style={styles.tableHeader}>
+            <Text style={styles.colDate}>Date</Text>
+            <Text style={styles.colRef}>Reference</Text>
+            <Text style={styles.colDesc}>Description</Text>
+            <Text style={styles.colDebit}>Debit</Text>
+            <Text style={styles.colCredit}>Credit</Text>
+            <Text style={styles.colBalance}>Balance</Text>
           </View>
-        ))}
+          {data.entries.map((entry, index) => (
+            <View key={index} style={[styles.tableRow, index % 2 === 1 ? { backgroundColor: '#f8fafc' } : {}]} wrap={false}>
+              <Text style={styles.colDate}>{entry.date}</Text>
+              <Text style={styles.colRef}>{entry.id}</Text>
+              <Text style={styles.colDesc}>{entry.memo}</Text>
+              <Text style={styles.colDebit}>
+                {entry.debit > 0 ? formatMoneyAmount(entry.debit) : '—'}
+              </Text>
+              <Text style={styles.colCredit}>
+                {entry.credit > 0 ? formatMoneyAmount(entry.credit) : '—'}
+              </Text>
+              <Text style={styles.colBalance}>{formatMoneyAmount(entry.runningBalance)}</Text>
+            </View>
+          ))}
+        </View>
 
-        <View wrap={false} style={{ marginTop: 10, width: '100%' }}>
+        <View wrap={false} style={{ marginTop: 12, width: '100%' }}>
           <VerificationFooterBox
+            variant="compact"
             companyName={companyName}
             companyPhone={issuer.phone}
+            companyWebsite={String(config?.website || config?.companyWebsite || '')}
+            documentNumber={identity.number}
             documentHash={data.documentHash}
             qrDataUrl={qrSource}
+            qrPayload={String(data.securityQrPayload || (data as any)?.verificationUrl || '')}
+            verificationUrl={String((data as any)?.verificationUrl || data.securityQrPayload || '')}
             unverifiableDraft={isUnverifiableDraft}
           />
         </View>

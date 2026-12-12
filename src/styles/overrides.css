@@ -154,17 +154,6 @@
 .app-sidebar .nav-count { color: rgba(255, 255, 255, 0.55); }
 .app-sidebar .nav-count-active { color: #fff; background: rgba(217, 154, 63, 0.25); }
 
-/* Sidebar filter */
-.app-sidebar .sidebar-filter-input {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #fff;
-}
-.app-sidebar .sidebar-filter-input::placeholder { color: rgba(255, 255, 255, 0.4); }
-.app-sidebar .sidebar-filter-icon { color: rgba(255, 255, 255, 0.5); }
-.app-sidebar .sidebar-filter-clear { color: rgba(255, 255, 255, 0.6); }
-.app-sidebar .sidebar-filter-clear:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-
 /* Dashboard / cards � reference soft elevation + Inter numerals */
 .surface { box-shadow: 0 4px 20px -2px rgba(0,0,0,0.05); }
 .surface-hover:hover { box-shadow: 0 10px 30px -5px rgba(0,0,0,0.08); }

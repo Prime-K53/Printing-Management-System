@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { TrendingUp, BarChart3, RefreshCw, Receipt, Users, Package, Wallet } from 'lucide-react';
+import { TrendingUp, BarChart3, RefreshCw, Receipt, Users, Package, Wallet, Target } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { biApi, KpiScorecard, SalesTrend } from '../../services/v2Api';
 import { formatCurrency } from '../../utils/currency';
 import {
+  Button,
   EmptyState,
   InlineAlert,
   PageHeader,
@@ -73,7 +74,7 @@ export const SalesTrendsView: React.FC = () => {
       <PageHeader
         title="Sales Trends"
         subtitle="Revenue, cost and margin over time, sourced from posted invoices."
-        icon={<TrendingUp className="h-5 w-5" />}
+        icon={<TrendingUp className="h-4 w-4" strokeWidth={1.75} />}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -261,25 +262,27 @@ export const KpiScorecardView: React.FC = () => {
   const k = kpis as (KpiScorecard & Record<string, any>) | null;
 
   return (
-    <Panel
-      title="KPI scorecard"
-      description="Headline measures for the company, drawn from the same records as the financial reports."
-      icon={<BarChart3 className="h-4 w-4 text-brand-600" />}
-      actions={
-        <button
-          type="button"
-          onClick={() => {
-            load();
-            triggerShortcutNotice?.('Refreshing KPIs');
-          }}
-          disabled={loading}
-          className="btn btn-secondary py-1.5 text-xs"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
-      }
-    >
+    <PageShell>
+      <PageHeader
+        title="KPI Scorecard"
+        subtitle="Headline measures for the company, drawn from the same records as the financial reports."
+        icon={<Target className="h-4 w-4" strokeWidth={1.75} />}
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              load();
+              triggerShortcutNotice?.('Refreshing KPIs');
+            }}
+            disabled={loading}
+            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />}
+          >
+            Refresh
+          </Button>
+        }
+      />
+      <Panel>
       {error && (
         <InlineAlert tone="error" onDismiss={() => setError(null)}>
           {error}
@@ -331,6 +334,7 @@ export const KpiScorecardView: React.FC = () => {
           loading={loading}
         />
       </div>
-    </Panel>
+      </Panel>
+    </PageShell>
   );
 };

@@ -140,6 +140,9 @@ export type Permission =
   | 'ai:memory:reindex'
   | 'delivery:read'
   | 'delivery:write'
+  | 'delivery:assign'
+  | 'delivery:cancel_in_transit'
+  | 'delivery:override_gps'
   | 'bi:read'
   | 'bi:write'
   | 'admin:read'
@@ -302,6 +305,9 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'ai:memory:reindex',
       'delivery:read',
       'delivery:write',
+      'delivery:assign',
+      'delivery:cancel_in_transit',
+      'delivery:override_gps',
       'bi:read',
       'bi:write',
       'admin:read',
@@ -543,6 +549,7 @@ export const ROLE_DEFINITIONS: Record<CompanyRole, RoleDefinition> = {
       'referral:read',
       'delivery:read',
       'delivery:write',
+      'delivery:assign',
       'bi:read',
       'communications:read',
       'notifications:read',

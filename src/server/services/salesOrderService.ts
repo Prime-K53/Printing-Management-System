@@ -390,7 +390,8 @@ export async function completeAndInvoiceSalesOrder(
   if (idem.hit) return { ...idem.response, idempotentReplay: true };
 
   let soRes = await tx.query<any>(
-    `SELECT so.*, c.company_name AS customer_name
+    `SELECT so.*, c.company_name AS customer_name,
+            COALESCE(NULLIF(c.shipping_address, ''), c.billing_address) AS customer_address
        FROM sales_orders so
        JOIN customers c ON c.company_id = so.company_id AND c.id = so.customer_id
       WHERE so.company_id = $1 AND so.id = $2
@@ -415,7 +416,8 @@ export async function completeAndInvoiceSalesOrder(
       idempotencyKey: input.idempotencyKey ? `${input.idempotencyKey}:confirm` : null,
     });
     soRes = await tx.query<any>(
-      `SELECT so.*, c.company_name AS customer_name
+      `SELECT so.*, c.company_name AS customer_name,
+              COALESCE(NULLIF(c.shipping_address, ''), c.billing_address) AS customer_address
          FROM sales_orders so
          JOIN customers c ON c.company_id = so.company_id AND c.id = so.customer_id
         WHERE so.company_id = $1 AND so.id = $2
@@ -707,6 +709,7 @@ export async function completeAndInvoiceSalesOrder(
   const linesToDeliver = billableLines.filter(b => b.remainingToDeliver6 > 0n);
   let linkedDeliveryNoteId: number | null = null;
   let linkedDeliveryNumber: string | null = null;
+  let linkedDeliveryStatus: string | null = null;
 
   // Check for existing non-cancelled DNs linked to this SO
   const existingDnsRes = await tx.query<any>(
@@ -748,6 +751,7 @@ export async function completeAndInvoiceSalesOrder(
     if (activePendingDn) {
       linkedDeliveryNoteId = Number(activePendingDn.id);
       linkedDeliveryNumber = String(activePendingDn.delivery_number);
+      linkedDeliveryStatus = String(activePendingDn.status);
 
       // Ensure all remaining lines are represented on this existing active DN (prevent creating a 2nd DN)
       const existingDnlRes = await tx.query<{ sales_order_line_id: number; qty: string }>(
@@ -784,19 +788,19 @@ export async function completeAndInvoiceSalesOrder(
 
       await tx.query(
         `UPDATE delivery_notes
-            SET status = 'delivered',
-                delivered_at = NOW(),
-                driver_name = COALESCE($3, driver_name),
-                vehicle_reg = COALESCE($4, vehicle_reg),
-                recipient_name = COALESCE($5, recipient_name),
-                notes = COALESCE($6, notes)
+            SET sales_order_id = COALESCE(sales_order_id, $3),
+                delivery_address = COALESCE(delivery_address, $4),
+                driver_name = COALESCE($5, driver_name),
+                vehicle_reg = COALESCE($6, vehicle_reg),
+                notes = COALESCE($7, notes)
           WHERE company_id = $1 AND id = $2`,
         [
           companyId,
           linkedDeliveryNoteId,
+          salesOrderId,
+          so.customer_address || null,
           input.driverName?.trim() || null,
           input.vehicleReg?.trim() || null,
-          input.recipientName?.trim() || so.customer_name || null,
           input.deliveryNotes?.trim() || null,
         ]
       );
@@ -810,23 +814,39 @@ export async function completeAndInvoiceSalesOrder(
       );
       const dnIns = await tx.query<{ id: number }>(
         `INSERT INTO delivery_notes (
-           company_id, delivery_number, customer_id, invoice_id, dispatch_date,
-           delivered_at, driver_name, vehicle_reg, recipient_name, status, notes, delivery_cost, delivered_by
-         ) VALUES ($1, $2, $3, NULL, $4::DATE, NOW(), $5, $6, $7, 'delivered', $8, 0, $9)
+           company_id, delivery_number, customer_id, sales_order_id, delivery_address,
+           invoice_id, dispatch_date, delivered_at, driver_name, vehicle_reg, recipient_name,
+           status, notes, delivery_cost, delivered_by
+         ) VALUES ($1, $2, $3, $4, $5, NULL, $6::DATE, NULL, $7, $8, NULL, 'prepared', $9, 0, NULL)
          RETURNING id`,
         [
           companyId,
           linkedDeliveryNumber,
           Number(so.customer_id),
+          salesOrderId,
+          so.customer_address || null,
           invoiceDate,
           input.driverName?.trim() || null,
           input.vehicleReg?.trim() || null,
-          input.recipientName?.trim() || so.customer_name || null,
-          input.deliveryNotes?.trim() || `Fulfilled with invoice for ${so.sales_order_number}`,
-          actor.userId ?? null,
+          input.deliveryNotes?.trim() || `Generated with invoice for ${so.sales_order_number}`,
         ]
       );
       linkedDeliveryNoteId = Number(dnIns.rows[0].id);
+      linkedDeliveryStatus = 'prepared';
+
+      await tx.query(
+        `INSERT INTO delivery_status_history (
+           company_id, delivery_note_id, from_status, to_status, event_type,
+           actor_user_id, actor_username, reason, metadata
+         ) VALUES ($1, $2, NULL, 'prepared', 'created', $3, $4, 'Auto-generated from Sales Order', $5::jsonb)`,
+        [
+          companyId,
+          linkedDeliveryNoteId,
+          actor.userId ?? null,
+          actor.username ?? null,
+          JSON.stringify({ salesOrderId, salesOrderNumber: so.sales_order_number }),
+        ]
+      );
 
       for (const b of linesToDeliver) {
         const solId = Number(b.sol.id);
@@ -925,6 +945,7 @@ export async function completeAndInvoiceSalesOrder(
   } else if (latestExistingDn) {
     linkedDeliveryNoteId = Number(latestExistingDn.id);
     linkedDeliveryNumber = String(latestExistingDn.delivery_number);
+    linkedDeliveryStatus = String(latestExistingDn.status);
   }
 
   // Mark SO fulfilled
@@ -1364,7 +1385,7 @@ export async function completeAndInvoiceSalesOrder(
       ? {
           id: linkedDeliveryNoteId,
           deliveryNumber: linkedDeliveryNumber,
-          status: 'delivered',
+          status: linkedDeliveryStatus ?? 'prepared',
         }
       : null,
     invoice: createdInv.invoice,

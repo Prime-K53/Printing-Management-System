@@ -961,7 +961,7 @@ export const InventoryView: React.FC = () => {
           onManageVariants={
             activeWorkspaceInventoryItem ? () => openVariantsEditor(activeWorkspaceInventoryItem) : undefined
           }
-          onCreatePO={() => setCurrentView('bills')}
+          onCreatePO={() => setCurrentView('purchase-orders')}
           onCreateQuote={() => setCurrentView('quotes')}
           onOpenProduction={() => setCurrentView('production-schedule')}
         />

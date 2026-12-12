@@ -39,7 +39,12 @@ async function main() {
       const dn = await admin.req('POST','/api/delivery/notes',{customerId:1,dispatchDate:new Date().toISOString().slice(0,10),lines:[{description:'S',quantityDispatched:3,salesOrderLineId:solId}]});
       assert.equal(dn.status,201);
       await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/dispatch`, {});
-      const del = await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/deliver`, {recipientName:'X'});
+      const testSig = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d4948445200000040000000200806000000aa6971de' + '00'.repeat(90), 'hex').toString('base64');
+      const del = await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/deliver`, {
+        recipientName: 'Mr. X',
+        signatureDataUrl: testSig,
+        gps: { latitude: -13.9626, longitude: 33.7741, accuracyMeters: 10 },
+      });
       assert.equal(del.status, 409, del.text);
     });
 
@@ -71,7 +76,13 @@ async function main() {
         const so = await admin.req('GET', `/api/sales-orders/${soId}`); const solId=Number(so.json.salesOrder.lines[0].id);
         const dn = await admin.req('POST','/api/delivery/notes',{customerId:1,dispatchDate:new Date().toISOString().slice(0,10),lines:[{description:'S',quantityDispatched:1,salesOrderLineId:solId}]});
         await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/dispatch`, {});
-        await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/deliver`, {recipientName:'X'});
+        const testSig = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d4948445200000040000000200806000000aa6971de' + '00'.repeat(90), 'hex').toString('base64');
+        const dRes = await admin.req('POST', `/api/delivery/notes/${dn.json.deliveryNote.id}/deliver`, {
+          recipientName: 'Mr. X',
+          signatureDataUrl: testSig,
+          gps: { latitude: -13.9626, longitude: 33.7741, accuracyMeters: 10 },
+        });
+        assert.equal(dRes.status, 200, dRes.text);
         return solId;
       };
       const a = await mk(); const b = await mk();

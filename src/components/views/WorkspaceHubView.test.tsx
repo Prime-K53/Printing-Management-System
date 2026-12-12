@@ -93,13 +93,26 @@ describe('WorkspaceHubView', () => {
     expect(accountingState.setCurrentView).toHaveBeenCalledWith('cashier-shift', undefined);
   });
 
-  it('routes tab-scoped purchasing tiles (Purchase Orders & Expenses) cleanly', () => {
+  it('routes standalone purchasing tiles and Expenses cleanly', () => {
     render(<WorkspaceHubView hubId="hub-purchasing-suppliers" />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Purchase Orders/ }));
-    expect(accountingState.setCurrentView).toHaveBeenCalledWith('bills', {
-      tab: 'purchaseOrders',
-    });
+    fireEvent.click(screen.getByRole('button', { name: /^Purchase Orders/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('purchase-orders', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Auto-Replenish/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('auto-replenish', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Requisitions/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('requisitions', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Goods Receipts/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('goods-receipts', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Bill Payments/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('bill-payments', undefined);
+
+    fireEvent.click(screen.getByRole('button', { name: /^Vendor Credits/ }));
+    expect(accountingState.setCurrentView).toHaveBeenCalledWith('vendor-credits', undefined);
 
     fireEvent.click(screen.getByRole('button', { name: /Expenses/ }));
     expect(accountingState.setCurrentView).toHaveBeenCalledWith('finance-controls', {

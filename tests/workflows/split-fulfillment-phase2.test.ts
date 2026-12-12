@@ -75,7 +75,12 @@ async function main() {
       assert.equal(dn.status, 201, dn.text); dnId = dn.json.deliveryNote.id;
       const disp = await admin.req('POST', `/api/delivery/notes/${dnId}/dispatch`, {});
       assert.equal(disp.status, 200, disp.text);
-      const del = await admin.req('POST', `/api/delivery/notes/${dnId}/deliver`, { recipientName: 'Test' });
+      const testSig = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d4948445200000040000000200806000000aa6971de' + '00'.repeat(90), 'hex').toString('base64');
+      const del = await admin.req('POST', `/api/delivery/notes/${dnId}/deliver`, {
+        recipientName: 'Test',
+        signatureDataUrl: testSig,
+        gps: { latitude: -13.9626, longitude: 33.7741, accuracyMeters: 10 },
+      });
       assert.equal(del.status, 200, del.text);
       const after = await db.withCompanyDb(companyId, async (tx) => {
         const r = await tx.query<any>(`SELECT on_hand::text, COALESCE(reserved_qty,0)::text AS reserved_qty FROM inventory_items WHERE company_id=$1 AND id=$2`, [companyId, stockItemId]);

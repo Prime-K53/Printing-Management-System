@@ -10,7 +10,9 @@ export interface ResponsiveHeaderState {
 }
 
 export function resolveHeaderTier(width: number): HeaderTier {
-  if (width >= 1280) return 'wide';
+  // 'wide' only when the full context cluster (company + FY + New + search)
+  // plus the priority menus comfortably fit on one row.
+  if (width >= 1536) return 'wide';
   if (width >= 1024) return 'medium';
   if (width >= 640) return 'compact';
   return 'mobile';

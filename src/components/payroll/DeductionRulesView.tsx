@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2, Settings, Percent, Coins } from 'lucide-react';
+import { Plus, Trash2, Settings, Percent, Coins, SlidersHorizontal } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { requestJson } from '../../services/http';
 import {
+  Button,
   EmptyState,
   FormField,
   InlineAlert,
+  PageHeader,
+  PageShell,
   Panel,
   StatusBadge,
 } from '../common/ui';
@@ -35,7 +38,7 @@ const METHOD_ICON: Record<string, React.ElementType> = {
   fixed: Coins,
 };
 
-export const DeductionRulesView: React.FC = () => {
+export const DeductionRulesView: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { triggerShortcutNotice } = useAccounting();
   const [rules, setRules] = useState<DeductionRule[]>([]);
   const [showForm, setShowForm] = useState(false);
@@ -98,25 +101,21 @@ export const DeductionRulesView: React.FC = () => {
     }
   };
 
-  return (
-    <Panel
-      title="Deduction rules"
-      description="Configurable deductions applied during a payroll run. Rates themselves are effective-dated in Statutory Config."
-      icon={<Settings className="h-4 w-4 text-brand-600" />}
-      actions={
-        <button
-          type="button"
-          onClick={() => {
-            setError(null);
-            setShowForm(v => !v);
-          }}
-          className="btn btn-secondary py-1.5 text-xs"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New rule
-        </button>
-      }
+  const newRuleButton = (
+    <Button
+      variant="secondary"
+      size="sm"
+      onClick={() => {
+        setError(null);
+        setShowForm(v => !v);
+      }}
+      icon={<Plus className="h-3.5 w-3.5" strokeWidth={1.75} />}
     >
+      New Rule
+    </Button>
+  );
+
+  const body = (
       <div className="space-y-4">
         {error && (
           <InlineAlert tone="error" onDismiss={() => setError(null)}>
@@ -239,6 +238,30 @@ export const DeductionRulesView: React.FC = () => {
           </ul>
         )}
       </div>
-    </Panel>
+  );
+
+  if (embedded) {
+    return (
+      <Panel
+        title="Deduction rules"
+        description="Configurable deductions applied during a payroll run. Rates themselves are effective-dated in Statutory Config."
+        icon={<Settings className="h-4 w-4 text-brand-600" />}
+        actions={newRuleButton}
+      >
+        {body}
+      </Panel>
+    );
+  }
+
+  return (
+    <PageShell>
+      <PageHeader
+        title="Deduction Rules"
+        subtitle="Configurable deductions applied during a payroll run. Rates themselves are effective-dated in Statutory Config."
+        icon={<SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} />}
+        actions={newRuleButton}
+      />
+      <Panel>{body}</Panel>
+    </PageShell>
   );
 };

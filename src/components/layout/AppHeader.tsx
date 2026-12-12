@@ -1,11 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
-import { useAuth } from '../../context/AuthContext';
 import type { HeaderActionId } from '../../config/navigation';
-import { useCompanyIdentity } from '../../hooks/useCompanyIdentity';
 import { useResponsiveHeader } from '../../hooks/useResponsiveHeader';
-import { CompanyContext } from './header/CompanyContext';
+import { CompanySwitcher } from './header/CompanySwitcher';
+import { FinancialYearSwitcher } from './header/FinancialYearSwitcher';
 import { GlobalSearch } from './header/GlobalSearch';
 import { NotificationsBell } from './header/NotificationsBell';
 import { PrimaryNavigation } from './header/PrimaryNavigation';
@@ -17,14 +16,17 @@ import { printWorkspaceWithVerifiedQr } from '../../pdf/verifiedPrint';
 /**
  * Application top bar.
  *
- * A single 52px row carries identity, navigation, search, the create split
- * button and the account menu. The company control is the authoritative source
- * for company and financial-period context; the status bar deliberately does not
- * repeat it. All commands route through the metadata-driven action dispatcher
- * below so the original handlers remain the single implementation.
+ * A single 52px row carries the authoritative company + financial-year
+ * context cluster, priority navigation, the create split button, search,
+ * notifications and the account menu (plus the drawer toggle on narrow
+ * viewports; the one sidebar collapse control lives in the sidebar footer).
+ * Company and
+ * period context live only here (the mobile drawer mirrors them while it
+ * occludes the bar); the status bar deliberately does not repeat them, and
+ * neither does the desktop sidebar footer. All commands route through the
+ * metadata-driven action dispatcher below.
  */
 export const AppHeader: React.FC = () => {
-  const { activeCompany } = useAuth();
   const {
     currentView,
     setCurrentView,
@@ -42,14 +44,11 @@ export const AppHeader: React.FC = () => {
     resetToDemoData,
     exportDataToJson,
     importDataFromJson,
-    isSidebarCollapsed,
-    setIsSidebarCollapsed,
     isMobileDrawerOpen,
     setIsMobileDrawerOpen,
   } = useAccounting();
 
   const { tier, isNarrow } = useResponsiveHeader();
-  const companyIdentity = useCompanyIdentity(activeCompany?.id);
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -92,12 +91,11 @@ export const AppHeader: React.FC = () => {
     });
   };
 
+  // The single sidebar collapse/expand control lives in the desktop sidebar
+  // footer (SidebarNavigator). This topbar toggle exists only on narrow
+  // viewports, where the sidebar is hidden and it opens the drawer instead.
   const handleNavigationToggle = () => {
-    if (isNarrow) {
-      setIsMobileDrawerOpen(!isMobileDrawerOpen);
-    } else {
-      setIsSidebarCollapsed(!isSidebarCollapsed);
-    }
+    setIsMobileDrawerOpen(!isMobileDrawerOpen);
   };
 
   const runAction = (action: HeaderActionId) => {
@@ -199,13 +197,7 @@ export const AppHeader: React.FC = () => {
     }
   };
 
-  const navigationLabel = isNarrow
-    ? isMobileDrawerOpen
-      ? 'Close navigation menu'
-      : 'Open navigation menu'
-    : isSidebarCollapsed
-      ? 'Expand navigation sidebar'
-      : 'Collapse navigation sidebar';
+  const navigationLabel = isMobileDrawerOpen ? 'Close navigation menu' : 'Open navigation menu';
 
   return (
     <header className="app-topbar no-print select-none" data-header-tier={tier}>
@@ -221,38 +213,36 @@ export const AppHeader: React.FC = () => {
 
       <div className="app-topbar-row">
         <div className="app-topbar-left">
-          <button
-            type="button"
-            className="hdr-icon-btn hdr-nav-toggle"
-            onClick={handleNavigationToggle}
-            title={navigationLabel}
-            aria-label={navigationLabel}
-            aria-controls={isNarrow ? 'app-navigation-drawer' : 'app-navigation-sidebar'}
-            aria-expanded={isNarrow ? isMobileDrawerOpen : !isSidebarCollapsed}
-            data-header-nav-toggle
-          >
-            <PanelLeft aria-hidden="true" className="h-4 w-4" />
-          </button>
+          {isNarrow && (
+            <button
+              type="button"
+              className="hdr-icon-btn hdr-nav-toggle"
+              onClick={handleNavigationToggle}
+              title={navigationLabel}
+              aria-label={navigationLabel}
+              aria-controls="app-navigation-drawer"
+              aria-expanded={isMobileDrawerOpen}
+              data-header-nav-toggle
+            >
+              <PanelLeft aria-hidden="true" className="h-4 w-4" />
+            </button>
+          )}
 
-          <button
-            type="button"
-            className="hdr-brand"
-            onClick={() => setCurrentView('workflow')}
-            title="Printing Management System Home"
-            aria-label="Printing Management System home"
-          >
-            <span className="hdr-brand-mark" aria-hidden="true">
-              {(companyIdentity.company?.name || activeCompany?.name || 'PM')
-                .split(/\s+/)
-                .map(w => w[0])
-                .join('')
-                .slice(0, 2)
-                .toUpperCase()}
-            </span>
-            <span className="hdr-brand-text">
-              {companyIdentity.company?.name || activeCompany?.name || 'Printing Management System'}
-            </span>
-          </button>
+          <div className="app-topbar-context">
+            <CompanySwitcher
+              open={openMenuId === 'company'}
+              onOpenChange={open => setOpenMenuId(open ? 'company' : null)}
+            />
+            {(tier === 'wide' || tier === 'medium') && (
+              <FinancialYearSwitcher
+                open={openMenuId === 'fy'}
+                onOpenChange={open => setOpenMenuId(open ? 'fy' : null)}
+                variant="header"
+                placement="bottom"
+                align="start"
+              />
+            )}
+          </div>
 
           <PrimaryNavigation
             tier={tier}
@@ -264,6 +254,11 @@ export const AppHeader: React.FC = () => {
         </div>
 
         <div className="app-topbar-right">
+          <QuickActionsBar
+            openMenuId={openMenuId}
+            onOpenChange={setOpenMenuId}
+            onAction={runAction}
+          />
           <GlobalSearch
             tier={tier}
             onOpen={() => {

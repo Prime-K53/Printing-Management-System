@@ -2,8 +2,6 @@ import React, { useRef } from 'react';
 import {
   ChevronDown,
   Menu as MenuIcon,
-  MoreHorizontal,
-  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -177,10 +175,14 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
     );
   }
 
-  if (tier === 'medium') {
+  // No "More" overflow menu: only the priority menus render in the top bar.
+  // The remaining menus' destinations stay reachable elsewhere — create
+  // actions via the + New split button, settings/help via the avatar menu,
+  // and every module via the sidebar hubs. The topbar also carries the
+  // company/FY context cluster, search, bell and account menu, so an
+  // overflow dropdown only squeezed labels together.
+  if (tier === 'medium' || tier === 'wide') {
     const priorityMenus = HEADER_MENUS.filter(menu => PRIORITY_MENU_IDS.includes(menu.id));
-    const overflowMenus = HEADER_MENUS.filter(menu => !PRIORITY_MENU_IDS.includes(menu.id));
-    const overflowActive = overflowMenus.some(menu => getMenuActiveState(menu, currentView));
 
     return (
       <nav className="hdr-nav" aria-label="Primary navigation">
@@ -197,39 +199,9 @@ export const PrimaryNavigation: React.FC<PrimaryNavigationProps> = ({
             renderMenu={select => menuContent(menu, select)}
           />
         ))}
-        <NavDropdown
-          id="nav-more"
-          label="More"
-          accessibleLabel="More navigation menus"
-          icon={MoreHorizontal}
-          active={overflowActive}
-          open={isMenuOpen('more')}
-          onOpenChange={setMenuOpen('more')}
-          onAction={onAction}
-          triggerClassName="hdr-nav-trigger hdr-nav-trigger-more"
-          panelClassName="hdr-menu-panel-wide"
-          renderMenu={select => <FlattenedMenus menus={overflowMenus} onSelect={select} />}
-        />
       </nav>
     );
   }
 
-  return (
-    <nav className="hdr-nav" aria-label="Primary navigation">
-      {HEADER_MENUS.map(menu => (
-        <NavDropdown
-          key={menu.id}
-          id={`nav-${menu.id}`}
-          label={menu.triggerLabel ?? menu.label}
-          accessibleLabel={menu.triggerLabel ? menu.label : undefined}
-          icon={menu.id === 'ai' ? Sparkles : undefined}
-          active={getMenuActiveState(menu, currentView)}
-          open={isMenuOpen(menu.id)}
-          onOpenChange={setMenuOpen(menu.id)}
-          onAction={onAction}
-          renderMenu={select => menuContent(menu, select)}
-        />
-      ))}
-    </nav>
-  );
+  return null;
 };

@@ -1060,8 +1060,5 @@
 }
 
 /* Top bar company name: single line with an ellipsis, sized per breakpoint in
-   shell.css (.hdr-brand-text). The earlier "always full, wrap on small screens"
-   rule was removed — wrapping grew the 52px row into a multi-line bar. */
-
-/* Tablet: the lockup keeps the initials tile and truncates the name the same
-   way the phone and desktop layouts do. */
+   shell.css (.hdr-company-name) — wrapping grew the 52px row into a
+   multi-line bar, so the name truncates at every width. */

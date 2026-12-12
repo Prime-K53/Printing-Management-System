@@ -111,14 +111,21 @@ async function main() {
       return 'Status updated to in_transit';
     });
 
-    await runTest('5. Proof of Delivery', 'Mark Delivered with recipient', async () => {
+    await runTest('5. Proof of Delivery', 'Mark Delivered with recipient, signature & GPS', async () => {
+      const testSig = 'data:image/png;base64,' + Buffer.from('89504e470d0a1a0a0000000d4948445200000040000000200806000000aa6971de' + '00'.repeat(90), 'hex').toString('base64');
       const res = await admin.request('POST', `/api/delivery/notes/${noteId}/deliver`, {
-        body: { recipientName: 'Dr. Banda', notes: 'Received and signed by headmaster' },
+        body: {
+          recipientName: 'Dr. Banda',
+          signatureDataUrl: testSig,
+          gps: { latitude: -13.9626, longitude: 33.7741, accuracyMeters: 12 },
+          notes: 'Received and signed by headmaster',
+        },
       });
       assert.equal(res.status, 200, `Deliver failed: ${res.text}`);
       assert.equal(res.json?.deliveryNote?.status, 'delivered');
       assert.equal(res.json?.deliveryNote?.recipientName, 'Dr. Banda');
       assert.ok(res.json?.deliveryNote?.deliveredAt, 'Expected deliveredAt timestamp');
+      assert.ok(res.json?.deliveryNote?.proof?.id, 'Expected immutable delivery_proofs record');
       return `Delivered to ${res.json.deliveryNote.recipientName}`;
     });
 

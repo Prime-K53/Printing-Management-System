@@ -185,9 +185,9 @@ async function main() {
 
       // Seed 30-day consumption history (6000 sheets / 30d = 200 sheets/day) via a printing job & jmr
       const jobId = await db.withCompanyDb(companyId, async tx => {
-        const custRes = await tx.query(`SELECT id FROM customers WHERE company_id=$1 LIMIT 1`, [companyId]);
+        const custRes = await tx.query<{ id: number }>(`SELECT id FROM customers WHERE company_id=$1 LIMIT 1`, [companyId]);
         const custId = Number(custRes.rows[0].id);
-        const jRes = await tx.query(
+        const jRes = await tx.query<{ id: number }>(
           `INSERT INTO printing_jobs (company_id, job_number, customer_id, title, status, sheets_used)
            VALUES ($1, $2, $3, 'Booklet Run', 'in_production', 1500) RETURNING id`,
           [companyId, `JOB-AUTO-${Date.now()}`, custId]

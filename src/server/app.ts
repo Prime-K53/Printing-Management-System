@@ -42,6 +42,7 @@ import { createDocumentQrRoutes, renderPublicVerifyPageHandler } from './routes/
 import { createCustomerRoutes } from './routes/customerRoutes.ts';
 import { createTwoFactorRoutes } from './routes/twoFactorRoutes.ts';
 import { createDeliveryRoutes } from './routes/deliveryRoutes.ts';
+import { createSyncRoutes } from './routes/syncRoutes.ts';
 import { createLeaveRoutes } from './routes/leaveRoutes.ts';
 import { createCommunicationsRoutes } from './routes/communicationsRoutes.ts';
 import { createBiRoutes } from './routes/biRoutes.ts';
@@ -177,6 +178,7 @@ export function createApiExpressApp(db: ServerDatabase): Express {
   app.use('/api', createCustomerRoutes(db));
   app.use('/api', createTwoFactorRoutes(db));
   app.use('/api', createDeliveryRoutes(db));
+  app.use('/api', createSyncRoutes(db));
   app.use('/api', createLeaveRoutes(db));
   app.use('/api', createBiRoutes(db));
   app.use('/api', createAdminRoutes(db));

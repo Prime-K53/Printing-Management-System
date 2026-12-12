@@ -1,7 +1,6 @@
 import React, { useRef } from 'react';
 import {
   Building2,
-  ChevronDown,
   CircleHelp,
   Download,
   LogOut,
@@ -11,6 +10,7 @@ import {
   Settings,
   Shield,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { useAccounting } from '../../../context/AccountingContext';
 import { useAuth } from '../../../context/AuthContext';
@@ -81,17 +81,11 @@ export const UserProfileMenu: React.FC<UserProfileMenuProps> = ({
           }
         }}
       >
+        {/* Icon-only trigger: name/role stay in the aria-label + title above
+            and in the dropdown identity header, not on the bar itself. */}
         <span className="hdr-avatar" aria-hidden="true">
-          {userInitials}
+          <User className="h-4 w-4" aria-hidden="true" />
         </span>
-        <span className="hdr-user-copy" aria-hidden="true">
-          <span className="hdr-user-name">{userDisplayName}</span>
-          <span className="hdr-user-role">{role}</span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className={`hdr-user-chevron${open ? ' is-open' : ''}`}
-        />
       </button>
 
       <DropdownPanel

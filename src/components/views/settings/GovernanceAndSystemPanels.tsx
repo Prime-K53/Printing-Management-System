@@ -1521,7 +1521,7 @@ export const GovernanceAndSystemPanels: React.FC<SettingsPanelProps> = ({
         </div>
       </SectionCard>
 
-      <HealthDashboard />
+      <HealthDashboard embedded />
     </div>
   );
 };

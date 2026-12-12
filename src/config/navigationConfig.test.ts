@@ -66,11 +66,24 @@ describe('navigationConfig', () => {
     expect(resolveHubForView('smart-operations')?.hub.id).toBe('hub-operations');
     expect(resolveHubForView('health')?.hub.id).toBe('hub-administration');
 
-    // Tab-scoped views route to their logical hub
-    const poMatch = resolveHubForView('bills', { tab: 'purchaseOrders' });
+    // Standalone purchasing modules resolve to Purchasing & Suppliers hub
+    const poMatch = resolveHubForView('purchase-orders');
     expect(poMatch?.hub.id).toBe('hub-purchasing-suppliers');
     expect(poMatch?.module?.id).toBe('purchase-orders');
 
+    for (const viewId of [
+      'auto-replenish',
+      'requisitions',
+      'goods-receipts',
+      'bill-payments',
+      'vendor-credits',
+    ]) {
+      const match = resolveHubForView(viewId);
+      expect(match?.hub.id).toBe('hub-purchasing-suppliers');
+      expect(match?.module?.id).toBe(viewId);
+    }
+
+    // Tab-scoped views route to their logical hub
     const expMatch = resolveHubForView('finance-controls', { tab: 'expenses' });
     expect(expMatch?.hub.id).toBe('hub-purchasing-suppliers');
     expect(expMatch?.module?.id).toBe('expenses');

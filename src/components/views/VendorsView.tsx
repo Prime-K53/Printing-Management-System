@@ -901,20 +901,20 @@ export const VendorsView: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="data-table">
-                  <thead>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                     <tr>
-                      <th>Code</th>
-                      <th>Supplier / Company</th>
-                      <th>Category</th>
-                      <th>Email &amp; Phone</th>
-                      <th>Terms</th>
-                      <th>Status</th>
-                      <th className="numeric-cell">Balance Due</th>
-                      <th className="text-right">Profile</th>
+                      <th className="px-4 py-3">Code</th>
+                      <th className="px-4 py-3">Supplier / Company</th>
+                      <th className="px-4 py-3">Category</th>
+                      <th className="px-4 py-3">Email &amp; Phone</th>
+                      <th className="px-4 py-3">Terms</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 numeric-cell">Balance Due</th>
+                      <th className="px-4 py-3 text-right">Profile</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                     {pagedVendors.map(v => {
                       const meta = STATUS_META[(v.status || 'active') as VendorStatus] || STATUS_META.active;
                       const stats = billCountsByVendor.get(v.id);
@@ -933,12 +933,12 @@ export const VendorsView: React.FC = () => {
                               openVendorProfile(v.id);
                             }
                           }}
-                          className="cursor-pointer focus:outline-none focus:bg-brand-50/70 dark:focus:bg-brand-500/10"
+                          className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50 focus:outline-none focus:bg-brand-50/70 dark:focus:bg-brand-500/10"
                         >
-                          <td className="font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {v.vendorCode}
                           </td>
-                          <td>
+                          <td className="px-4 py-3 font-sans">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-2xs font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
                                 {initialsFor(v.companyName)}
@@ -959,10 +959,10 @@ export const VendorsView: React.FC = () => {
                               </div>
                             </div>
                           </td>
-                          <td className="capitalize text-xs text-slate-600 dark:text-slate-300">
+                          <td className="px-4 py-3 font-sans capitalize text-xs text-slate-600 dark:text-slate-300">
                             {v.vendorCategory || 'Goods'}
                           </td>
-                          <td>
+                          <td className="px-4 py-3 font-sans">
                             <div className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[210px]">
                               {v.email || '—'}
                             </div>
@@ -970,20 +970,20 @@ export const VendorsView: React.FC = () => {
                               <div className="text-2xs font-mono text-slate-500 dark:text-slate-400">{v.phone}</div>
                             )}
                           </td>
-                          <td className="font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {v.terms || 'Net 30'}
                           </td>
-                          <td>
+                          <td className="px-4 py-3 font-sans">
                             <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
                           </td>
                           <td
-                            className={`numeric-cell font-mono font-bold ${
+                            className={`px-4 py-3 numeric-cell font-mono font-bold tabular-nums ${
                               v.balance > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
                             {formatCurrency(v.balance, v.currencyCode || currency)}
                           </td>
-                          <td className="text-right">
+                          <td className="px-4 py-3 text-right font-sans">
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 dark:text-brand-300">
                               Open <ChevronRight className="h-3.5 w-3.5" />
                             </span>
@@ -1877,23 +1877,23 @@ export const VendorsView: React.FC = () => {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="data-table">
-                    <thead>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                       <tr>
-                        <th>Bill #</th>
-                        <th className="numeric-cell">Total</th>
-                        <th className="numeric-cell">Paid</th>
-                        <th className="numeric-cell">Balance Due</th>
-                        <th>Date</th>
-                        <th>Due Date</th>
-                        <th className="text-center">Payment Status</th>
-                        <th className="text-right">Actions</th>
+                        <th className="px-4 py-3">Bill #</th>
+                        <th className="px-4 py-3 numeric-cell">Total</th>
+                        <th className="px-4 py-3 numeric-cell">Paid</th>
+                        <th className="px-4 py-3 numeric-cell">Balance Due</th>
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Due Date</th>
+                        <th className="px-4 py-3 text-center">Payment Status</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                       {pagedDetailBills.length === 0 ? (
                         <tr>
-                          <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
+                          <td colSpan={8} className="px-4 py-10 text-center text-slate-500 font-sans">
                             {detailTab === 'open'
                               ? 'No open bills outstanding for this supplier.'
                               : 'No bills recorded for this supplier.'}
@@ -1903,8 +1903,8 @@ export const VendorsView: React.FC = () => {
                         pagedDetailBills.map(b => {
                           const pStatus = billPaymentTone(b, todayStr);
                           return (
-                            <tr key={b.id}>
-                              <td>
+                            <tr key={b.id} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                              <td className="px-4 py-3 whitespace-nowrap">
                                 <RecordNumberLink
                                   number={b.billNumber}
                                   showIcon
@@ -1915,21 +1915,21 @@ export const VendorsView: React.FC = () => {
                                   }}
                                 />
                               </td>
-                              <td className="numeric-cell font-mono font-bold tabular-nums">
+                              <td className="px-4 py-3 numeric-cell font-mono font-bold tabular-nums">
                                 {formatCurrency(b.total, vendorCurrency)}
                               </td>
-                              <td className="numeric-cell font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              <td className="px-4 py-3 numeric-cell font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
                                 {formatCurrency(b.amountPaid, vendorCurrency)}
                               </td>
-                              <td className="numeric-cell font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                              <td className="px-4 py-3 numeric-cell font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
                                 {formatCurrency(b.balanceDue, vendorCurrency)}
                               </td>
-                              <td className="font-mono text-xs text-slate-500 whitespace-nowrap">{b.billDate}</td>
-                              <td className="font-mono text-xs text-slate-500 whitespace-nowrap">{b.dueDate}</td>
-                              <td className="text-center">
+                              <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">{b.billDate}</td>
+                              <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">{b.dueDate}</td>
+                              <td className="px-4 py-3 text-center font-sans">
                                 <StatusBadge tone={pStatus.tone}>{pStatus.label}</StatusBadge>
                               </td>
-                              <td className="text-right">{renderVendorBillActions(b)}</td>
+                              <td className="px-4 py-3 text-right font-sans">{renderVendorBillActions(b)}</td>
                             </tr>
                           );
                         })
@@ -1994,53 +1994,55 @@ export const VendorsView: React.FC = () => {
                   </span>
                   <span>As of {profile?.asOfDate || '—'}</span>
                 </div>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-white/[0.08]">
-                  <table className="data-table font-mono">
-                    <thead>
-                      <tr>
-                        <th>Bill #</th>
-                        <th>Bill Date</th>
-                        <th>Due Date</th>
-                        <th className="numeric-cell">Days Past Due</th>
-                        <th className="numeric-cell">Original</th>
-                        <th className="numeric-cell">Credits/Pmts</th>
-                        <th className="numeric-cell">Open</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(profile?.aging.bills || []).length === 0 ? (
+                <div className="surface overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                         <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-slate-400 font-sans">
-                            No aged AP for this supplier.
-                          </td>
+                          <th className="px-4 py-3">Bill #</th>
+                          <th className="px-4 py-3">Bill Date</th>
+                          <th className="px-4 py-3">Due Date</th>
+                          <th className="px-4 py-3 numeric-cell">Days Past Due</th>
+                          <th className="px-4 py-3 numeric-cell">Original</th>
+                          <th className="px-4 py-3 numeric-cell">Credits/Pmts</th>
+                          <th className="px-4 py-3 numeric-cell">Open</th>
                         </tr>
-                      ) : (
-                        profile!.aging.bills.map(b => (
-                          <tr key={b.billId}>
-                            <td>
-                              <RecordNumberLink
-                                number={b.billNumber}
-                                showIcon
-                                title={`Open & highlight ${b.billNumber} in Bills`}
-                                onClick={() => {
-                                  openBillRecord({ billId: b.billId, billNumber: b.billNumber, tab: 'bills' });
-                                  setCurrentView('bills');
-                                }}
-                              />
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                        {(profile?.aging.bills || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={7} className="px-4 py-10 text-center text-slate-500 font-sans">
+                              No aged AP for this supplier.
                             </td>
-                            <td className="text-slate-500">{b.billDate}</td>
-                            <td className="text-slate-500">{b.dueDate}</td>
-                            <td className="numeric-cell">{b.daysPastDue}</td>
-                            <td className="numeric-cell">{money(b.originalBalance)}</td>
-                            <td className="numeric-cell text-emerald-600">
-                              {b.appliedUnapplied > 0 ? `-${money(b.appliedUnapplied)}` : '—'}
-                            </td>
-                            <td className="numeric-cell font-bold text-rose-600">{money(b.balanceDue)}</td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                        ) : (
+                          profile!.aging.bills.map(b => (
+                            <tr key={b.billId} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                <RecordNumberLink
+                                  number={b.billNumber}
+                                  showIcon
+                                  title={`Open & highlight ${b.billNumber} in Bills`}
+                                  onClick={() => {
+                                    openBillRecord({ billId: b.billId, billNumber: b.billNumber, tab: 'bills' });
+                                    setCurrentView('bills');
+                                  }}
+                                />
+                              </td>
+                              <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{b.billDate}</td>
+                              <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{b.dueDate}</td>
+                              <td className="px-4 py-3 numeric-cell tabular-nums">{b.daysPastDue}</td>
+                              <td className="px-4 py-3 numeric-cell tabular-nums">{money(b.originalBalance)}</td>
+                              <td className="px-4 py-3 numeric-cell tabular-nums text-emerald-600 dark:text-emerald-400">
+                                {b.appliedUnapplied > 0 ? `-${money(b.appliedUnapplied)}` : '—'}
+                              </td>
+                              <td className="px-4 py-3 numeric-cell tabular-nums font-bold text-rose-600 dark:text-rose-400">{money(b.balanceDue)}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
@@ -2161,51 +2163,53 @@ export const VendorsView: React.FC = () => {
                 </div>
               </div>
               <div className="surface overflow-hidden">
-                <table className="data-table font-mono">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Type</th>
-                      <th>Doc #</th>
-                      <th className="numeric-cell">Bills</th>
-                      <th className="numeric-cell">Payments/Credits</th>
-                      <th className="numeric-cell">Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(statementData.lines || []).map((l: any, idx: number) => (
-                      <tr key={idx}>
-                        <td>{l.date}</td>
-                        <td className="font-sans">{l.type}</td>
-                        <td>
-                          <RecordNumberLink
-                            number={l.number}
-                            showIcon
-                            title={`Open & highlight ${l.number}`}
-                            onClick={() => {
-                              setStatementData(null);
-                              navigateByRecordReference({
-                                number: l.number,
-                                recordId: l.recordId,
-                                recordType: l.recordType || l.type,
-                                setCurrentView,
-                              });
-                            }}
-                          />
-                        </td>
-                        <td className="numeric-cell">
-                          {l.charge > 0 ? formatCurrency(l.charge, statementData.currencyCode || currency) : '—'}
-                        </td>
-                        <td className="numeric-cell text-emerald-600 dark:text-emerald-400">
-                          {l.credit > 0 ? `-${formatCurrency(l.credit, statementData.currencyCode || currency)}` : '—'}
-                        </td>
-                        <td className="numeric-cell font-bold">
-                          {formatCurrency(l.runningBalance, statementData.currencyCode || currency)}
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
+                      <tr>
+                        <th className="px-4 py-3">Date</th>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Doc #</th>
+                        <th className="px-4 py-3 numeric-cell">Bills</th>
+                        <th className="px-4 py-3 numeric-cell">Payments/Credits</th>
+                        <th className="px-4 py-3 numeric-cell">Balance</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                      {(statementData.lines || []).map((l: any, idx: number) => (
+                        <tr key={idx} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                          <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{l.date}</td>
+                          <td className="px-4 py-3 font-sans font-semibold text-slate-900 dark:text-white">{l.type}</td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <RecordNumberLink
+                              number={l.number}
+                              showIcon
+                              title={`Open & highlight ${l.number}`}
+                              onClick={() => {
+                                setStatementData(null);
+                                navigateByRecordReference({
+                                  number: l.number,
+                                  recordId: l.recordId,
+                                  recordType: l.recordType || l.type,
+                                  setCurrentView,
+                                });
+                              }}
+                            />
+                          </td>
+                          <td className="px-4 py-3 numeric-cell tabular-nums">
+                            {l.charge > 0 ? formatCurrency(l.charge, statementData.currencyCode || currency) : '—'}
+                          </td>
+                          <td className="px-4 py-3 numeric-cell tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {l.credit > 0 ? `-${formatCurrency(l.credit, statementData.currencyCode || currency)}` : '—'}
+                          </td>
+                          <td className="px-4 py-3 numeric-cell tabular-nums font-bold">
+                            {formatCurrency(l.runningBalance, statementData.currencyCode || currency)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
               {statementData.aging && (
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
