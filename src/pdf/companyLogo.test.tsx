@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import React from 'react';
 import fs from 'node:fs';
 import path from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { pdf, Font } from '@react-pdf/renderer';
 import type { CompanyConfig } from './stubs/types';
 import type { DocType } from './stubs/stores/documentStore';
@@ -276,6 +277,38 @@ describe('Uploaded company logo reaches every document', () => {
       ]);
       expect(withoutLogo.subarray(0, 5).toString('ascii')).toBe('%PDF-');
       expect(withLogo.length).toBeLessThan(withoutLogo.length + LOGO_DELTA_MIN);
+    },
+    180_000
+  );
+
+  it(
+    'RECEIPT company name font size matches the document title (long name + logo)',
+    async () => {
+      const buf = await renderPrime('RECEIPT', configWithLogo());
+      // Inflate every FlateDecode stream and collect `Tf` font-size operators.
+      let content = '';
+      let idx = 0;
+      while (true) {
+        const start = buf.indexOf('stream', idx);
+        if (start < 0) break;
+        let dataStart = start + 'stream'.length;
+        if (buf[dataStart] === 13) dataStart++;
+        if (buf[dataStart] === 10) dataStart++;
+        const end = buf.indexOf('endstream', dataStart);
+        if (end < 0) break;
+        try {
+          content += inflateSync(buf.subarray(dataStart, end)).toString('latin1') + '\n';
+        } catch {
+          // Font/image streams either fail or inflate to noise — harmless here.
+        }
+        idx = end + 'endstream'.length;
+      }
+      const sizes = Array.from(content.matchAll(/\/\S+ ([\d.]+) Tf/g)).map((m) => parseFloat(m[1]));
+      // Title is 20pt at the default scale; the company name must render at
+      // 20pt too — i.e. at least two distinct 20pt text runs in the header.
+      // (Before the fix, the long logo-guttered name shrank to ~15pt, leaving
+      // the title as the only 20pt run.)
+      expect(sizes.filter((s) => s === 20).length).toBeGreaterThanOrEqual(2);
     },
     180_000
   );

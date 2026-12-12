@@ -64,3 +64,43 @@ describe('POS receipt preview mapping', () => {
     expect(result.error).toContain('Cashier name');
   });
 });
+
+const makeReceiptPreviewModel = (
+  overrides: Partial<DocumentPreviewModel> = {}
+): DocumentPreviewModel => ({
+  kind: 'payment_receipt',
+  id: 7,
+  backendId: 7,
+  title: 'PAYMENT RECEIPT',
+  documentNumber: 'PMT-007',
+  status: 'posted',
+  documentDate: '2026-06-01',
+  currencyCode: 'MWK',
+  company: { name: 'Prime Printing', currency: 'K' },
+  counterparty: { roleLabel: 'Received From', name: 'St. Mary School' },
+  lines: [],
+  totals: { subtotal: 1000, taxAmount: 0, total: 1000, amountPaid: 1000, balanceDue: 0 },
+  ...overrides,
+});
+
+describe('payment receipt preview mapping', () => {
+  it('carries applied invoice numbers through (deduped) for the Reference row', () => {
+    const mapped = mapPreviewModelToPrimeDoc(
+      makeReceiptPreviewModel({ appliedInvoices: ['INV-1', 'INV-2', 'INV-1'] })
+    );
+    expect(mapped?.type).toBe('RECEIPT');
+    expect((mapped?.data as any).appliedInvoices).toEqual(['INV-1', 'INV-2']);
+  });
+
+  it('falls back to invoice numbers parsed from allocation line descriptions', () => {
+    const mapped = mapPreviewModelToPrimeDoc(
+      makeReceiptPreviewModel({
+        lines: [
+          { description: 'Payment applied to Invoice INV-9 (dated 2026-01-01)', quantity: 1, rate: 400, amount: 400 },
+          { description: 'Payment applied to Invoice INV-10 (dated 2026-02-01)', quantity: 1, rate: 600, amount: 600 },
+        ],
+      })
+    );
+    expect((mapped?.data as any).appliedInvoices).toEqual(['INV-9', 'INV-10']);
+  });
+});

@@ -6,7 +6,7 @@ import { complianceApi, ComplianceCustomerStatement, ComplianceVendor1099Row } f
 import { commercialApi, ApiCustomer } from '../../services/commercialApi';
 import { navigateByRecordReference } from '../../services/recordNavigation';
 import { RecordNumberLink } from '../common/RecordNumberLink';
-import { FileText, Printer } from 'lucide-react';
+import { FileText, Printer, Search } from 'lucide-react';
 
 /**
  * Compliance & self-service center: customer statements (AR statement of
@@ -63,6 +63,8 @@ export const ComplianceView: React.FC = () => {
 
   const [detail, setDetail] = useState<ComplianceCustomerStatement | null>(null);
   const [vendor1099, setVendor1099] = useState<ComplianceVendor1099Row[] | null>(null);
+  const [vendorSearch, setVendorSearch] = useState('');
+  const [vendorSort, setVendorSort] = useState<'total_desc' | 'total_asc' | 'name_asc' | 'payments_desc'>('total_desc');
 
   const loadVendor1099 = useCallback(async () => {
     setVendor1099Loading(true);
@@ -118,6 +120,19 @@ export const ComplianceView: React.FC = () => {
       `Statement — ${detail.customerName}`
     );
   };
+
+  const filteredVendors = (vendor1099 || [])
+    .filter(v => {
+      const q = vendorSearch.trim().toLowerCase();
+      if (!q) return true;
+      return [v.companyName, v.tin].some(x => String(x || '').toLowerCase().includes(q));
+    })
+    .sort((a, b) => {
+      if (vendorSort === 'total_asc') return Number(a.totalPaid || 0) - Number(b.totalPaid || 0);
+      if (vendorSort === 'name_asc') return String(a.companyName || '').localeCompare(String(b.companyName || ''));
+      if (vendorSort === 'payments_desc') return Number(b.paymentCount || 0) - Number(a.paymentCount || 0);
+      return Number(b.totalPaid || 0) - Number(a.totalPaid || 0);
+    });
 
   return (
     <PageShell>
@@ -199,24 +214,24 @@ export const ComplianceView: React.FC = () => {
                 <span className="font-mono font-semibold text-slate-900 dark:text-white">{formatCurrency(Number(detail.totalCredits), currency)}</span>
               </div>
             </div>
-            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-white/10">
-              <table className="data-table">
-                <thead>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                   <tr>
-                    <th>Date</th>
-                    <th>Type</th>
-                    <th>Reference</th>
-                    <th className="numeric-cell">Debit</th>
-                    <th className="numeric-cell">Credit</th>
-                    <th className="numeric-cell">Balance</th>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3">Reference</th>
+                    <th className="px-4 py-3 numeric-cell">Debit</th>
+                    <th className="px-4 py-3 numeric-cell">Credit</th>
+                    <th className="px-4 py-3 numeric-cell">Balance</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                   {detail.lines.map((l, i) => (
-                    <tr key={i}>
-                      <td className="whitespace-nowrap">{l.date}</td>
-                      <td className="text-slate-500 dark:text-slate-400">{l.type}</td>
-                      <td className="font-mono">
+                    <tr key={i} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                      <td className="px-4 py-3 whitespace-nowrap">{l.date}</td>
+                      <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{l.type}</td>
+                      <td className="px-4 py-3 font-mono">
                         <RecordNumberLink
                           number={l.reference}
                           showIcon
@@ -231,15 +246,15 @@ export const ComplianceView: React.FC = () => {
                           }
                         />
                       </td>
-                      <td className="numeric-cell font-mono">{l.debit ? formatCurrency(l.debit, currency) : ''}</td>
-                      <td className="numeric-cell font-mono">{l.credit ? formatCurrency(l.credit, currency) : ''}</td>
-                      <td className="numeric-cell font-mono font-semibold">{formatCurrency(l.runningBalance, currency)}</td>
+                      <td className="px-4 py-3 numeric-cell font-mono">{l.debit ? formatCurrency(l.debit, currency) : ''}</td>
+                      <td className="px-4 py-3 numeric-cell font-mono">{l.credit ? formatCurrency(l.credit, currency) : ''}</td>
+                      <td className="px-4 py-3 numeric-cell font-mono font-semibold">{formatCurrency(l.runningBalance, currency)}</td>
                     </tr>
                   ))}
                   <tr className="bg-slate-50/70 font-bold dark:bg-white/[0.03]">
-                    <td colSpan={4}>Balance</td>
-                    <td className="numeric-cell font-mono"></td>
-                    <td className="numeric-cell font-mono">{formatCurrency(detail.closingBalance, currency)}</td>
+                    <td colSpan={4} className="px-4 py-3">Balance</td>
+                    <td className="px-4 py-3 numeric-cell font-mono"></td>
+                    <td className="px-4 py-3 numeric-cell font-mono">{formatCurrency(detail.closingBalance, currency)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -275,32 +290,59 @@ export const ComplianceView: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-white/10">
-          <table className="data-table">
-            <thead>
+        <div className="flex flex-nowrap items-center gap-2">
+          <div className="relative w-64 min-w-44">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <input
+              type="text"
+              value={vendorSearch}
+              onChange={e => setVendorSearch(e.target.value)}
+              placeholder="Search vendor or TIN..."
+              aria-label="Search vendors"
+              className="app-input pl-8"
+            />
+          </div>
+          <div className="w-44 min-w-28">
+            <select
+              aria-label="Sort vendors"
+              value={vendorSort}
+              onChange={e => setVendorSort(e.target.value as typeof vendorSort)}
+              className="app-input"
+            >
+              <option value="total_desc">Total Paid (High–Low)</option>
+              <option value="total_asc">Total Paid (Low–High)</option>
+              <option value="name_asc">Vendor (A–Z)</option>
+              <option value="payments_desc">Payments (High–Low)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
               <tr>
-                <th>Vendor</th>
-                <th className="numeric-cell">Payments</th>
-                <th className="numeric-cell">TIN</th>
-                <th className="numeric-cell">Total Paid</th>
-                <th className="text-center">1099-Eligible</th>
+                <th className="px-4 py-3">Vendor</th>
+                <th className="px-4 py-3 numeric-cell">Payments</th>
+                <th className="px-4 py-3 numeric-cell">TIN</th>
+                <th className="px-4 py-3 numeric-cell">Total Paid</th>
+                <th className="px-4 py-3 text-center">1099-Eligible</th>
               </tr>
             </thead>
-            <tbody>
-              {!vendor1099 || vendor1099.length === 0 ? (
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+              {filteredVendors.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-slate-400">
-                    No vendors in this year.
+                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500 font-sans">
+                    {!vendor1099 || vendor1099.length === 0 ? 'No vendors in this year.' : 'No vendors match your search.'}
                   </td>
                 </tr>
               ) : (
-                vendor1099.map(v => (
-                  <tr key={v.vendorId}>
-                    <td className="font-medium">{v.companyName}</td>
-                    <td className="numeric-cell font-mono">{v.paymentCount}</td>
-                    <td className="numeric-cell font-mono">{v.tin || '—'}</td>
-                    <td className="numeric-cell font-mono font-semibold">{formatCurrency(v.totalPaid, currency)}</td>
-                    <td className="text-center">
+                filteredVendors.map(v => (
+                  <tr key={v.vendorId} className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50">
+                    <td className="px-4 py-3 font-medium">{v.companyName}</td>
+                    <td className="px-4 py-3 numeric-cell font-mono">{v.paymentCount}</td>
+                    <td className="px-4 py-3 numeric-cell font-mono">{v.tin || '—'}</td>
+                    <td className="px-4 py-3 numeric-cell font-mono font-semibold">{formatCurrency(v.totalPaid, currency)}</td>
+                    <td className="px-4 py-3 text-center">
                       <StatusBadge tone={v.is1099Eligible ? 'success' : 'neutral'}>
                         {v.is1099Eligible ? 'Yes' : 'No'}
                       </StatusBadge>
@@ -312,11 +354,11 @@ export const ComplianceView: React.FC = () => {
             {vendor1099 && vendor1099.length > 0 && (
               <tfoot className="bg-slate-50/70 font-bold dark:bg-white/[0.03]">
                 <tr>
-                  <td className="px-2.5 py-2">Total</td>
-                  <td className="numeric-cell px-2.5 py-2"></td>
-                  <td className="numeric-cell px-2.5 py-2"></td>
-                  <td className="numeric-cell px-2.5 py-2 font-mono">{formatCurrency(vendor1099.reduce((s, v) => s + v.totalPaid, 0), currency)}</td>
-                  <td className="numeric-cell px-2.5 py-2"></td>
+                  <td className="px-4 py-3">Total</td>
+                  <td className="numeric-cell px-4 py-3"></td>
+                  <td className="numeric-cell px-4 py-3"></td>
+                  <td className="numeric-cell px-4 py-3 font-mono">{formatCurrency(vendor1099.reduce((s, v) => s + v.totalPaid, 0), currency)}</td>
+                  <td className="numeric-cell px-4 py-3"></td>
                 </tr>
               </tfoot>
             )}

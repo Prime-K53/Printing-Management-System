@@ -36,6 +36,11 @@ export const resolveReceiptPaymentBadge = (
 
   const status = String(input?.paymentStatus || input?.status || '').trim().toUpperCase();
 
+  // Customer payment records post as POSTED; on the receipt document a
+  // posted payment reads as RECEIVED (green), never the raw ledger status.
+  if (status === 'POSTED' || status === 'RECEIVED') {
+    return { label: 'RECEIVED', tone: TONE.paid };
+  }
   if (status === 'PAID' || status === 'SETTLED') {
     return { label: 'PAID', tone: TONE.paid };
   }

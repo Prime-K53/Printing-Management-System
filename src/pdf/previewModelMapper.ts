@@ -152,7 +152,18 @@ export function mapPreviewModelToPrimeDoc(doc: DocumentPreviewModel): {
     amountPaid: totals.amountPaid ?? 0,
     amountReceived: totalAmount,
     balanceDue: totals.balanceDue,
-    appliedInvoices: [],
+    appliedInvoices:
+      type === 'RECEIPT'
+        ? doc.appliedInvoices?.length
+          ? [...new Set(doc.appliedInvoices)]
+          : [
+              ...new Set(
+                items
+                  .map(l => /Invoice\s+(\S+)\s+\(dated/.exec(l.desc)?.[1])
+                  .filter((v): v is string => Boolean(v)),
+              ),
+            ]
+        : [],
     currentBalance: totals.balanceDue ?? 0,
     notes: doc.notes,
     instructions: doc.notes || doc.title || 'Work Order',

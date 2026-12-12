@@ -167,6 +167,7 @@ export interface DocumentPreviewModel {
     grossProfit?: number;
   };
   journalEntryNumber?: string | null;
+  appliedInvoices?: string[];
   notes?: string;
   contractMeta?: {
     contractTitle: string;

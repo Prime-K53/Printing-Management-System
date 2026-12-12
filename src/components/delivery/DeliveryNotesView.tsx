@@ -60,6 +60,7 @@ export const DeliveryNotesView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'number_asc' | 'customer_asc'>('date_desc');
   const [selectedNoteId, setSelectedNoteId] = useState<number | null>(null);
   const [workspaceRefresh, setWorkspaceRefresh] = useState(0);
   const lastRowClickRef = useRef<{ id: number; at: number }>({ id: 0, at: 0 });
@@ -291,6 +292,11 @@ export const DeliveryNotesView: React.FC = () => {
       .join(' ')
       .toLowerCase();
     return haystack.includes(normalizedQuery);
+  }).sort((a, b) => {
+    if (sortBy === 'date_asc') return String(a.dispatchDate || '').localeCompare(String(b.dispatchDate || ''));
+    if (sortBy === 'number_asc') return String(a.deliveryNumber || '').localeCompare(String(b.deliveryNumber || ''));
+    if (sortBy === 'customer_asc') return getCustomerName(a.customerId).localeCompare(getCustomerName(b.customerId));
+    return String(b.dispatchDate || '').localeCompare(String(a.dispatchDate || ''));
   });
 
   const renderStatusBadge = (status: string) => {
@@ -523,8 +529,9 @@ export const DeliveryNotesView: React.FC = () => {
       </div>
 
       {/* Filter Tabs & Search */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium w-fit">
+      <div className="surface overflow-hidden">
+        <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+        <div className="flex flex-nowrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs font-medium w-fit shrink-0">
           {[
             { id: 'all', label: `All (${notes.length})` },
             { id: 'prepared', label: `Prepared (${preparedCount})` },
@@ -546,7 +553,8 @@ export const DeliveryNotesView: React.FC = () => {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-72">
+        <div className="flex min-w-0 flex-nowrap items-center gap-2">
+        <div className="relative w-64 min-w-44">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
@@ -567,13 +575,25 @@ export const DeliveryNotesView: React.FC = () => {
             </button>
           )}
         </div>
-      </div>
+        <div className="w-40 min-w-28">
+          <select
+            aria-label="Sort delivery notes"
+            value={sortBy}
+            onChange={e => setSortBy(e.target.value as typeof sortBy)}
+            className="app-input"
+          >
+            <option value="date_desc">Dispatch Date (Newest)</option>
+            <option value="date_asc">Dispatch Date (Oldest)</option>
+            <option value="number_asc">DN # (A–Z)</option>
+            <option value="customer_asc">Customer (A–Z)</option>
+          </select>
+        </div>
+        </div>
+        </div>
 
-      {/* Delivery Notes Table */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
               <tr>
                 <th className="px-4 py-3">DN Number</th>
                 <th className="px-4 py-3">Customer</th>
@@ -584,10 +604,10 @@ export const DeliveryNotesView: React.FC = () => {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
               {filteredNotes.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500 font-sans">
                     No delivery notes found matching current filters.
                   </td>
                 </tr>
@@ -596,7 +616,7 @@ export const DeliveryNotesView: React.FC = () => {
                   <tr
                     key={note.id}
                     onClick={() => openNoteWorkspace(note.id)}
-                    className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50"
                   >
                     <td className="px-4 py-3 font-mono font-bold text-blue-600 dark:text-blue-400">
                       <div>{note.deliveryNumber}</div>

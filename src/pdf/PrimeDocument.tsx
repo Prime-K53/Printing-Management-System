@@ -673,6 +673,7 @@ const CancelledWatermark = ({
 };
 
 import { StatementSummaryTemplate } from "./StatementSummaryTemplate.tsx";
+import { VerificationFooterBox } from "./VerificationFooter.tsx";
 import { PortalCopyWatermark } from "./PortalCopyWatermark.tsx";
 
 interface DocProps {
@@ -721,6 +722,7 @@ const SecurityFooter = ({
   companyName,
   legalFooterLine1,
   legalFooterLine2,
+  companyPhone,
   fontScale = 1,
   // Presentation only: when true the footer flows with the content (rendered
   // once, after the final block) instead of repeating on every page.
@@ -732,155 +734,32 @@ const SecurityFooter = ({
   companyName: string;
   legalFooterLine1: string;
   legalFooterLine2: string;
+  companyPhone?: string;
   fontScale?: number;
   flowing?: boolean;
   colorMode?: PrimeColorMode;
 }) => {
   const mode: PrimeColorMode = colorMode ?? "brand";
-  // Verification QR is printed large enough to scan reliably from paper or
-  // screen, and matches every other document's QR (see VERIFICATION_QR_SIZE).
-  const footerQrSize = VERIFICATION_QR_SIZE;
   const qrCodeDataUrl = resolvePdfQrCodeSource(
     String(data?.securityQrCodeDataUrl || "").trim(),
   );
 
-  // Document Authentication & Verification block: digitally-generated line
-  // (kept tick circle), official body copy, vertical divider, QR, bottom
-  // rule. The "DOCUMENT AUTHENTICATION & VERIFICATION" title/shield block
-  // and the "SCAN TO VERIFY" pill were removed per product direction — the
-  // QR code itself (which encodes the verification URL) is unchanged.
-  // Icons are drawn with Views (no icon font) so standard PDF fonts render
-  // identically everywhere. Bullet (•) is WinAnsi-safe.
-  const displayCompany = String(companyName || "").trim() || "Prime Printing";
-  const shortCompany =
-    displayCompany.replace(/\s+(Service|Services)$/i, "").trim() ||
-    displayCompany;
+  // Compact verification box (see VerificationFooterBox): the QR code itself
+  // (which encodes the full signed verification URL) is unchanged.
   const isUnverifiableDraft =
     String(data?.qrSecurityStatus || "").trim() === "UNVERIFIABLE_OFFLINE_DRAFT" ||
     !String(data?.verificationToken || "").trim();
 
-  const subRow = (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        marginTop: 4,
-        gap: 4,
-      }}
-    >
-      <View
-        style={{
-          width: 12,
-          height: 12,
-          borderRadius: 6,
-          backgroundColor: monoInk(mode, isUnverifiableDraft ? "#d97706" : "#10b981"),
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <View
-          style={{
-            width: 6,
-            height: 3.5,
-            borderLeftWidth: 1.2,
-            borderBottomWidth: 1.2,
-            borderColor: "#ffffff",
-            transform: "rotate(-45deg)",
-            marginTop: -1,
-          }}
-        />
-      </View>
-      <Text
-        style={{
-          fontSize: 8.5 * fontScale,
-          fontWeight: "bold",
-          color: monoText(mode, isUnverifiableDraft ? "#b45309" : "#2563eb"),
-        }}
-      >
-        {isUnverifiableDraft ? "Offline draft" : "Digitally generated"}
-      </Text>
-      <Text
-        style={{ fontSize: 8.5 * fontScale, color: monoText(mode, "#64748b") }}
-      >
-        •
-      </Text>
-      <Text
-        style={{
-          fontSize: 8.5 * fontScale,
-          fontWeight: "bold",
-          color: monoText(mode, isUnverifiableDraft ? "#b45309" : "#059669"),
-        }}
-      >
-        {isUnverifiableDraft
-          ? "Not machine-verifiable"
-          : "Verification available online"}
-      </Text>
-    </View>
-  );
-
-  const contactSuffix = String(legalFooterLine2 || "").trim();
-  const bodyCopy = (
-    <Text
-      style={{
-        marginTop: 6,
-        fontSize: 9 * fontScale,
-        color: "#000",
-        lineHeight: 1.45,
-      }}
-    >
-      {isUnverifiableDraft
-        ? `This is an unregistered offline draft preview for ${shortCompany}. It has not been issued a persistent verification token and cannot be verified online.`
-        : `This is an official ${shortCompany} document. It was electronically generated and is valid without a handwritten signature. Scan the QR code to verify the document's authenticity and confirm its current record.`}
-      {contactSuffix ? ` Contact: ${contactSuffix}` : ""}
-    </Text>
-  );
-
-  const qrColumn = (
-    <View style={{ width: footerQrSize + 18, alignItems: "center" }}>
-      <View style={{ alignItems: "center" }}>
-        {!!qrCodeDataUrl ? (
-          <Image
-            src={qrCodeDataUrl}
-            style={{ width: footerQrSize, height: footerQrSize }}
-          />
-        ) : (
-          <View
-            style={{
-              width: footerQrSize,
-              height: footerQrSize,
-              backgroundColor: monoFill(mode, "#f1f5f9"),
-            }}
-          />
-        )}
-      </View>
-    </View>
-  );
-
-  const contentRow = (
-    <View style={{ flexDirection: "row", gap: 10 }}>
-      <View style={{ flex: 1 }}>
-        {subRow}
-        {bodyCopy}
-      </View>
-      <View
-        style={{
-          width: 1,
-          backgroundColor: monoFill(mode, "#cbd5e1"),
-          alignSelf: "stretch",
-        }}
-      />
-      {qrColumn}
-    </View>
-  );
-
-  const bottomRule = (
-    <View
-      style={{
-        marginTop: 8,
-        height: 1,
-        backgroundColor: monoFill(mode, "#dbeafe"),
-        width: "100%",
-      }}
+  const snapshotPhone = resolveIssuerIdentity(null, data).phone;
+  const box = (
+    <VerificationFooterBox
+      companyName={companyName}
+      companyPhone={companyPhone || snapshotPhone}
+      documentHash={String(data?.documentHash || "").trim()}
+      qrDataUrl={qrCodeDataUrl}
+      fontScale={fontScale}
+      colorMode={mode}
+      unverifiableDraft={isUnverifiableDraft}
     />
   );
 
@@ -889,9 +768,6 @@ const SecurityFooter = ({
   const flowingStyle = {
     flexDirection: "column" as const,
     gap: 0,
-    borderTopWidth: 0.5,
-    borderColor: monoLine(mode, "#e2e8f0"),
-    paddingTop: 8,
     width: "100%" as const,
   };
 
@@ -901,9 +777,6 @@ const SecurityFooter = ({
     left: 40,
     right: 40,
     flexDirection: "column" as const,
-    borderTopWidth: 0.5,
-    borderColor: monoLine(mode, "#e2e8f0"),
-    paddingTop: 8,
   };
 
   return (
@@ -912,8 +785,7 @@ const SecurityFooter = ({
       fixed={!flowing}
       wrap={false}
     >
-      {contentRow}
-      {bottomRule}
+      {box}
     </View>
   );
 };
@@ -1190,6 +1062,7 @@ const CleanInvoiceTemplate = ({
             colorMode={mode}
             identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
             companyName={companyName}
+            showPageNumber={type !== "INVOICE"}
           />
         )}
         {/* Header */}
@@ -2064,7 +1937,9 @@ const CleanInvoiceTemplate = ({
           companyName={companyName}
           legalFooterLine1={legalFooterLine1}
           legalFooterLine2={legalFooterLine2}
+          companyPhone={formattedPhone || companyPhone}
           fontScale={fontScale}
+          flowing={paginatedClean}
         />
       </Page>
     </Document>
@@ -2375,6 +2250,7 @@ const ModernInvoiceTemplate = ({
             colorMode={mode}
             identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
             companyName={companyName}
+            showPageNumber={type !== "INVOICE"}
           />
         )}
 
@@ -3181,6 +3057,7 @@ const ModernInvoiceTemplate = ({
           companyName={companyName}
           legalFooterLine1={legalFooterLine1}
           legalFooterLine2={legalFooterLine2}
+          companyPhone={companyPhone}
           fontScale={fontScale}
           flowing
         />
@@ -3445,6 +3322,7 @@ const ProfessionalInvoiceTemplate = ({
             colorMode={mode}
             identity={paginationIdentity(type, dataAny, resolvedRecipientName || "")}
             companyName={companyName}
+            showPageNumber={type !== "INVOICE"}
           />
         )}
         {/* Top Row */}
@@ -4196,6 +4074,7 @@ const ProfessionalInvoiceTemplate = ({
                 templateSettings.showPaymentTerms,
               )}
               legalFooterLine2={buildFooterContactLine(config, dataAny)}
+              companyPhone={formattedPhone || companyPhone}
               fontScale={fontScale}
               flowing
             />
@@ -4709,28 +4588,17 @@ export const PrimeDocument = ({
     // is what was paid against the invoice(s).
     const receiptPaid =
       receiptAmountApplied > 0 ? receiptAmountApplied : receiptAmountReceived;
-    // Single-row company name: capped by the CONFIGURED Company Name Font Size
-    // plus a hard one-line clamp (maxLines + ellipsis are first-class layout
-    // props) so the identity line never wraps, however long the registered
-    // name is — and long names shrink further to fit the width budget. The
-    // text block keeps symmetric gutters for the pinned logo, so the name
-    // stays page-centered without ever sliding under the logo. Width budget
-    // assumes A4 content width (~515pt) and bold glyphs.
-    //
-    // The cap is the configured company-name size, NOT the document title size
-    // (receiptTitleFontSize, 20 * fontScale). Those are two independent
-    // settings; tying the identity line to the title size silently overrode
-    // the company's configured header size.
-    const receiptNameAvailWidth =
-      515 - (!!logo ? (templateSettings.logoWidth + 12) * 2 : 24);
+    // Company name sized to MATCH the document title exactly
+    // (receiptTitleFontSize, 20 * fontScale) — no width-fit shrink: a
+    // shrink-to-fit cap silently kept long names (with a logo gutter)
+    // below the title size at every setting. The hard one-line clamp
+    // (maxLines + ellipsis) at the render site still guarantees the
+    // identity line never wraps; overlong names ellipsize instead of
+    // shrinking. The text block keeps symmetric gutters for the pinned
+    // logo, so the name stays page-centered without sliding under it.
+    // (The configured Company Name Font Size setting does not apply here.)
     const receiptTitleFontSize = 20 * fontScale;
-    const receiptNameFontSize = Math.max(
-      8.5,
-      Math.min(
-        templateSettings.companyNameFontSize,
-        receiptNameAvailWidth / (Math.max(String(companyName).length, 1) * 0.6),
-      ),
-    );
+    const receiptNameFontSize = receiptTitleFontSize;
     const receiptNameGutter = !!logo ? templateSettings.logoWidth + 12 : 0;
     // ONE type scale for the whole receipt body. The acknowledgment line set
     // the reference size (12), so the company address, contact line, metadata
@@ -4980,9 +4848,6 @@ export const PrimeDocument = ({
               the two-column grid below carries the payment facts. */}
           <View style={{ marginBottom: 8 }}>
             {receiptCustomerNameRow()}
-            {resolvedRecipientAddress
-              ? receiptMetaRow("Address", resolvedRecipientAddress)
-              : null}
             {resolvedRecipientPhone
               ? receiptMetaRow("Contact No", resolvedRecipientPhone)
               : null}
@@ -9216,6 +9081,11 @@ export const PrimeDocument = ({
             colorMode={mode}
             identity={paginationId}
             companyName={companyName}
+            showPageNumber={
+              type !== "INVOICE" &&
+              type !== "ACCOUNT_STATEMENT" &&
+              type !== "ACCOUNT_STATEMENT_SUMMARY"
+            }
           />
         )}
         <View style={[s.headerSection, { marginBottom: 10 }]}>

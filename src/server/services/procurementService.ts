@@ -113,7 +113,7 @@ export async function createPurchaseRequisition(
   input: {
     reqDate?: string;
     neededByDate?: string | null;
-    demandSource?: 'manual' | 'reorder_level' | 'job_shortfall';
+    demandSource?: 'manual' | 'reorder_level' | 'job_shortfall' | 'auto_replenishment';
     sourceJobId?: number | null;
     submitImmediately?: boolean;
     notes?: string | null;
@@ -126,7 +126,7 @@ export async function createPurchaseRequisition(
   const reqDate = input.reqDate ? assertIsoDate(input.reqDate, 'reqDate') : todayIsoDate();
   const neededByDate = input.neededByDate ? assertIsoDate(input.neededByDate, 'neededByDate') : null;
   const demandSource = input.demandSource || 'manual';
-  if (!['manual', 'reorder_level', 'job_shortfall'].includes(demandSource)) {
+  if (!['manual', 'reorder_level', 'job_shortfall', 'auto_replenishment'].includes(demandSource)) {
     throw new AccountingError(400, `Invalid demandSource '${demandSource}'`);
   }
 
@@ -558,6 +558,9 @@ export async function convertRequisitionToPurchaseOrder(
     [companyId, requisitionId]
   );
 
+  const { syncReplenishmentForPurchaseOrder } = await import('./autoProcurementService.ts');
+  await syncReplenishmentForPurchaseOrder(tx, companyId, poId);
+
   await writeAuditLog(tx, {
     companyId,
     actorUserId: actor.userId,
@@ -628,6 +631,13 @@ export async function createSupplierBillFromPo(
   );
   if (poRes.rows.length === 0) throw new AccountingError(404, 'Purchase order not found');
   const po = poRes.rows[0];
+  if (po.status === 'draft') {
+    throw new AccountingError(
+      409,
+      `Purchase Order ${po.po_number} is still in draft status and requires approval before billing`,
+      'PO_DRAFT_REQUIRES_APPROVAL'
+    );
+  }
   if (po.status === 'cancelled') {
     throw new AccountingError(409, `Cannot bill cancelled Purchase Order ${po.po_number}`, 'PO_CANCELLED');
   }
@@ -1206,6 +1216,13 @@ export async function recordGoodsReceipt(
   );
   if (poRes.rows.length === 0) throw new AccountingError(404, 'Purchase order not found');
   const po = poRes.rows[0];
+  if (po.status === 'draft') {
+    throw new AccountingError(
+      409,
+      `Purchase order ${po.po_number} is in draft status and must be approved and released before receiving goods`,
+      'PO_DRAFT_REQUIRES_APPROVAL'
+    );
+  }
   if (['closed', 'cancelled'].includes(po.status)) {
     throw new AccountingError(
       409,
@@ -1533,6 +1550,9 @@ export async function recordGoodsReceipt(
       [companyId, poId]
     );
   }
+
+  const { syncReplenishmentForPurchaseOrder } = await import('./autoProcurementService.ts');
+  await syncReplenishmentForPurchaseOrder(tx, companyId, poId);
 
   await writeAuditLog(tx, {
     companyId,

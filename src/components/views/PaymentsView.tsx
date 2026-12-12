@@ -202,19 +202,7 @@ export const PaymentsView: React.FC = () => {
           <Loader2 className="h-4 w-4 animate-spin text-brand-600" /> Loading customer payments...
         </div>
       ) : (
-        <div className="space-y-3">
-          {canWrite && (
-            <div className="flex justify-end">
-              <Button
-                variant="emerald"
-                size="sm"
-                onClick={() => setIsReceivePaymentOpen(true)}
-                icon={<Plus className="w-3.5 h-3.5" />}
-              >
-                Record Payment
-              </Button>
-            </div>
-          )}
+        <>
           <CustomerPaymentsTable
             payments={payments}
             currency={currency}
@@ -224,6 +212,18 @@ export const PaymentsView: React.FC = () => {
             companyId={activeCompany?.id ?? null}
             canWrite={canWrite}
             highlightedId={highlightedId}
+            headerAction={
+              canWrite ? (
+                <Button
+                  variant="emerald"
+                  size="sm"
+                  onClick={() => setIsReceivePaymentOpen(true)}
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  Record Payment
+                </Button>
+              ) : undefined
+            }
             onPreview={id => void handleOpenPreview('payment_receipt', id)}
             onOpenWorkspace={id => void openReceiptWorkspace(id)}
             onOpenCustomer={() => setCurrentView('customers')}
@@ -234,7 +234,7 @@ export const PaymentsView: React.FC = () => {
             reload={loadPayments}
             notify={(m, t) => triggerShortcutNotice(m, t)}
           />
-        </div>
+        </>
       )}
     </PageShell>
   );

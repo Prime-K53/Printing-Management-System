@@ -8,6 +8,10 @@ import {
   Users,
   Target,
   ChevronDown,
+  Gauge,
+  Layers,
+  Award,
+  Sliders,
 } from 'lucide-react';
 import {
   biApi,
@@ -24,13 +28,46 @@ import {
 } from '../../services/v2Api';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatCurrency } from '../../utils/currency';
-import { InlineAlert, PageHeader, PageShell, Panel, StatCard, StatusBadge } from '../common/ui';
+import {
+  InlineAlert,
+  PageHeader,
+  PageShell,
+  Panel,
+  StatCard,
+  StatusBadge,
+  Tabs,
+  TabOption,
+} from '../common/ui';
+import { CashFlowForecastPanel } from './CashFlowForecastPanel';
+import { ProductionDemandPanel } from './ProductionDemandPanel';
+import { CustomerTrendsPanel } from './CustomerTrendsPanel';
+import { SupplierPerformancePanel } from './SupplierPerformancePanel';
+import { MachineEfficiencyPanel } from './MachineEfficiencyPanel';
+import { PricingScenarioPanel } from './PricingScenarioPanel';
 
 type TrendPeriod = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 type GroupBy = 'product' | 'category' | 'customer';
+type BiTab =
+  | 'overview'
+  | 'cashflow'
+  | 'demand'
+  | 'customers'
+  | 'suppliers'
+  | 'machines'
+  | 'scenario';
+
+const BI_TABS: ReadonlyArray<TabOption<BiTab>> = [
+  { id: 'overview', label: 'Executive Overview', icon: <TrendingUp className="h-3.5 w-3.5" /> },
+  { id: 'cashflow', label: 'Cash-Flow Forecast', icon: <Wallet className="h-3.5 w-3.5" /> },
+  { id: 'demand', label: 'Production Demand', icon: <Layers className="h-3.5 w-3.5" /> },
+  { id: 'customers', label: 'Customer Trends', icon: <Users className="h-3.5 w-3.5" /> },
+  { id: 'suppliers', label: 'Supplier Scoring', icon: <Award className="h-3.5 w-3.5" /> },
+  { id: 'machines', label: 'Machine Efficiency', icon: <Gauge className="h-3.5 w-3.5" /> },
+  { id: 'scenario', label: 'Pricing Simulator', icon: <Sliders className="h-3.5 w-3.5" /> },
+];
 
 /**
- * WS-8 — business intelligence.
+ * WS-8 — business intelligence & deterministic forecasting/planning suite.
  *
  * Every figure comes from the authoritative records (GL and subledgers) and the
  * KPI tiles carry a drill-down so the number can always be traced back to the
@@ -40,6 +77,7 @@ export const BiDashboard: React.FC = () => {
   const { companyProfile, triggerShortcutNotice } = useAccounting();
   const currency = companyProfile.currency || 'K';
 
+  const [activeTab, setActiveTab] = useState<BiTab>('overview');
   const [period, setPeriod] = useState<TrendPeriod>('monthly');
   const [groupBy, setGroupBy] = useState<GroupBy | ''>('');
 
@@ -153,17 +191,35 @@ export const BiDashboard: React.FC = () => {
   return (
     <PageShell>
       <PageHeader
-        title="Business Intelligence"
-        subtitle="Metrics sourced from the general ledger and subledgers, reconciled to the trial balance. Click any KPI to drill down to the transactions behind it."
+        title="Business Intelligence & Forecasting"
+        subtitle="GL-reconciled scorecards alongside deterministic cash-flow, demand, customer, supplier, machine efficiency, and pricing scenario models."
         icon={<TrendingUp className="h-5 w-5" />}
         actions={
-          <button type="button" onClick={loadAll} disabled={loading} className="btn btn-secondary">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+          activeTab === 'overview' ? (
+            <button type="button" onClick={loadAll} disabled={loading} className="btn btn-secondary">
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          ) : undefined
         }
       />
 
+      <Tabs
+        tabs={BI_TABS}
+        value={activeTab}
+        onChange={setActiveTab}
+        ariaLabel="Business Intelligence Modules"
+      />
+
+      {activeTab === 'cashflow' && <CashFlowForecastPanel />}
+      {activeTab === 'demand' && <ProductionDemandPanel />}
+      {activeTab === 'customers' && <CustomerTrendsPanel />}
+      {activeTab === 'suppliers' && <SupplierPerformancePanel />}
+      {activeTab === 'machines' && <MachineEfficiencyPanel />}
+      {activeTab === 'scenario' && <PricingScenarioPanel />}
+
+      {activeTab === 'overview' && (
+        <>
       {error && (
         <InlineAlert tone="error" onDismiss={() => setError(null)}>
           {error}
@@ -570,6 +626,8 @@ export const BiDashboard: React.FC = () => {
           </table>
         </div>
       </Panel>
+        </>
+      )}
     </PageShell>
   );
 };

@@ -701,11 +701,11 @@ export const BUSINESS_HUBS: BusinessHubDefinition[] = [
       {
         id: 'bi-dashboard',
         hubId: 'hub-analytics-reports',
-        label: 'BI Dashboard',
-        description: 'Review executive BI dashboards, profitability, and business insights.',
+        label: 'BI & Forecasting Suite',
+        description: 'Executive BI, cash-flow forecasts, production demand, customer/supplier scoring, machine efficiency, and pricing scenarios.',
         icon: Gauge,
         routeViewId: 'bi-dashboard',
-        aliases: ['analytics', 'insights', 'business intelligence'],
+        aliases: ['analytics', 'insights', 'business intelligence', 'forecasting', 'cash flow', 'machine efficiency', 'scenario'],
       },
       {
         id: 'sales-trends',

@@ -45,6 +45,13 @@ export interface ApiPrintingJob {
   totalCost: number;
   manualSellingPrice: number;
   jobDate: string;
+  dueDate?: string | null;
+  priorityLevel?: string;
+  setupMinutes?: number;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
+  estimatedCompletionAt?: string | null;
+  scheduleLocked?: boolean;
   invoiceId: number | null;
   parentJobId: number | null;
   notes: string;
@@ -76,6 +83,13 @@ export const printingApi = {
       totalCost: Number(j.totalCost ?? j.total_cost ?? 0),
       manualSellingPrice: Number(j.manualSellingPrice ?? j.manual_selling_price ?? 0),
       jobDate: j.jobDate || j.job_date || '',
+      dueDate: j.dueDate ?? j.due_date ?? null,
+      priorityLevel: j.priorityLevel ?? j.priority_level ?? 'normal',
+      setupMinutes: j.setupMinutes ?? j.setup_minutes ?? 15,
+      scheduledStartAt: j.scheduledStartAt ?? j.scheduled_start_at ?? null,
+      scheduledEndAt: j.scheduledEndAt ?? j.scheduled_end_at ?? null,
+      estimatedCompletionAt: j.estimatedCompletionAt ?? j.estimated_completion_at ?? null,
+      scheduleLocked: Boolean(j.scheduleLocked ?? j.schedule_locked),
       invoiceId: j.invoiceId != null ? Number(j.invoiceId) : null,
       parentJobId:
         j.parentJobId != null

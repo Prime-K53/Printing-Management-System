@@ -5,6 +5,7 @@ import {
   FileText,
   Printer,
   RefreshCw,
+  Search,
   Send,
   Truck,
   XCircle,
@@ -40,6 +41,7 @@ export const SalesOrdersView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'total_desc' | 'total_asc' | 'number_asc'>('date_desc');
 
   const [soOpenId, setSoOpenId] = useState<number | null>(null);
   const [soWorkspace, setSoWorkspace] = useState<any | null>(null);
@@ -238,14 +240,21 @@ export const SalesOrdersView: React.FC = () => {
 
   const visibleRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return rows.filter(r => {
+    const filtered = rows.filter(r => {
       if (statusFilter !== 'all' && String(r.status) !== statusFilter) return false;
       if (!q) return true;
       return [r.sales_order_number, r.customer_name, r.status, r.order_date].some(v =>
         String(v || '').toLowerCase().includes(q)
       );
     });
-  }, [rows, search, statusFilter]);
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'date_asc') return String(a.order_date || '').localeCompare(String(b.order_date || ''));
+      if (sortBy === 'total_desc') return Number(b.total || 0) - Number(a.total || 0);
+      if (sortBy === 'total_asc') return Number(a.total || 0) - Number(b.total || 0);
+      if (sortBy === 'number_asc') return String(a.sales_order_number || '').localeCompare(String(b.sales_order_number || ''));
+      return String(b.order_date || '').localeCompare(String(a.order_date || ''));
+    });
+  }, [rows, search, statusFilter, sortBy]);
 
   const rowMenuItems = (r: any): RowActionItem[] => {
     const items: RowActionItem[] = [
@@ -356,43 +365,63 @@ export const SalesOrdersView: React.FC = () => {
         />
       ) : (
         <>
-          <div className="surface p-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                placeholder="Search SO #, customer, status..."
-                className="app-input min-w-[220px] flex-1"
-              />
-              <select
-                aria-label="Filter by sales order status"
-                value={statusFilter}
-                onChange={e => setStatusFilter(e.target.value)}
-                className="app-input w-auto"
-              >
-                <option value="all">All statuses</option>
-                <option value="draft">Draft</option>
-                <option value="confirmed">Confirmed</option>
-                <option value="partially_fulfilled">Partially fulfilled</option>
-                <option value="fulfilled">Fulfilled</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-              {(search || statusFilter !== 'all') && (
+          <div className="surface overflow-hidden">
+            <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+              <div className="relative w-64 min-w-44">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                <input
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  placeholder="Search SO #, customer, status..."
+                  className="app-input pl-8"
+                />
+              </div>
+              <div className="flex min-w-0 flex-nowrap items-center gap-2">
+              <div className="w-44 min-w-28">
+                <select
+                  aria-label="Filter by sales order status"
+                  value={statusFilter}
+                  onChange={e => setStatusFilter(e.target.value)}
+                  className="app-input"
+                >
+                  <option value="all">All statuses</option>
+                  <option value="draft">Draft</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="partially_fulfilled">Partially fulfilled</option>
+                  <option value="fulfilled">Fulfilled</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <div className="w-36 min-w-28">
+                <select
+                  aria-label="Sort sales orders"
+                  value={sortBy}
+                  onChange={e => setSortBy(e.target.value as typeof sortBy)}
+                  className="app-input"
+                >
+                  <option value="date_desc">Date (Newest)</option>
+                  <option value="date_asc">Date (Oldest)</option>
+                  <option value="total_desc">Total (High–Low)</option>
+                  <option value="total_asc">Total (Low–High)</option>
+                  <option value="number_asc">SO # (A–Z)</option>
+                </select>
+              </div>
+              {(search || statusFilter !== 'all' || sortBy !== 'date_desc') && (
                 <Button
                   variant="ghost"
                   size="sm"
+                  className="shrink-0"
                   onClick={() => {
                     setSearch('');
                     setStatusFilter('all');
+                    setSortBy('date_desc');
                   }}
                 >
                   Reset filters
                 </Button>
               )}
             </div>
-          </div>
-
-          <div className="register-shell">
+            </div>
             {loading && rows.length === 0 ? (
               <LoadingState label="Loading sales orders…" />
             ) : rows.length === 0 ? (
@@ -421,18 +450,18 @@ export const SalesOrdersView: React.FC = () => {
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="data-table w-full">
-                  <thead>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                     <tr>
-                      <th>SO #</th>
-                      <th>Customer</th>
-                      <th>Date</th>
-                      <th>Status</th>
-                      <th className="numeric-cell">Total</th>
-                      <th className="text-right">Actions</th>
+                      <th className="px-4 py-3">SO #</th>
+                      <th className="px-4 py-3">Customer</th>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 numeric-cell">Total</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                     {visibleRows.map(r => (
                       <tr
                         key={r.id}
@@ -440,20 +469,20 @@ export const SalesOrdersView: React.FC = () => {
                         onClick={() => void openOrder(Number(r.id))}
                         className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50"
                       >
-                        <td className="whitespace-nowrap">
+                        <td className="px-4 py-3 whitespace-nowrap">
                           <RecordNumberLink
                             number={r.sales_order_number}
                             title={`Open sales order ${r.sales_order_number}`}
                             onClick={() => void openOrder(Number(r.id))}
                           />
                         </td>
-                        <td className="font-medium">
+                        <td className="px-4 py-3 font-medium">
                           {r.customer_name || `Customer #${r.customer_id}`}
                         </td>
-                        <td className="whitespace-nowrap text-slate-500 dark:text-slate-400">
+                        <td className="px-4 py-3 whitespace-nowrap text-slate-500 dark:text-slate-400">
                           {r.order_date ? String(r.order_date).slice(0, 10) : '—'}
                         </td>
-                        <td>
+                        <td className="px-4 py-3">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <StatusBadge
                               tone={
@@ -476,10 +505,10 @@ export const SalesOrdersView: React.FC = () => {
                             )}
                           </div>
                         </td>
-                        <td className="numeric-cell font-mono font-semibold tabular-nums">
+                        <td className="px-4 py-3 numeric-cell font-mono font-semibold tabular-nums">
                           {fmt(Number(r.total || 0))}
                         </td>
-                        <td className="whitespace-nowrap text-right">
+                        <td className="px-4 py-3 whitespace-nowrap text-right">
                           <div
                             className="inline-flex items-center justify-end gap-1.5"
                             onClick={e => e.stopPropagation()}

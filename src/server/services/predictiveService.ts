@@ -9,6 +9,8 @@
  * Every alert cites the records that triggered it. A flag is a review signal only.
  */
 import type { Transaction } from '@electric-sql/pglite';
+import { getCashFlowForecast, getSupplierPerformance } from './biForecastingService.ts';
+import { getProductionPlanningOverview } from './productionPlanningService.ts';
 
 type Severity = 'info' | 'warning' | 'critical';
 
@@ -73,34 +75,66 @@ export async function detectExpenseAnomalies(tx: Transaction, companyId: number)
   }
 }
 
-/** Deterministic stock-shortage forecast from recent consumption and lead time. */
+/** Deterministic stock-shortage forecast from recent consumption, open incoming POs, and lead time. */
 export async function forecastShortages(tx: Transaction, companyId: number): Promise<void> {
   const items = await tx.query<any>(
-    `SELECT id, name, sku, on_hand::text AS on_hand, lead_time_days
+    `SELECT id, name, sku,
+            on_hand::text AS on_hand,
+            COALESCE(reserved_qty, 0)::text AS reserved_qty,
+            COALESCE(reorder_point, 0)::text AS reorder_point,
+            COALESCE(conversion_factor, 1)::text AS conversion_factor,
+            lead_time_days
        FROM inventory_items
       WHERE company_id = $1 AND is_active = TRUE
-        AND lead_time_days IS NOT NULL AND lead_time_days > 0
-        AND reorder_point > 0 AND on_hand <= reorder_point`,
+        AND lead_time_days IS NOT NULL AND lead_time_days > 0`,
     [companyId]
   );
   const shortages: any[] = [];
   for (const it of items.rows) {
-    const cons = await tx.query<{ qty: string }>(
-      `SELECT COALESCE(SUM(actual_good_usage_qty), 0)::text AS qty
-         FROM job_material_requirements
-        WHERE company_id = $1 AND raw_material_item_id = $2
-          AND created_at > NOW() - INTERVAL '30 days'`,
-      [companyId, Number(it.id)]
-    );
-    const consumed = Number(cons.rows[0]?.qty ?? 0);
+    const itemId = Number(it.id);
+    const conv = Math.max(1, Number(it.conversion_factor || 1));
+    const [consRes, poRes] = await Promise.all([
+      tx.query<{ qty: string }>(
+        `SELECT COALESCE(SUM(actual_good_usage_qty + waste_usage_qty), 0)::text AS qty
+           FROM job_material_requirements
+          WHERE company_id = $1 AND raw_material_item_id = $2
+            AND created_at > NOW() - INTERVAL '30 days'`,
+        [companyId, itemId]
+      ),
+      tx.query<{ incoming_qty: string }>(
+        `SELECT COALESCE(SUM(GREATEST(0, pol.quantity - pol.received_qty)), 0)::text AS incoming_qty
+           FROM purchase_order_lines pol
+           JOIN purchase_orders po ON po.company_id = pol.company_id AND po.id = pol.purchase_order_id
+          WHERE pol.company_id = $1 AND pol.item_id = $2
+            AND po.status IN ('open', 'partially_received')`,
+        [companyId, itemId]
+      ),
+    ]);
+    const consumed = Number(consRes.rows[0]?.qty ?? 0);
     const dailyRate = consumed / 30;
-    if (dailyRate <= 0) continue; // insufficient history → abstain for this item
+    if (dailyRate <= 0) continue; // insufficient history -> abstain for this item
+
     const onHand = Number(it.on_hand);
-    const daysCover = onHand / dailyRate;
+    const reserved = Number(it.reserved_qty || 0);
+    const incomingUsage = Number(poRes.rows[0]?.incoming_qty ?? 0) * conv;
+    const availablePlusIncoming = Math.max(0, onHand - reserved + incomingUsage);
+    const reorderPoint = Number(it.reorder_point || 0);
+    const daysCover = availablePlusIncoming / dailyRate;
     const leadTime = Number(it.lead_time_days);
-    if (daysCover < leadTime) {
+
+    if (daysCover < leadTime && (reorderPoint <= 0 || availablePlusIncoming <= reorderPoint || availablePlusIncoming < dailyRate * leadTime)) {
       const expected = new Date(Date.now() + daysCover * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      shortages.push({ sku: it.sku, name: it.name, onHand, dailyRate: Number(dailyRate.toFixed(4)), daysCover: Number(daysCover.toFixed(1)), leadTime, expectedStockout: expected });
+      shortages.push({
+        itemId,
+        sku: it.sku,
+        name: it.name,
+        onHand,
+        incomingUsage,
+        dailyRate: Number(dailyRate.toFixed(4)),
+        daysCover: Number(daysCover.toFixed(1)),
+        leadTime,
+        expectedStockout: expected,
+      });
     }
   }
   if (shortages.length > 0) {
@@ -112,8 +146,100 @@ export async function forecastShortages(tx: Transaction, companyId: number): Pro
   }
 }
 
+/** Deterministic 90-day cash shortfall and supplier delivery risk signals. */
+export async function forecastOperationalRisks(tx: Transaction, companyId: number): Promise<void> {
+  const cash = await getCashFlowForecast(tx, companyId, 90);
+  if (cash.cashShortfallRisk) {
+    await openAlert(
+      tx,
+      companyId,
+      'cash_shortfall_risk',
+      'critical',
+      `Projected cash balance drops to ${cash.lowestProjectedCash} by ${cash.lowestProjectedDate} within 90 days`,
+      {
+        openingCash: cash.openingCash,
+        lowestProjectedCash: cash.lowestProjectedCash,
+        lowestProjectedDate: cash.lowestProjectedDate,
+      }
+    );
+  }
+
+  const suppliers = await getSupplierPerformance(tx, companyId);
+  const risky = suppliers.suppliers.filter(s => s.tier === 'D' || s.overduePoCount > 0);
+  if (risky.length > 0) {
+    await openAlert(
+      tx,
+      companyId,
+      'supplier_delivery_risk',
+      'warning',
+      `${risky.length} supplier(s) flagged with overdue purchase orders or low performance tier`,
+      {
+        count: risky.length,
+        suppliers: risky.slice(0, 10).map(s => ({
+          vendorId: s.vendorId,
+          vendorName: s.vendorName,
+          tier: s.tier,
+          overallScore: s.overallScore,
+          overduePoCount: s.overduePoCount,
+        })),
+      }
+    );
+  }
+}
+
+/** Deterministic finite-capacity production bottleneck and job delay alerts. */
+export async function forecastProductionRisks(tx: Transaction, companyId: number): Promise<void> {
+  const planning = await getProductionPlanningOverview(tx, companyId, { horizonDays: 14 });
+  if (planning.bottlenecks.length > 0) {
+    const hasCritical = planning.bottlenecks.some(b => b.bottleneckSeverity === 'critical');
+    await openAlert(
+      tx,
+      companyId,
+      'production_bottleneck',
+      hasCritical ? 'critical' : 'warning',
+      `${planning.bottlenecks.length} printing machine(s) flagged as finite-capacity bottlenecks over the next ${planning.horizonDays} days`,
+      {
+        horizonDays: planning.horizonDays,
+        machines: planning.bottlenecks.slice(0, 10).map(b => ({
+          machineId: b.machineId,
+          machineCode: b.machineCode,
+          name: b.name,
+          utilisationPct: b.utilisationPct,
+          netAvailableHours: b.netAvailableHours,
+          totalRequiredHours: b.totalRequiredHours,
+          reasons: b.bottleneckReasons,
+        })),
+      }
+    );
+  }
+
+  const lateJobs = planning.jobForecasts.filter(j => j.delayRisk === 'late');
+  if (lateJobs.length > 0) {
+    await openAlert(
+      tx,
+      companyId,
+      'schedule_delay_risk',
+      'warning',
+      `${lateJobs.length} active production job(s) projected to finish after their due date based on finite press capacity`,
+      {
+        count: lateJobs.length,
+        jobs: lateJobs.slice(0, 15).map(j => ({
+          jobId: j.jobId,
+          jobNumber: j.jobNumber,
+          title: j.title,
+          dueDate: j.dueDate,
+          estimatedCompletionAt: j.estimatedCompletionAt,
+          varianceHours: j.varianceHours,
+        })),
+      }
+    );
+  }
+}
+
 /** Run all predictive checks (called from the tenant scheduler). */
 export async function runPredictiveChecks(tx: Transaction, companyId: number): Promise<void> {
   await detectExpenseAnomalies(tx, companyId);
   await forecastShortages(tx, companyId);
+  await forecastOperationalRisks(tx, companyId);
+  await forecastProductionRisks(tx, companyId);
 }

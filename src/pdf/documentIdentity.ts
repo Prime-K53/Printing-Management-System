@@ -242,6 +242,51 @@ export const resolveRecipientIdentity = (
   };
 };
 
+const BASE32_SAFE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+/**
+ * Derive the public integrity checksum shown on the verification page from
+ * the hex document hash (12-char Base32-style code). Single source of truth
+ * shared by the verify page and the printed document fingerprint so the two
+ * can never drift apart.
+ */
+export const formatIntegrityChecksum = (
+  documentHash: string | null | undefined,
+  integrityStatus: string | null | undefined,
+): string => {
+  if (integrityStatus === 'unavailable') return 'Unavailable';
+  if (integrityStatus === 'mismatch') return 'Mismatch';
+  const raw = String(documentHash || '').trim().replace(/^0x/i, '');
+  if (!raw) {
+    return integrityStatus === 'verified' ? 'Verified' : 'Not recorded';
+  }
+  const cleanHex = raw.replace(/[^0-9a-fA-F]/g, '');
+  if (cleanHex.length < 16) {
+    return integrityStatus === 'verified' ? 'Verified' : 'Recorded';
+  }
+  let out = '';
+  for (let i = 0; i < 12; i++) {
+    const pair = cleanHex.slice((i * 2) % cleanHex.length, ((i * 2) % cleanHex.length) + 2);
+    const val = Number.parseInt(pair.padEnd(2, '0'), 16);
+    out += BASE32_SAFE_ALPHABET[val % BASE32_SAFE_ALPHABET.length];
+  }
+  return out;
+};
+
+/**
+ * Short printed fingerprint: the first 8 characters of the verify-page
+ * integrity checksum, grouped 4·4 (e.g. "9A3F·C71B").
+ */
+export const formatDocumentFingerprint = (
+  documentHash: string | null | undefined,
+  integrityStatus: string | null | undefined = 'verified',
+): string => {
+  const checksum = formatIntegrityChecksum(documentHash, integrityStatus);
+  return /^[A-Z2-7]{12}$/.test(checksum)
+    ? `${checksum.slice(0, 4)}·${checksum.slice(4, 8)}`
+    : checksum;
+};
+
 export const toFiniteMoney = (value: unknown, fallback = 0): number => {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
   if (typeof value === 'string') {

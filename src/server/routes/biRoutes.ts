@@ -168,5 +168,69 @@ export function createBiRoutes(db: ServerDatabase): Router {
     } catch (err) { return handleError(res, err); }
   });
 
+  router.get('/bi/cash-flow-forecast', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const horizonDays = req.query.horizonDays ? Number(req.query.horizonDays) : 90;
+      const forecast = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.getCashFlowForecast(tx, auth.companyId, horizonDays)
+      );
+      return res.json(forecast);
+    } catch (err) { return handleError(res, err); }
+  });
+
+  router.get('/bi/production-demand-forecast', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const horizonDays = req.query.horizonDays ? Number(req.query.horizonDays) : 60;
+      const forecast = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.getProductionDemandForecast(tx, auth.companyId, horizonDays)
+      );
+      return res.json(forecast);
+    } catch (err) { return handleError(res, err); }
+  });
+
+  router.get('/bi/customer-trends', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const months = req.query.months ? Number(req.query.months) : 12;
+      const analysis = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.getCustomerPurchasingTrends(tx, auth.companyId, months)
+      );
+      return res.json(analysis);
+    } catch (err) { return handleError(res, err); }
+  });
+
+  router.get('/bi/supplier-performance', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const performance = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.getSupplierPerformance(tx, auth.companyId)
+      );
+      return res.json(performance);
+    } catch (err) { return handleError(res, err); }
+  });
+
+  router.get('/bi/machine-efficiency', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const lookbackDays = req.query.lookbackDays ? Number(req.query.lookbackDays) : 30;
+      const efficiency = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.getMachineUtilisationAndEfficiency(tx, auth.companyId, lookbackDays)
+      );
+      return res.json(efficiency);
+    } catch (err) { return handleError(res, err); }
+  });
+
+  router.post('/bi/pricing-scenario', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const scenario = await db.withCompanyDb(auth.companyId, (tx: Transaction) =>
+        biService.runPricingProfitabilityScenario(tx, auth.companyId, req.body || {})
+      );
+      return res.json(scenario);
+    } catch (err) { return handleError(res, err); }
+  });
+
   return router;
 }

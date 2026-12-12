@@ -1218,39 +1218,43 @@ export const PrintingContractsView: React.FC = () => {
 
       {/* Contracts Register Table */}
       <div className="register-shell">
-        <div className="register-toolbar justify-between gap-3">
-          <h2 className="section-title">
+        <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
+          <h2 className="section-title min-w-0 truncate whitespace-nowrap">
             Active &amp; Historical School Contracts
           </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={contractSearch}
-              onChange={e => {
-                setContractSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Search contract #, school or title"
-              className="app-input w-56"
-            />
-            <select
-              aria-label="Filter contracts by status"
-              value={statusFilter}
-              onChange={e => {
-                setStatusFilter(e.target.value as 'all' | PrintingContract['status']);
-                setPage(1);
-              }}
-              className="app-input w-auto"
-            >
-              <option value="all">All statuses</option>
-              <option value="draft">Draft</option>
-              <option value="active">Active</option>
-              <option value="suspended">Suspended</option>
-              <option value="completed">Completed</option>
-              <option value="exhausted">Exhausted</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="voided">Voided</option>
-            </select>
+          <div className="flex shrink-0 flex-nowrap items-center gap-2">
+            <div className="w-64 shrink-0">
+              <input
+                type="text"
+                value={contractSearch}
+                onChange={e => {
+                  setContractSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search contract #, school or title"
+                className="app-input"
+              />
+            </div>
+            <div className="w-40 min-w-28">
+              <select
+                aria-label="Filter contracts by status"
+                value={statusFilter}
+                onChange={e => {
+                  setStatusFilter(e.target.value as 'all' | PrintingContract['status']);
+                  setPage(1);
+                }}
+                className="app-input"
+              >
+                <option value="all">All statuses</option>
+                <option value="draft">Draft</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended</option>
+                <option value="completed">Completed</option>
+                <option value="exhausted">Exhausted</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="voided">Voided</option>
+              </select>
+            </div>
           </div>
         </div>
 

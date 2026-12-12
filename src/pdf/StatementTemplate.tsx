@@ -11,6 +11,7 @@ import {
   formatMoneyAmount,
 } from './documentIdentity.ts';
 import { PaginationFurniture, paginationIdentity } from './documentPagination.tsx';
+import { VerificationFooterBox } from './VerificationFooter.tsx';
 
 Font.registerHyphenationCallback((word) => [word]);
 
@@ -53,6 +54,7 @@ export interface StatementData {
   verificationToken?: string;
   securityQrCodeDataUrl?: string;
   securityQrPayload?: string;
+  documentHash?: string;
 }
 
 const styles = StyleSheet.create({
@@ -183,7 +185,9 @@ export const StatementTemplate: React.FC<{ data: StatementData; configOverride?:
   const currency = resolveDocumentCurrency(data, config);
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const qrSource = resolvePdfQrCodeSource(data.securityQrCodeDataUrl);
-  const contactLine = buildConfiguredFooterContactLine(config, data as any);
+  const isUnverifiableDraft =
+    String((data as any)?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' ||
+    !String(data.verificationToken || '').trim();
 
   const customerName = getCustomerDisplayName({
     businessName: data.customer.businessName,
@@ -220,22 +224,19 @@ export const StatementTemplate: React.FC<{ data: StatementData; configOverride?:
       creator={companyName}
     >
       <Page size="A4" style={[styles.page, { fontFamily: templateSettings.fontFamily }]}>
-        <PaginationFurniture identity={identity} companyName={companyName} />
+        <PaginationFurniture identity={identity} companyName={companyName} showPageNumber={false} />
 
         <View style={styles.headerSection}>
           <View>
             {logo ? <Image src={logo} style={styles.logo} /> : null}
             <Text style={styles.title}>Account Statement</Text>
             <Text style={{ fontSize: 8.5, color: '#475569' }}>
-              Ref: {identity.number} · Generated: {new Date().toISOString().slice(0, 10)}
+              Ref: {identity.number}
             </Text>
           </View>
           <View style={styles.companyInfo}>
             <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#0f172a' }}>{companyName}</Text>
             {issuer.legalName ? <Text>{issuer.legalName}</Text> : null}
-            {issuer.address ? <Text>{issuer.address}</Text> : null}
-            {issuer.phone ? <Text>Tel: {issuer.phone}</Text> : null}
-            {issuer.email ? <Text>{issuer.email}</Text> : null}
             {issuer.taxId ? <Text>Tax ID / TPIN: {issuer.taxId}</Text> : null}
           </View>
         </View>
@@ -308,21 +309,14 @@ export const StatementTemplate: React.FC<{ data: StatementData; configOverride?:
           </View>
         ))}
 
-        <View style={styles.securityFooter} wrap={false}>
-          <View style={styles.footerMeta}>
-            <Text style={{ fontWeight: 'bold', color: '#334155', marginBottom: 2 }}>
-              {String((data as any)?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' || !String(data.verificationToken || '').trim()
-                ? `Unregistered offline draft · ${companyName}`
-                : `Digitally generated statement · ${companyName}`}
-            </Text>
-            {contactLine ? <Text>{contactLine}</Text> : null}
-            <Text>
-              {String((data as any)?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' || !String(data.verificationToken || '').trim()
-                ? 'Offline draft preview only — not registered for online machine verification.'
-                : 'This is an official computer-generated statement. Verify authenticity via the QR code.'}
-            </Text>
-          </View>
-          {qrSource ? <Image src={qrSource} style={styles.qrImage} /> : null}
+        <View wrap={false} style={{ marginTop: 10, width: '100%' }}>
+          <VerificationFooterBox
+            companyName={companyName}
+            companyPhone={issuer.phone}
+            documentHash={data.documentHash}
+            qrDataUrl={qrSource}
+            unverifiableDraft={isUnverifiableDraft}
+          />
         </View>
       </Page>
     </Document>

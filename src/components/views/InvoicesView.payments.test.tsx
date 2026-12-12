@@ -134,6 +134,34 @@ describe('CustomerPaymentsTable — reversal safeguards', () => {
   });
 });
 
+describe('CustomerPaymentsTable — search and sort', () => {
+  const rowIds = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('tr[data-record-id]')).map((r) => r.getAttribute('data-record-id'));
+
+  it('filters rows by search text and reorders by sort selection', () => {
+    const second = payment({
+      id: 2,
+      paymentNumber: 'PMT-002',
+      customerName: 'Riverside School',
+      paymentDate: '2026-01-15',
+      amount: 500,
+      allocations: [{ invoiceId: 9, invoiceNumber: 'INV-9', amount: 500 }],
+    });
+    const { container } = render(<CustomerPaymentsTable {...props({ payments: [payment(), second] })} />);
+
+    // Default sort: newest first.
+    expect(rowIds(container)).toEqual(['payment-1', 'payment-2']);
+
+    fireEvent.change(screen.getByLabelText('Search payments'), { target: { value: 'riverside' } });
+    expect(screen.queryByText('PMT-001')).not.toBeInTheDocument();
+    expect(screen.getByText('PMT-002')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Search payments'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Sort payments'), { target: { value: 'amount_asc' } });
+    expect(rowIds(container)).toEqual(['payment-2', 'payment-1']);
+  });
+});
+
 describe('CustomerPaymentsTable — multi-select export', () => {
   it('shows an export action when rows are selected', () => {
     render(<CustomerPaymentsTable {...props()} />);

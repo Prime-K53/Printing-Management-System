@@ -223,6 +223,7 @@ export function PaginationFurniture({
   companyName,
   colorMode = 'brand',
   pagePrefix,
+  showPageNumber = true,
 }: {
   identity: PaginationIdentity;
   companyName: string;
@@ -233,6 +234,7 @@ export function PaginationFurniture({
    * caller omits it and keeps the exact previous output.
    */
   pagePrefix?: string;
+  showPageNumber?: boolean;
 }) {
   const furnitureStyles = paginationFurnitureStyles(colorMode);
   return (
@@ -255,13 +257,15 @@ export function PaginationFurniture({
             : ''
         }
       />
-      <Text
-        fixed
-        style={furnitureStyles.pageNumber}
-        render={({ pageNumber, totalPages }: { pageNumber: number; totalPages: number }) =>
-          `${pagePrefix ? `${pagePrefix} · ` : ''}Page ${pageNumber} of ${totalPages}`
-        }
-      />
+      {showPageNumber && (
+        <Text
+          fixed
+          style={furnitureStyles.pageNumber}
+          render={({ pageNumber, totalPages }: { pageNumber: number; totalPages: number }) =>
+            `${pagePrefix ? `${pagePrefix} · ` : ''}Page ${pageNumber} of ${totalPages}`
+          }
+        />
+      )}
     </>
   );
 }

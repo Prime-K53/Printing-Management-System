@@ -113,6 +113,321 @@ export interface BiReconciliation {
   }>;
 }
 
+export interface CashFlowAccountBalance {
+  accountId: number;
+  code: string;
+  name: string;
+  balance: string;
+}
+
+export interface CashFlowHorizonBucket {
+  bucket: 'overdue' | '0-30d' | '31-60d' | '61-90d' | '90d+';
+  expectedReceiptsGross: string;
+  expectedReceiptsWeighted: string;
+  expectedPayments: string;
+  netCashFlow: string;
+  receiptCount: number;
+  paymentCount: number;
+}
+
+export interface CashFlowWeeklyPoint {
+  weekIndex: number;
+  weekStart: string;
+  weekEnd: string;
+  expectedInflowsGross: string;
+  expectedInflowsWeighted: string;
+  expectedOutflows: string;
+  netFlowWeighted: string;
+  projectedCashGross: string;
+  projectedCashWeighted: string;
+}
+
+export interface CashFlowLineItem {
+  direction: 'inflow' | 'outflow';
+  sourceType: 'invoice' | 'sales_order' | 'contract_milestone' | 'bill' | 'purchase_order' | 'payroll_estimate';
+  reference: string;
+  counterparty: string;
+  dueDate: string;
+  amount: string;
+  weightedAmount: string;
+  confidencePct: number;
+  daysFromToday: number;
+}
+
+export interface CashFlowForecast {
+  asOfDate: string;
+  horizonDays: number;
+  openingCash: string;
+  bankAccounts: CashFlowAccountBalance[];
+  totalExpectedInflowsGross: string;
+  totalExpectedInflowsWeighted: string;
+  totalExpectedOutflows: string;
+  projectedNetCashFlow: string;
+  projectedEndingCash: string;
+  lowestProjectedCash: string;
+  lowestProjectedDate: string;
+  cashShortfallRisk: boolean;
+  historical90dInflowRunRatePerWeek: string;
+  historical90dOutflowRunRatePerWeek: string;
+  estimatedMonthlyPayroll: string;
+  buckets: CashFlowHorizonBucket[];
+  weeklyProjection: CashFlowWeeklyPoint[];
+  upcomingItems: CashFlowLineItem[];
+}
+
+export interface ProductionDemandByType {
+  jobType: string;
+  historicalJobs: number;
+  historicalSheets: string;
+  historicalImpressions: string;
+  backlogJobs: number;
+  projectedJobsNextHorizon: number;
+  projectedSheetsNextHorizon: string;
+  projectedImpressionsNextHorizon: string;
+}
+
+export interface ProductionDemandPoint {
+  weekStart: string;
+  kind: 'actual' | 'forecast';
+  jobs: number;
+  sheets: number;
+  impressions: number;
+  committedMilestoneImpressions: number;
+}
+
+export interface ProductionMaterialForecast {
+  itemId: number;
+  sku: string;
+  name: string;
+  usageUnit: string;
+  onHand: string;
+  trailing30dDailyRate: string;
+  projectedHorizonDemand: string;
+  committedMilestoneDemand: string;
+  totalProjectedRequired: string;
+  projectedGap: string;
+  daysCover: string | null;
+  status: 'sufficient' | 'tight' | 'shortfall';
+}
+
+export interface ProductionDemandForecast {
+  horizonDays: number;
+  quoteConversionRatePct: string;
+  summary: {
+    historicalWeeklyJobs: string;
+    historicalWeeklyImpressions: string;
+    committedBacklogJobs: number;
+    committedBacklogImpressions: string;
+    pipelineQuotesCount: number;
+    pipelineExpectedJobs: string;
+    scheduledMilestonesCount: number;
+    projectedJobsNextHorizon: number;
+    projectedSheetsNextHorizon: string;
+    projectedImpressionsNextHorizon: string;
+  };
+  byJobType: ProductionDemandByType[];
+  weeklyTimeline: ProductionDemandPoint[];
+  materialDemand: ProductionMaterialForecast[];
+}
+
+export interface CustomerSegmentSummary {
+  segment: string;
+  customerCount: number;
+  activeBuyers: number;
+  totalRevenue: string;
+  totalMargin: string;
+  marginPct: string;
+  revenueSharePct: string;
+}
+
+export interface CustomerPurchasingTrendRow {
+  customerId: number;
+  customerName: string;
+  customerType: string;
+  invoiceCount: number;
+  totalSpend: string;
+  totalMargin: string;
+  marginPct: string;
+  avgOrderValue: string;
+  firstOrderDate: string | null;
+  lastOrderDate: string | null;
+  daysSinceLastOrder: number | null;
+  avgReorderDays: number | null;
+  recentPeriodSpend: string;
+  priorPeriodSpend: string;
+  growthPct: string | null;
+  trend: 'growing' | 'stable' | 'declining' | 'new' | 'dormant';
+}
+
+export interface MonthlyCustomerActivity {
+  month: string;
+  activeCustomers: number;
+  repeatCustomers: number;
+  revenue: string;
+}
+
+export interface CustomerPurchasingTrends {
+  months: number;
+  summary: {
+    totalActiveCustomers: number;
+    buyersInWindow: number;
+    repeatBuyerRatePct: string;
+    averageOrderValue: string;
+    topCustomerConcentrationPct: string;
+    growingCount: number;
+    decliningOrDormantCount: number;
+  };
+  bySegment: CustomerSegmentSummary[];
+  customers: CustomerPurchasingTrendRow[];
+  monthlyActivity: MonthlyCustomerActivity[];
+}
+
+export interface SupplierPerformanceRow {
+  vendorId: number;
+  vendorCode: string | null;
+  vendorName: string;
+  category: string;
+  status: string;
+  isPreferred: boolean;
+  poCount: number;
+  totalPoValue: string;
+  totalBilledValue: string;
+  openBalance: string;
+  overduePoCount: number;
+  onTimeDeliveryPct: number | null;
+  fulfillmentRatePct: number | null;
+  billingAccuracyPct: number | null;
+  avgDeliveryDelayDays: number | null;
+  anomalyFlags: number;
+  overallScore: number | null;
+  tier: 'A' | 'B' | 'C' | 'D' | 'Unrated';
+}
+
+export interface SupplierPerformanceSummary {
+  summary: {
+    totalActiveSuppliers: number;
+    ratedSuppliers: number;
+    averageScore: string | null;
+    preferredCount: number;
+    atRiskCount: number;
+    overduePoCount: number;
+  };
+  suppliers: SupplierPerformanceRow[];
+}
+
+export interface MachineEfficiencyRow {
+  machineId: number;
+  machineCode: string;
+  name: string;
+  machineType: string;
+  status: string;
+  speedPpm: number | null;
+  clickCostPerImp: string;
+  meterImpressions: number;
+  jobsProcessed: number;
+  impressionsProcessed: number;
+  sheetsProcessed: number;
+  activeHours: string;
+  availableHours: string;
+  downtimeHours: string;
+  downtimeEvents: number;
+  topDowntimeReason: string | null;
+  utilisationPct: string;
+  utilisationBasis: 'logged_hours' | 'throughput_capacity';
+  availabilityPct: string;
+  goodSheets: number;
+  spoilageSheets: number;
+  materialYieldPct: string;
+  qcInspections: number;
+  qcPassRatePct: string | null;
+  machineRevenue: string;
+  machineCost: string;
+  revenuePerHour: string;
+  oeePct: string;
+}
+
+export interface MachineUtilisationSummary {
+  lookbackDays: number;
+  availableHoursPerMachine: string;
+  summary: {
+    totalMachines: number;
+    activeMachines: number;
+    avgUtilisationPct: string;
+    avgOeePct: string;
+    totalDowntimeHours: string;
+    overallMaterialYieldPct: string;
+    overallQcPassRatePct: string | null;
+    totalImpressionsInWindow: number;
+  };
+  machines: MachineEfficiencyRow[];
+}
+
+export interface PricingScenarioInput {
+  lookbackDays?: number;
+  priceChangePct?: number;
+  volumeChangePct?: number;
+  paperCostChangePct?: number;
+  tonerCostChangePct?: number;
+  labourOverheadChangePct?: number;
+  wasteReductionPct?: number;
+  targetGrossMarginPct?: number;
+  jobTypeFilter?: string;
+}
+
+export interface ScenarioSnapshot {
+  revenue: string;
+  paperCost: string;
+  tonerCost: string;
+  wasteCost: string;
+  labourAndMachineCost: string;
+  otherCogs: string;
+  totalCogs: string;
+  grossProfit: string;
+  grossMarginPct: string;
+  operatingExpenses: string;
+  netOperatingProfit: string;
+  netMarginPct: string;
+  breakEvenRevenue: string;
+  jobCount: number;
+}
+
+export interface ScenarioSensitivityCell {
+  priceChangePct: number;
+  materialCostChangePct: number;
+  projectedGrossMarginPct: string;
+  projectedNetProfit: string;
+}
+
+export interface ScenarioJobTypeBreakdown {
+  jobType: string;
+  jobCount: number;
+  baselineRevenue: string;
+  projectedRevenue: string;
+  baselineMarginPct: string;
+  projectedMarginPct: string;
+  belowMarginFloor: boolean;
+}
+
+export interface PricingProfitabilityScenarioResult {
+  lookbackDays: number;
+  minimumMarginFloorPct: string;
+  defaultMarkupPct: string;
+  inputs: Required<Omit<PricingScenarioInput, 'lookbackDays' | 'jobTypeFilter'>> & {
+    jobTypeFilter: string;
+  };
+  baseline: ScenarioSnapshot;
+  projected: ScenarioSnapshot;
+  deltas: {
+    revenueDelta: string;
+    grossProfitDelta: string;
+    grossMarginPtsDelta: string;
+    netProfitDelta: string;
+  };
+  requiredPriceChangeForTargetMarginPct: string | null;
+  sensitivityMatrix: ScenarioSensitivityCell[];
+  byJobType: ScenarioJobTypeBreakdown[];
+}
+
 export const biApi = {
   salesTrends: (period = 'monthly', params?: { startDate?: string; endDate?: string }) =>
     requestJson<{ trends: SalesTrend[] }>(
@@ -150,6 +465,25 @@ export const biApi = {
     requestJson<{
       cashiers: Array<{ cashier: string; orderCount: number; totalSales: string }>;
     }>('/api/bi/pos-cashier-performance'),
+  cashFlowForecast: (horizonDays = 90) =>
+    requestJson<CashFlowForecast>(`/api/bi/cash-flow-forecast${buildQuery({ horizonDays })}`),
+  productionDemandForecast: (horizonDays = 60) =>
+    requestJson<ProductionDemandForecast>(
+      `/api/bi/production-demand-forecast${buildQuery({ horizonDays })}`
+    ),
+  customerTrends: (months = 12) =>
+    requestJson<CustomerPurchasingTrends>(`/api/bi/customer-trends${buildQuery({ months })}`),
+  supplierPerformance: () =>
+    requestJson<SupplierPerformanceSummary>('/api/bi/supplier-performance'),
+  machineEfficiency: (lookbackDays = 30) =>
+    requestJson<MachineUtilisationSummary>(
+      `/api/bi/machine-efficiency${buildQuery({ lookbackDays })}`
+    ),
+  pricingScenario: (input: PricingScenarioInput) =>
+    requestJson<PricingProfitabilityScenarioResult>('/api/bi/pricing-scenario', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 };
 
 // ─── WS-9 System administration ────────────────────────────────────────────
@@ -665,6 +999,7 @@ export interface QrGenerationResult {
   token: string;
   verifyUrl?: string;
   hash: string;
+  contentHash?: string | null;
   documentKind?: string;
   documentNumber?: string;
   version?: number;

@@ -1250,6 +1250,7 @@ export async function getDocumentPreviewPayload(
         balanceDue: 0,
       },
       journalEntryNumber: await fetchJournalNumber(p.journal_txn_id),
+      appliedInvoices: allocRes.rows.map(a => a.invoice_number),
       notes: p.memo || '',
       attachments: await fetchAttachmentsFor(['payment'], id),
     };

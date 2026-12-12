@@ -64,6 +64,7 @@ import {
   SupplierPaymentDetailsWorkspace,
   VendorCreditDetailsWorkspace,
 } from '../documents/ProcurementSubWorkspaces';
+import { AutoProcurementPanel } from '../procurement/AutoProcurementPanel';
 import {
   Receipt,
   Plus,
@@ -94,6 +95,7 @@ import {
 type PurchasingTab =
   | 'bills'
   | 'purchaseOrders'
+  | 'replenishment'
   | 'requisitions'
   | 'goodsReceipts'
   | 'payments'
@@ -422,6 +424,7 @@ export const BillsView: React.FC = () => {
   const [vendors, setVendors] = useState<ApiVendor[]>([]);
   const [inventoryItems, setInventoryItems] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<ApiAccount[]>([]);
+  const [replenishmentBadge, setReplenishmentBadge] = useState<number>(0);
 
   // Enter Bill Modal
   const [isBillModalOpen, setIsBillModalOpen] = useState(false);
@@ -491,7 +494,7 @@ export const BillsView: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [bList, poList, bpList, vcList, vList, invList, acctList, reqList, grList, jobList] = await Promise.all([
+      const [bList, poList, bpList, vcList, vList, invList, acctList, reqList, grList, jobList, replPlan] = await Promise.all([
         commercialApi.listBills(),
         commercialApi.listPurchaseOrders(),
         commercialApi.listBillPayments(),
@@ -502,6 +505,7 @@ export const BillsView: React.FC = () => {
         commercialApi.listRequisitions().catch(() => []),
         commercialApi.listGoodsReceipts().catch(() => []),
         printingApi.listJobs().catch(() => []),
+        commercialApi.getReplenishmentPlan().catch(() => null),
       ]);
       setBills(bList);
       setPurchaseOrders(poList);
@@ -513,6 +517,11 @@ export const BillsView: React.FC = () => {
       setVendors(vList);
       setInventoryItems(invList);
       setAccounts(acctList);
+      if (replPlan?.summary) {
+        setReplenishmentBadge(
+          replPlan.summary.uncoveredActionableCount + replPlan.summary.pendingApprovalRunsCount
+        );
+      }
 
       if (vList.length > 0 && !billVendorId) {
         setBillVendorId(vList[0].id);
@@ -1474,6 +1483,7 @@ export const BillsView: React.FC = () => {
           tabs={[
             { id: 'bills', label: 'Bills', badge: bills.length },
             { id: 'purchaseOrders', label: 'Purchase Orders', badge: purchaseOrders.length },
+            { id: 'replenishment', label: 'Auto-Replenish', badge: replenishmentBadge },
             { id: 'requisitions', label: 'Requisitions', badge: requisitions.length },
             { id: 'goodsReceipts', label: 'Goods Receipts', badge: goodsReceipts.length },
             { id: 'payments', label: 'Bill Payments', badge: billPayments.length },
@@ -1658,7 +1668,28 @@ export const BillsView: React.FC = () => {
                           <td className="px-4 py-3 text-right font-bold tabular-nums">{formatCurrency(po.total, currency)}</td>
                           <td className="px-4 py-3 text-center font-sans uppercase text-2xs font-bold">{po.status}</td>
                           <td className="px-4 py-3 text-right font-sans" onClick={(e) => e.stopPropagation()}>
-                            {canWrite && po.status !== 'closed' && po.status !== 'cancelled' && (
+                            {canWrite && po.status === 'draft' && (
+                              <button
+                                onClick={async () => {
+                                  setBusy(true);
+                                  setErrorMsg(null);
+                                  try {
+                                    await commercialApi.releaseDraftPurchaseOrder(po.id);
+                                    triggerShortcutNotice(`Approved & released draft PO ${po.poNumber}`);
+                                    await loadData();
+                                  } catch (err: any) {
+                                    setErrorMsg(err?.message);
+                                    triggerShortcutNotice(err?.message || 'Release failed', 'error');
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white text-2xs font-bold"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Release PO
+                              </button>
+                            )}
+                            {canWrite && po.status !== 'draft' && po.status !== 'closed' && po.status !== 'cancelled' && (
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   onClick={async () => {
@@ -1712,6 +1743,22 @@ export const BillsView: React.FC = () => {
                 </table>
               </div>
             </div>
+          )}
+
+          {/* AUTOMATED PROCUREMENT & REPLENISHMENT */}
+          {activeTab === 'replenishment' && (
+            <AutoProcurementPanel
+              currency={currency}
+              canWrite={canWrite}
+              vendors={vendors}
+              onOpenRequisition={(reqId) => void openProcWorkspace('requisition', reqId)}
+              onOpenPurchaseOrder={(poId) => void openPoWorkspace(poId)}
+              onNotify={(msg, tone) => triggerShortcutNotice(msg, tone)}
+              onChanged={() => loadData()}
+              onPlanSummaryChange={(s) =>
+                setReplenishmentBadge(s.uncoveredActionableCount + s.pendingApprovalRunsCount)
+              }
+            />
           )}
 
           {/* PURCHASE REQUISITIONS */}

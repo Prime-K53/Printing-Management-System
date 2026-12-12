@@ -22,6 +22,7 @@ import {
   resolveDocumentCurrency,
   resolveRecipientIdentity,
 } from './documentIdentity.ts';
+import { VerificationFooterBox } from './VerificationFooter.tsx';
 
 // Format amount helper
 const formatAmount = (amount: number) => {
@@ -63,7 +64,9 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
   const companyName = issuer.companyName || 'Prime ERP';
   const logo = resolvePdfLogoSource(config, templateSettings.showCompanyLogo);
   const fontScale = templateSettings.bodyFontSize / 12;
-  const contactLine = buildConfiguredFooterContactLine(config, dataAny);
+  const isUnverifiableDraft =
+    String(dataAny?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' ||
+    !String(dataAny?.verificationToken || '').trim();
   const recipient = resolveRecipientIdentity(dataAny);
 
   const totalDebit = Number(dataAny.totalDebit ?? dataAny.totalInvoiced ?? 0);
@@ -90,6 +93,7 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
         <PaginationFurniture colorMode={mode}
           identity={paginationIdentity('ACCOUNT_STATEMENT', dataAny, data.customerName || '')}
           companyName={companyName}
+          showPageNumber={false}
         />
         {isCancelled && (
           <View style={s.watermarkContainer} fixed>
@@ -117,18 +121,9 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
             {!!issuer.legalName && (
               <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569') }}>{issuer.legalName}</Text>
             )}
-            {!!issuer.address && (
-              <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569'), marginTop: 1 }}>{issuer.address}</Text>
-            )}
-            {(!!issuer.phone || !!issuer.email) && (
-              <Text style={{ fontSize: 8.5, color: monoText(mode, '#475569'), marginTop: 1 }}>
-                {[issuer.phone, issuer.email].filter(Boolean).join(' | ')}
-              </Text>
-            )}
             {!!issuer.taxId && (
               <Text style={{ fontSize: 8, color: monoText(mode, '#64748b'), marginTop: 1 }}>Tax ID / TPIN: {issuer.taxId}</Text>
             )}
-            <Text style={{ fontSize: 8, color: monoText(mode, '#64748b'), fontStyle: 'italic', marginTop: 4 }}>Generated on: {new Date().toLocaleString('en-GB')}</Text>
           </View>
 
           {/* Right: Statement Title and Balance Summary Table */}
@@ -241,54 +236,16 @@ export const StatementSummaryTemplate: React.FC<{ data: StatementDoc; configOver
           </View>
 
           {/* Security Footer */}
-          <View wrap={false} style={{ marginTop: 10, borderTopWidth: 0.5, borderColor: monoLine(mode, '#e2e8f0'), paddingTop: 8, width: '100%' }}>
-            <VerificationLabel fontScale={fontScale} />
-            {(() => {
-              const qrUrl = resolvePdfQrCodeSource(String(dataAny?.securityQrCodeDataUrl || '').trim());
-              const displayCompany = pickFirstText(issuer.companyName, 'Prime Printing');
-              const shortCompany = displayCompany.replace(/\s+(Service|Services)$/i, '').trim() || displayCompany;
-              const footerQrSize = 72;
-              const isUnverifiableDraft =
-                String(dataAny?.qrSecurityStatus || '').trim() === 'UNVERIFIABLE_OFFLINE_DRAFT' ||
-                !String(dataAny?.verificationToken || '').trim();
-              return (
-                <View style={{ flexDirection: 'column' }}>
-                  <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <View style={{ flex: 1 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 4 }}>
-                        <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: monoInk(mode, isUnverifiableDraft ? '#d97706' : '#10b981'), alignItems: 'center', justifyContent: 'center' }}>
-                          <View style={{ width: 6, height: 3.5, borderLeftWidth: 1.2, borderBottomWidth: 1.2, borderColor: '#ffffff', transform: 'rotate(-45deg)', marginTop: -1 }} />
-                        </View>
-                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, isUnverifiableDraft ? '#b45309' : '#2563eb') }}>
-                          {isUnverifiableDraft ? 'Offline draft' : 'Digitally generated'}
-                        </Text>
-                        <Text style={{ fontSize: 8.5 * fontScale, color: monoText(mode, '#64748b') }}>•</Text>
-                        <Text style={{ fontSize: 8.5 * fontScale, fontWeight: 'bold', color: monoText(mode, isUnverifiableDraft ? '#b45309' : '#059669') }}>
-                          {isUnverifiableDraft ? 'Not machine-verifiable' : 'Verification available online'}
-                        </Text>
-                      </View>
-                      <Text style={{ marginTop: 6, fontSize: 9 * fontScale, color: '#000', lineHeight: 1.45 }}>
-                        {isUnverifiableDraft
-                          ? `This is an unregistered offline draft preview for ${shortCompany}. It has not been issued a persistent verification token and cannot be verified online.`
-                          : `This is an official ${shortCompany} document. It was electronically generated and is valid without a handwritten signature. Scan the QR code to verify the document's authenticity and confirm its current record.`}
-                        {contactLine ? ` Contact: ${contactLine}` : ''}
-                      </Text>
-                    </View>
-                    <View style={{ width: 1, backgroundColor: monoFill(mode, '#cbd5e1'), alignSelf: 'stretch' }} />
-                    <View style={{ width: footerQrSize + 18, alignItems: 'center' }}>
-                      <View style={{ alignItems: 'center' }}>
-                        {qrUrl ? (
-                          <Image src={qrUrl} style={{ width: footerQrSize, height: footerQrSize }} />
-                        ) : (
-                          <View style={{ width: footerQrSize, height: footerQrSize, backgroundColor: monoFill(mode, '#f1f5f9') }} />
-                        )}
-                      </View>
-                    </View>
-                  </View>
-                  <View style={{ marginTop: 8, height: 1, backgroundColor: monoFill(mode, '#dbeafe'), width: '100%' }} />
-                </View>
-              );
-            })()}
+          <View wrap={false} style={{ marginTop: 10, width: '100%' }}>
+            <VerificationFooterBox
+              companyName={companyName}
+              companyPhone={issuer.phone}
+              documentHash={String(dataAny?.documentHash || '')}
+              qrDataUrl={String(dataAny?.securityQrCodeDataUrl || '')}
+              fontScale={fontScale}
+              colorMode={mode}
+              unverifiableDraft={isUnverifiableDraft}
+            />
           </View>
       </Page>
     </Document>

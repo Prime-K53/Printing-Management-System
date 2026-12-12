@@ -92,6 +92,11 @@
   background: var(--surface-subtle);
 }
 
+/* Single-row toolbar variant: title, search and filters stay on one line. */
+.register-toolbar-nowrap {
+  flex-wrap: nowrap;
+}
+
 /* ---- Legacy action ribbon (PriceCardsTab) -------------------------------- */
 .ribbon {
   border-bottom: 1px solid var(--border);

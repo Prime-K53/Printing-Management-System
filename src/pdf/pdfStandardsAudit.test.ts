@@ -7,6 +7,8 @@ import {
   buildConfiguredFooterContactLine,
   resolveDocumentCurrency,
   resolveRecipientIdentity,
+  formatIntegrityChecksum,
+  formatDocumentFingerprint,
 } from './documentIdentity';
 import { validateDocumentData } from './documentValidation';
 import {
@@ -34,6 +36,17 @@ const CUSTOM_COMPANY: CompanyConfig = {
 };
 
 describe('PDF Standards Audit — Identity, Validation, Security & Templates', () => {
+  it('derives the printed fingerprint from the real hash, matching the verify-page checksum prefix', () => {
+    const hash = 'b812b4b55c28a1d3e9f40123456789abcdef0123456789abcdef0123456789ab';
+    const checksum = formatIntegrityChecksum(hash, 'verified');
+    expect(checksum).toMatch(/^[A-Z2-7]{12}$/);
+    const fingerprint = formatDocumentFingerprint(hash, 'verified');
+    expect(fingerprint).toBe(`${checksum.slice(0, 4)}·${checksum.slice(4, 8)}`);
+    expect(fingerprint).toMatch(/^[A-Z2-7]{4}·[A-Z2-7]{4}$/);
+    expect(formatDocumentFingerprint(null, 'verified')).toBe('Verified');
+    expect(formatDocumentFingerprint(hash, 'unavailable')).toBe('Unavailable');
+  });
+
   it('resolves issuer identity purely from config without hardcoded Mtakataka/+265 strings', () => {
     const emptyIssuer = resolveIssuerIdentity(null, null);
     expect(emptyIssuer.companyName).toBe('');

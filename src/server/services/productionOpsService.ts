@@ -30,6 +30,10 @@ export async function assignMachineToJob(tx: Transaction, companyId: number, act
      VALUES ($1,$2,$3,$4,$5) RETURNING id, assigned_at`,
     [companyId, Number(job.id), Number(machine.id), actor.userId, input.notes || null]
   );
+  await tx.query(
+    `UPDATE printing_jobs SET machine_id = $3, updated_at = NOW() WHERE company_id = $1 AND id = $2`,
+    [companyId, Number(job.id), Number(machine.id)]
+  );
   await writeAuditLog(tx, { companyId, actorUserId: actor.userId, actorUsername: actor.username, action: 'JOB_MACHINE_ASSIGNED', tableName: 'job_machine_assignments', recordId: Number(ins.rows[0].id), newValues: { jobId: job.id, jobNumber: job.job_number, machineId: machine.id, machineCode: machine.machine_code } });
   return { assignmentId: Number(ins.rows[0].id), jobId: Number(job.id), jobNumber: job.job_number, machineId: Number(machine.id), machineCode: machine.machine_code, assignedAt: ins.rows[0].assigned_at };
 }
@@ -64,6 +68,25 @@ export async function moveJobStage(tx: Transaction, companyId: number, actor: Ac
     return { jobId: Number(job.id), jobNumber: job.job_number, fromStatus: job.status, toStatus, idempotent: true };
   }
   await tx.query(`UPDATE printing_jobs SET status = $3, updated_at = NOW() WHERE company_id = $1 AND id = $2`, [companyId, Number(job.id), toStatus]);
+  if (toStatus === 'completed' || toStatus === 'delivered' || toStatus === 'ready') {
+    await tx.query(
+      `UPDATE production_schedule_slots SET status = 'completed', updated_at = NOW()
+        WHERE company_id = $1 AND job_id = $2 AND status IN ('scheduled', 'in_progress')`,
+      [companyId, Number(job.id)]
+    );
+  } else if (toStatus === 'cancelled') {
+    await tx.query(
+      `UPDATE production_schedule_slots SET status = 'cancelled', updated_at = NOW()
+        WHERE company_id = $1 AND job_id = $2 AND status IN ('scheduled', 'in_progress')`,
+      [companyId, Number(job.id)]
+    );
+  } else if (toStatus === 'in_production') {
+    await tx.query(
+      `UPDATE production_schedule_slots SET status = 'in_progress', updated_at = NOW()
+        WHERE company_id = $1 AND job_id = $2 AND status = 'scheduled'`,
+      [companyId, Number(job.id)]
+    );
+  }
   await writeAuditLog(tx, { companyId, actorUserId: actor.userId, actorUsername: actor.username, action: 'JOB_STAGE_MOVED', tableName: 'printing_jobs', recordId: Number(job.id), oldValues: { status: job.status }, newValues: { status: toStatus, reason: input.reason || null } });
   return { jobId: Number(job.id), jobNumber: job.job_number, fromStatus: job.status, toStatus };
 }

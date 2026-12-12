@@ -266,6 +266,143 @@ export interface ApiPurchaseOrder {
   }>;
 }
 
+export interface ApiReplenishmentVendorOption {
+  vendorId: number;
+  vendorCode: string;
+  vendorName: string;
+  status: string;
+  tier: string;
+  performanceScore: number | null;
+  compositeScore: number;
+  isPreferredVendor: boolean;
+  isItemPreferred: boolean;
+  defaultLeadTimeDays: number;
+  historicalOrderCount: number;
+  lastPurchaseUnitCost: number | null;
+  estimatedPurchaseUnitCost: number;
+  onTimeDeliveryPct: number | null;
+  overduePoCount: number;
+  reasonSummary: string;
+}
+
+export interface ApiReplenishmentRecommendation {
+  itemId: number;
+  sku: string;
+  name: string;
+  itemType: string;
+  purchaseUnit: string;
+  usageUnit: string;
+  conversionFactor: number;
+  onHandUsage: number;
+  reservedUsage: number;
+  availableUsage: number;
+  incomingPoUsage: number;
+  pendingRequisitionUsage: number;
+  committedJobDemandUsage: number;
+  committedMilestoneDemandUsage: number;
+  totalCommittedDemandUsage: number;
+  dailyBurnRateUsage: number;
+  reorderPointUsage: number;
+  leadTimeDays: number;
+  safetyStockDays: number;
+  targetCoverDays: number;
+  minOrderPurchaseQty: number;
+  leadTimeDemandUsage: number;
+  safetyBufferUsage: number;
+  netSupplyPositionUsage: number;
+  projectedStockAtLeadTimeUsage: number;
+  daysOfCover: number | null;
+  projectedStockoutDate: string | null;
+  earliestIncomingPoDate: string | null;
+  shortageDetected: boolean;
+  alreadyCoveredByRequisition: boolean;
+  hasActiveReplenishmentRun: boolean;
+  shortageReasons: string[];
+  urgency: 'critical' | 'high' | 'medium' | 'low';
+  targetStockUsage: number;
+  netShortfallUsage: number;
+  recommendedPurchaseQty: number;
+  recommendedUsageQty: number;
+  estimatedPurchaseUnitCost: number;
+  estimatedTotalCost: number;
+  selectedVendor: ApiReplenishmentVendorOption | null;
+  candidateVendors: ApiReplenishmentVendorOption[];
+}
+
+export interface ApiReplenishmentTrackingItem {
+  id: number;
+  runId: number;
+  runNumber: string;
+  outputMode: 'requisition' | 'draft_po';
+  runStatus: string;
+  approvalRequestId: number | null;
+  approvalStatus: string | null;
+  itemId: number;
+  itemSku: string;
+  itemName: string;
+  purchaseUnit: string;
+  usageUnit: string;
+  conversionFactor: number;
+  vendorId: number;
+  vendorName: string;
+  supplierScore: number;
+  selectionReason: string;
+  urgency: 'critical' | 'high' | 'medium' | 'low';
+  recommendedPurchaseQty: number;
+  approvedPurchaseQty: number;
+  estimatedUnitCost: number;
+  estimatedTotal: number;
+  requisitionId: number | null;
+  requisitionNumber: string | null;
+  requisitionStatus: string | null;
+  purchaseOrderId: number | null;
+  purchaseOrderLineId: number | null;
+  poNumber: string | null;
+  poStatus: string | null;
+  orderedPurchaseQty: number;
+  receivedPurchaseQty: number;
+  remainingPurchaseQty: number;
+  receiptProgressPct: number;
+  expectedDeliveryDate: string | null;
+  lastReceiptDate: string | null;
+  receiptCount: number;
+  daysUntilExpected: number | null;
+  deliveryHealth: 'awaiting_approval' | 'on_track' | 'due_soon' | 'overdue' | 'received' | 'cancelled';
+  stage:
+    | 'pending_approval'
+    | 'requisition_approved'
+    | 'draft_po_pending_approval'
+    | 'po_ordered'
+    | 'partially_delivered'
+    | 'delivered'
+    | 'rejected'
+    | 'cancelled';
+  createdAt: string;
+}
+
+export interface ApiReplenishmentPlan {
+  summary: {
+    asOfDate: string;
+    horizonDays: number;
+    totalMonitoredItems: number;
+    shortagesDetectedCount: number;
+    criticalCount: number;
+    highCount: number;
+    uncoveredActionableCount: number;
+    coveredByRequisitionCount: number;
+    estimatedUncoveredOrderValue: number;
+    pendingApprovalRunsCount: number;
+    awaitingPoConversionCount: number;
+    inTransitPoCount: number;
+    overdueDeliveriesCount: number;
+    deliveredRunsCount: number;
+  };
+  recommendations: ApiReplenishmentRecommendation[];
+  allItemsCount: number;
+  trackingItems: ApiReplenishmentTrackingItem[];
+  runs: any[];
+}
+
 export interface ApiBankAccount {
   id: number;
   glAccountId: number;
@@ -1760,6 +1897,79 @@ export const commercialApi = {
     emitAccountingUpdated();
     return d;
   },
+  async releaseDraftPurchaseOrder(poId: number, note?: string) {
+    const d = await requestJson<{ purchaseOrder: any }>(`/api/purchase-orders/${poId}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+    emitAccountingUpdated();
+    return d.purchaseOrder;
+  },
+  async getReplenishmentPlan(params: { horizonDays?: number; includeHealthy?: boolean } = {}): Promise<ApiReplenishmentPlan> {
+    const d = await requestJson<{ plan: ApiReplenishmentPlan }>(
+      `/api/procurement/replenishment/plan${buildQuery({
+        horizonDays: params.horizonDays,
+        includeHealthy: params.includeHealthy ? 'true' : undefined,
+      })}`
+    );
+    return d.plan;
+  },
+  async executeReplenishment(payload: {
+    outputMode?: 'requisition' | 'draft_po';
+    triggerMode?: 'manual' | 'scheduled' | 'job_demand';
+    requestApproval?: boolean;
+    horizonDays?: number;
+    forceDuplicate?: boolean;
+    notes?: string | null;
+    items?: Array<{
+      itemId: number;
+      vendorId?: number | null;
+      purchaseQty?: string | number | null;
+      unitCost?: string | number | null;
+    }>;
+  }) {
+    const d = await requestJson<any>('/api/procurement/replenishment/execute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+  async approveReplenishmentRun(id: number, payload: { note?: string; convertToPo?: boolean } = {}) {
+    const d = await requestJson<any>(`/api/procurement/replenishment/runs/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+  async rejectReplenishmentRun(id: number, reason?: string) {
+    const d = await requestJson<any>(`/api/procurement/replenishment/runs/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+  async updateItemReplenishmentPolicy(
+    itemId: number,
+    payload: {
+      leadTimeDays?: number | null;
+      preferredVendorId?: number | null;
+      safetyStockDays?: number | null;
+      targetCoverDays?: number | null;
+      minOrderQty?: string | number | null;
+      reorderPoint?: string | number | null;
+      autoReplenishEnabled?: boolean;
+    }
+  ) {
+    const d = await requestJson<any>(`/api/procurement/replenishment/items/${itemId}/policy`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
 
   // Estimate approval workflow
   async approveEstimate(id: number) {
@@ -1779,7 +1989,7 @@ export const commercialApi = {
     return d.estimate;
   },
 
-  // Module 4: Production / Machine Ops
+  // Module 4: Production / Machine Ops & Finite-Capacity Planning
   async assignJobMachine(jobId: number, payload: { machineId: number; notes?: string | null }) {
     const d = await requestJson<any>(`/api/production/jobs/${jobId}/assign-machine`, { method: 'POST', body: JSON.stringify(payload) });
     emitAccountingUpdated(); return d.assignment;
@@ -1795,6 +2005,99 @@ export const commercialApi = {
   async listMachineDowntime(machineId: number) {
     const d = await requestJson<any>(`/api/production/machines/${machineId}/downtime`);
     return d.events || [];
+  },
+  async getProductionPlanningOverview(params: { horizonDays?: number; anchorAt?: string } = {}) {
+    return requestJson<any>(`/api/production/planning/overview${buildQuery(params)}`);
+  },
+  async upsertMachineShifts(
+    machineId: number,
+    shifts: Array<{
+      dayOfWeek: number;
+      shiftName?: string;
+      isWorkingDay: boolean;
+      startMinute: number;
+      endMinute: number;
+      efficiencyPct?: number;
+    }>
+  ) {
+    return requestJson<any>(`/api/production/machines/${machineId}/shifts`, {
+      method: 'PUT',
+      body: JSON.stringify({ shifts }),
+    });
+  },
+  async addMachineCalendarException(
+    machineId: number | null,
+    payload: {
+      exceptionType: 'maintenance' | 'holiday' | 'blackout' | 'overtime_shift';
+      title: string;
+      startAt: string;
+      endAt: string;
+      notes?: string | null;
+    }
+  ) {
+    const targetId = machineId == null ? 0 : machineId;
+    const d = await requestJson<any>(`/api/production/machines/${targetId}/calendar-exceptions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return d.exception;
+  },
+  async deleteMachineCalendarException(exceptionId: number) {
+    return requestJson<any>(`/api/production/calendar-exceptions/${exceptionId}`, { method: 'DELETE' });
+  },
+  async runProductionAutoSchedule(payload: {
+    startAt?: string;
+    horizonDays?: number;
+    respectLocked?: boolean;
+    jobIds?: number[];
+    dryRun?: boolean;
+  } = {}) {
+    const d = await requestJson<any>('/api/production/planning/auto-schedule', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+  async scheduleProductionJob(payload: {
+    jobId: number;
+    machineId: number;
+    scheduledStart?: string;
+    scheduledEnd?: string | null;
+    setupMinutes?: number;
+    dueDate?: string | null;
+    priorityLevel?: 'urgent' | 'high' | 'normal' | 'low';
+    isLocked?: boolean;
+    notes?: string | null;
+    allowConflicts?: boolean;
+  }) {
+    const d = await requestJson<any>('/api/production/planning/schedule-job', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d;
+  },
+  async deleteProductionScheduleSlot(slotId: number) {
+    const d = await requestJson<any>(`/api/production/planning/slots/${slotId}`, { method: 'DELETE' });
+    emitAccountingUpdated();
+    return d;
+  },
+  async updateJobPlanningMetadata(
+    jobId: number,
+    payload: {
+      dueDate?: string | null;
+      priorityLevel?: 'urgent' | 'high' | 'normal' | 'low';
+      setupMinutes?: number;
+      scheduleLocked?: boolean;
+    }
+  ) {
+    const d = await requestJson<any>(`/api/production/jobs/${jobId}/planning`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    emitAccountingUpdated();
+    return d.planning;
   },
 
   // Module 5: Expenses

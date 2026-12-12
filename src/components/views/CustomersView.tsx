@@ -131,6 +131,7 @@ export const CustomersView: React.FC = () => {
 
   // Directory filters, pagination, and hover preview card
   const [searchQuery, setSearchQuery] = useState('');
+  const [customerSort, setCustomerSort] = useState<'default' | 'name_asc' | 'balance_desc' | 'balance_asc' | 'code_asc'>('default');
   const [listFilter, setListFilter] = useState<ListFilter>('all');
   const [listPage, setListPage] = useState(1);
   const LIST_PAGE_SIZE = 15;
@@ -325,7 +326,7 @@ export const CustomersView: React.FC = () => {
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return customers.filter(c => {
+    const filtered = customers.filter(c => {
       const matchesQ =
         !q ||
         c.companyName.toLowerCase().includes(q) ||
@@ -339,11 +340,16 @@ export const CustomersView: React.FC = () => {
       if (listFilter === 'hold') return c.customerStatus === 'blocked' || c.customerStatus === 'inactive';
       return true;
     });
-  }, [customers, searchQuery, listFilter]);
+    if (customerSort === 'name_asc') return [...filtered].sort((a, b) => String(a.companyName || '').localeCompare(String(b.companyName || '')));
+    if (customerSort === 'balance_desc') return [...filtered].sort((a, b) => Number(b.balance || 0) - Number(a.balance || 0));
+    if (customerSort === 'balance_asc') return [...filtered].sort((a, b) => Number(a.balance || 0) - Number(b.balance || 0));
+    if (customerSort === 'code_asc') return [...filtered].sort((a, b) => String(a.customerCode || '').localeCompare(String(b.customerCode || '')));
+    return filtered;
+  }, [customers, searchQuery, listFilter, customerSort]);
 
   useEffect(() => {
     setListPage(1);
-  }, [searchQuery, listFilter]);
+  }, [searchQuery, listFilter, customerSort]);
 
   const totalListPages = Math.max(1, Math.ceil(filteredCustomers.length / LIST_PAGE_SIZE));
   const pagedCustomers = filteredCustomers.slice((listPage - 1) * LIST_PAGE_SIZE, listPage * LIST_PAGE_SIZE);
@@ -986,8 +992,8 @@ export const CustomersView: React.FC = () => {
           </InlineAlert>
         )}
 
-        <div className="register-shell">
-          <div className="register-toolbar">
+        <div className="surface overflow-hidden">
+          <div className="register-toolbar register-toolbar-nowrap justify-between gap-3">
             <Tabs<ListFilter>
               ariaLabel="Filter customers"
               value={listFilter}
@@ -1003,15 +1009,31 @@ export const CustomersView: React.FC = () => {
                 { id: 'hold', label: 'Hold / Inactive', badge: holdCount },
               ]}
             />
-            <div className="relative w-full sm:w-72">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search customer, code, email or phone..."
-                className="app-input pl-8"
-              />
+            <div className="flex min-w-0 flex-nowrap items-center gap-2">
+              <div className="w-44 min-w-28">
+                <select
+                  aria-label="Sort customers"
+                  value={customerSort}
+                  onChange={e => setCustomerSort(e.target.value as typeof customerSort)}
+                  className="app-input"
+                >
+                  <option value="default">Default Order</option>
+                  <option value="name_asc">Company (A–Z)</option>
+                  <option value="balance_desc">Balance Due (High–Low)</option>
+                  <option value="balance_asc">Balance Due (Low–High)</option>
+                  <option value="code_asc">Code (A–Z)</option>
+                </select>
+              </div>
+              <div className="relative w-72 min-w-44">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Search customer, code, email or phone..."
+                  className="app-input pl-8"
+                />
+              </div>
             </div>
           </div>
 
@@ -1038,20 +1060,20 @@ export const CustomersView: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="data-table">
-                  <thead>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-bold text-2xs border-b border-slate-200 dark:border-slate-800 select-none">
                     <tr>
-                      <th>Code</th>
-                      <th>Customer / Company</th>
-                      <th>Primary Contact</th>
-                      <th>Email &amp; Phone</th>
-                      <th>Terms</th>
-                      <th>Status</th>
-                      <th className="numeric-cell">Balance Due</th>
-                      <th className="text-right">Profile</th>
+                      <th className="px-4 py-3">Code</th>
+                      <th className="px-4 py-3">Customer / Company</th>
+                      <th className="px-4 py-3">Primary Contact</th>
+                      <th className="px-4 py-3">Email &amp; Phone</th>
+                      <th className="px-4 py-3">Terms</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 numeric-cell">Balance Due</th>
+                      <th className="px-4 py-3 text-right">Profile</th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                     {pagedCustomers.map(cust => {
                       const stats = invoiceCountsByCustomer.get(cust.id);
                       return (
@@ -1072,12 +1094,12 @@ export const CustomersView: React.FC = () => {
                               openCustomerProfile(cust.id);
                             }
                           }}
-                          className="cursor-pointer focus:outline-none focus:bg-brand-50/70 dark:focus:bg-brand-500/10"
+                          className="cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-850/50 focus:outline-none focus:bg-brand-50/70 dark:focus:bg-brand-500/10"
                         >
-                          <td className="font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {cust.customerCode}
                           </td>
-                          <td>
+                          <td className="px-4 py-3">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-2xs font-bold text-brand-700 dark:bg-brand-500/15 dark:text-brand-300">
                                 {initialsFor(cust.companyName)}
@@ -1095,8 +1117,8 @@ export const CustomersView: React.FC = () => {
                               </div>
                             </div>
                           </td>
-                          <td className="text-slate-700 dark:text-slate-200">{cust.name || '—'}</td>
-                          <td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-200">{cust.name || '—'}</td>
+                          <td className="px-4 py-3">
                             <div className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-[210px]">
                               {cust.email || '—'}
                             </div>
@@ -1106,16 +1128,16 @@ export const CustomersView: React.FC = () => {
                               </div>
                             )}
                           </td>
-                          <td className="font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {cust.terms || 'Net 30'}
                           </td>
-                          <td>
+                          <td className="px-4 py-3">
                             <StatusBadge tone={customerStatusTone(cust.customerStatus)}>
                               {cust.customerStatus}
                             </StatusBadge>
                           </td>
                           <td
-                            className={`numeric-cell font-mono font-bold ${
+                            className={`px-4 py-3 numeric-cell font-mono font-bold ${
                               cust.balance > 0
                                 ? 'text-brand-700 dark:text-brand-300'
                                 : 'text-slate-500 dark:text-slate-400'
@@ -1123,7 +1145,7 @@ export const CustomersView: React.FC = () => {
                           >
                             {formatCurrency(cust.balance, cust.currencyCode || currency)}
                           </td>
-                          <td className="text-right">
+                          <td className="px-4 py-3 text-right">
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 dark:text-brand-300">
                               Open <ChevronRight className="h-3.5 w-3.5" />
                             </span>
@@ -1136,7 +1158,7 @@ export const CustomersView: React.FC = () => {
               </div>
 
               {totalListPages > 1 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-500 dark:border-white/[0.08] dark:text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-caption text-slate-600 dark:border-white/[0.08] dark:text-slate-300">
                   <span>
                     Page <strong className="text-slate-900 dark:text-white">{listPage}</strong> of{' '}
                     {totalListPages} · {filteredCustomers.length} customers
@@ -1935,16 +1957,18 @@ export const CustomersView: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-2">
                     <label className="text-2xs font-semibold text-slate-500">Sort by</label>
-                    <select
-                      value={invoiceSort}
-                      onChange={e => setInvoiceSort(e.target.value as any)}
-                      className="app-input w-44"
-                    >
-                      <option value="date_desc">Date (Newest)</option>
-                      <option value="date_asc">Date (Oldest)</option>
-                      <option value="total_desc">Total (High–Low)</option>
-                      <option value="balance_desc">Balance Due</option>
-                    </select>
+                    <div className="w-44 min-w-28">
+                      <select
+                        value={invoiceSort}
+                        onChange={e => setInvoiceSort(e.target.value as any)}
+                        className="app-input"
+                      >
+                        <option value="date_desc">Date (Newest)</option>
+                        <option value="date_asc">Date (Oldest)</option>
+                        <option value="total_desc">Total (High–Low)</option>
+                        <option value="balance_desc">Balance Due</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -2027,7 +2051,7 @@ export const CustomersView: React.FC = () => {
                 </div>
 
                 {activeDetailInvoices.length > INV_PAGE_SIZE && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-2.5 text-xs text-slate-500 dark:border-white/[0.08] dark:text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-caption text-slate-600 dark:border-white/[0.08] dark:text-slate-300">
                     <span>
                       Page <strong className="text-slate-900 dark:text-white">{invoicePage}</strong> of{' '}
                       {totalInvoicePages}

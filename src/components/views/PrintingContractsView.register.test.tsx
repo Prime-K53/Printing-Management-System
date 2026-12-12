@@ -108,6 +108,30 @@ describe('PrintingContractsView register', () => {
     expect(screen.queryByText('PC-0001')).not.toBeInTheDocument();
   });
 
+  it('keeps heading, search and status filter on a single toolbar row', () => {
+    render(<PrintingContractsView />);
+    const heading = screen.getByText(/Active & Historical School Contracts/i);
+    const toolbar = heading.parentElement;
+    expect(toolbar?.className).toContain('register-toolbar');
+    expect(toolbar?.className).toContain('register-toolbar-nowrap');
+    expect(toolbar?.className).not.toContain('flex-wrap');
+
+    const search = screen.getByPlaceholderText(/Search contract/i);
+    const status = screen.getByLabelText(/Filter contracts by status/i);
+    // Search keeps a fixed usable width instead of shrinking with the page.
+    expect(search.parentElement?.className).toContain('w-64');
+    expect(search.parentElement?.className).toContain('shrink-0');
+    // Search and the status filter share one non-wrapping controls row in the toolbar.
+    expect(search.parentElement?.parentElement).toBe(status.parentElement?.parentElement);
+    expect(status.parentElement?.parentElement?.className).toContain('flex-nowrap');
+    expect(status.parentElement?.parentElement?.className).toContain('shrink-0');
+    // Status select has a bounded wrapper width (not sized to its longest option).
+    expect(status.parentElement?.className).toContain('w-40');
+    expect(status.parentElement?.className).toContain('min-w-28');
+    expect(toolbar).toContainElement(search);
+    expect(toolbar).toContainElement(status);
+  });
+
   it('opens the new-contract modal with the sectioned form', async () => {
     const user = userEvent.setup();
     render(<PrintingContractsView />);

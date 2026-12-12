@@ -49,6 +49,7 @@ export const APPROVAL_ACTION_TYPES = [
   'referral_dispute_review',
   'referral_writeoff',
   'inventory_writeoff',
+  'procurement_replenishment',
 ] as const;
 
 export type ApprovalActionType = (typeof APPROVAL_ACTION_TYPES)[number];

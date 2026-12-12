@@ -52,6 +52,15 @@ import {
   listPurchaseRequisitions,
   recordGoodsReceipt,
 } from '../services/procurementService.ts';
+import {
+  approveReplenishmentRun,
+  executeAutomatedReplenishment,
+  getReplenishmentPlan,
+  listReplenishmentTracking,
+  rejectReplenishmentRun,
+  releaseDraftPurchaseOrder,
+  updateItemReplenishmentPolicy,
+} from '../services/autoProcurementService.ts';
 
 function toActor(req: Request): ActorContext {
   const auth = req.auth!;
@@ -552,6 +561,116 @@ export function createPurchasingRouter(db: ServerDatabase): Router {
         })
       );
       return res.status(result.idempotentReplay ? 200 : 201).json(result);
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  // Draft PO Release -> Open
+  router.post('/purchase-orders/:id/release', requirePermission('bills:write'), async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid purchase order id' });
+      const purchaseOrder = await db.withCompanyDb(req.auth!.companyId, tx =>
+        releaseDraftPurchaseOrder(tx, req.auth!.companyId, toActor(req), id, req.body?.note ?? null)
+      );
+      return res.json({ purchaseOrder });
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  // Automated Procurement & Replenishment Workflow
+  router.get('/procurement/replenishment/plan', requirePermission('bills:read'), async (req: Request, res: Response) => {
+    try {
+      const horizonDays = req.query.horizonDays ? Number(req.query.horizonDays) : undefined;
+      const includeHealthy = req.query.includeHealthy === 'true';
+      const plan = await db.withCompanyDb(req.auth!.companyId, tx =>
+        getReplenishmentPlan(tx, req.auth!.companyId, { horizonDays, includeHealthy })
+      );
+      return res.json({ companyId: req.auth!.companyId, plan });
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  router.get('/procurement/replenishment/tracking', requirePermission('bills:read'), async (req: Request, res: Response) => {
+    try {
+      const runId = req.query.runId ? Number(req.query.runId) : undefined;
+      if (runId !== undefined && (!Number.isInteger(runId) || runId <= 0)) {
+        return res.status(400).json({ error: 'Invalid runId' });
+      }
+      const tracking = await db.withCompanyDb(req.auth!.companyId, tx =>
+        listReplenishmentTracking(tx, req.auth!.companyId, { runId })
+      );
+      return res.json({ companyId: req.auth!.companyId, ...tracking });
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  router.post('/procurement/replenishment/execute', requirePermission('bills:write'), async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const outputMode = body.outputMode === 'draft_po' ? 'draft_po' : 'requisition';
+      const triggerMode = ['manual', 'scheduled', 'job_demand'].includes(body.triggerMode)
+        ? body.triggerMode
+        : 'manual';
+      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
+        executeAutomatedReplenishment(tx, req.auth!.companyId, toActor(req), {
+          outputMode,
+          triggerMode,
+          requestApproval: body.requestApproval !== false,
+          horizonDays: body.horizonDays ? Number(body.horizonDays) : undefined,
+          forceDuplicate: Boolean(body.forceDuplicate),
+          notes: body.notes ?? null,
+          items: Array.isArray(body.items) ? body.items : undefined,
+        })
+      );
+      return res.status(result.executed ? 201 : 200).json(result);
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  router.post('/procurement/replenishment/runs/:id/approve', requirePermission('bills:write'), async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid replenishment run id' });
+      const body = req.body || {};
+      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
+        approveReplenishmentRun(tx, req.auth!.companyId, toActor(req), id, {
+          note: body.note ?? null,
+          convertToPo: body.convertToPo !== false,
+        })
+      );
+      return res.json(result);
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  router.post('/procurement/replenishment/runs/:id/reject', requirePermission('bills:write'), async (req: Request, res: Response) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'Invalid replenishment run id' });
+      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
+        rejectReplenishmentRun(tx, req.auth!.companyId, toActor(req), id, req.body?.reason ?? null)
+      );
+      return res.json(result);
+    } catch (err) {
+      return handlePurchasingError(res, err);
+    }
+  });
+
+  router.patch('/procurement/replenishment/items/:itemId/policy', requirePermission('bills:write'), async (req: Request, res: Response) => {
+    try {
+      const itemId = Number(req.params.itemId);
+      if (!Number.isInteger(itemId) || itemId <= 0) return res.status(400).json({ error: 'Invalid item id' });
+      const result = await db.withCompanyDb(req.auth!.companyId, tx =>
+        updateItemReplenishmentPolicy(tx, req.auth!.companyId, toActor(req), itemId, req.body || {})
+      );
+      return res.json(result);
     } catch (err) {
       return handlePurchasingError(res, err);
     }
